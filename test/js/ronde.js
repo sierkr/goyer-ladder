@@ -1,7 +1,7 @@
 // ============================================================
 //  ronde.js
 // ============================================================
-import { db, auth, functions, httpsCallable, IS_TEST, LADDERS_COL, TOERNOOIEN_COL, UITSLAGEN_COL, SNAPSHOTS_COL, ARCHIEF_DOC, UITDAGINGEN_DOC, USERS_DOC, INVITE_DOC, BANEN_DOC, DEFAULT_STATE, esc, escAttr } from './config.js';
+import { db, auth, functions, httpsCallable, IS_TEST, LADDERS_COL, TOERNOOIEN_COL, UITSLAGEN_COL, SNAPSHOTS_COL, ARCHIEF_DOC, UITDAGINGEN_DOC, USERS_DOC, INVITE_DOC, BANEN_DOC, DEFAULT_STATE, esc, escAttr, zetVasteKop } from './config.js';
 import { store, alleLadders, activeLadderId, _usersCache, _verwijderdePartijIds, spelvormTeltMee } from './store.js';
 import { slaActievePartijenOp, slaUitslagenOp, getLadderData, getLadderConfig, getUsers, saveUsers, isBeheerderRol, isCoordinatorRol, toast, laadUitdagingen } from './auth.js';
 import { closeModal } from './admin.js';
@@ -382,6 +382,7 @@ function renderScorecard() {
   const focusIsBinnenScorecard = focusedId && scorecardBody.contains(document.activeElement);
 
   scorecardBody.innerHTML = bodyHtml;
+  zetVasteKop(document.getElementById('scorecard-table'));   // v6.5.4
 
   // Herstel focus als die binnen de scorecard stond
   if (focusIsBinnenScorecard && focusedId) {

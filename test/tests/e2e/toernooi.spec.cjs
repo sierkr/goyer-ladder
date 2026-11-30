@@ -1481,6 +1481,140 @@ test.describe('Toernooi — de hele route', () => {
     expect(fouten, 'geen JavaScript-fouten tijdens afsluiten en heropenen').toEqual([]);
   });
 
+  // ============================================================
+  //  v6.5.2 — DE LADDER ACHTERAF KIEZEN
+  // ------------------------------------------------------------
+  //  Sierk, 30 november 2026: "Het toernooi einde seizoen 2026 is gespeeld
+  //  maar waarschijnlijk is de optie om deze te laten tellen voor de ladder
+  //  niet aangeklikt. Kan dat alsnog?" Deze proef speelt twee keer hetzelfde
+  //  toernooi: een keer met de ladder pas achteraf gekozen (na de afgesloten
+  //  dag), een keer met de ladder vanaf het begin. Beide keren vanaf dezelfde
+  //  MP-stand; daarna moet de ladder precies gelijk zijn bijgewerkt, de scores
+  //  ongemoeid, en er moet een snapshot van vlak ervoor staan.
+  // ============================================================
+  test('LADDER ACHTERAF: kiezen na de dag en afsluiten werkt als een ladder vanaf het begin', async ({ page }) => {
+    test.setTimeout(300000);
+    jaOpAlles(page);
+    const fouten = [];
+    page.on('pageerror', e => fouten.push(e.message));
+    const mpStand = async () => (await beheerDb.collection('ladders/mp/standen').get()).docs
+      .map(d => ({ uid: d.id, ...d.data() })).sort((a, b) => a.uid.localeCompare(b.uid));
+    const zetMpStand = async (stand) => { for (const s of stand) { const { uid, ...rest } = s; await beheerDb.doc(`ladders/mp/standen/${uid}`).set(rest); } };
+    const begin = await mpStand();
+
+    const speel = async (naam, vanafBegin) => {
+      await naarToernooi(page);
+      await vulAanmaakformulier(page, naam, 1);
+      if (vanafBegin) { await naarSetupTab(page, 'toernooi'); await page.selectOption('#t-ranking-ladders select', 'mp'); }
+      for (const n of ['Anna Speler', 'Bram Speler', 'Cees Speler']) await kiesSpeler(page, n);
+      await naarFlightIndeling(page);
+      await slaOpEnStart(page);
+      await expect(page.locator('#toernooi-detail')).toContainText(naam, { timeout: 15000 });
+      const t = await haalToernooi(naam);
+      expect(t.rankingLadderIds || [], vanafBegin ? 'ladder vanaf het begin' : 'nog geen ladder').toEqual(vanafBegin ? ['mp'] : []);
+      // Anna 4, Bram 5, Cees 6 op elke hole: Anna wint alles, Cees verliest alles.
+      const spelers = t.spelers;
+      await page.evaluate(({ spelers, holes }) => {
+        const slag = { 'Anna Speler': 4, 'Bram Speler': 5, 'Cees Speler': 6 };
+        spelers.forEach(sp => { for (let h = 0; h < holes; h++) window.updateTScore(sp.uid, h, slag[sp.naam]); });
+      }, { spelers, holes: t.dagen[0].holes.length });
+      await expect(page.locator('#t-uitslag-btn')).toBeEnabled({ timeout: 15000 });
+      await page.click('#t-uitslag-btn');
+      const dagAf = page.locator('#toernooi-detail button:has-text("afsluiten")').first();
+      await dagAf.waitFor({ state: 'visible', timeout: 15000 });
+      await dagAf.click();
+      await expect.poll(async () => (await haalToernooi(naam)).dagen[0].afgerond, { timeout: 15000 }).toBe(true);
+      const scoresNaDag = JSON.stringify((await haalToernooi(naam)).dagen[0].scores);
+
+      await naarToernooiTab(page);
+      const keuze = page.locator('#t-ladder-achteraf');
+      await expect(keuze, 'de keuzelijst staat er').toBeVisible({ timeout: 15000 });
+      if (!vanafBegin) {
+        await expect(page.locator('#toernooi-detail button:has-text("Toernooi afsluiten")')).not.toContainText('ladder bijwerken');
+        await keuze.selectOption('mp');
+        await expect.poll(async () => (await haalToernooi(naam)).rankingLadderIds, { timeout: 15000, message: 'MP gekozen in de database' }).toEqual(['mp']);
+        expect(JSON.stringify((await haalToernooi(naam)).dagen[0].scores), 'de scores zijn ongemoeid').toBe(scoresNaDag);
+      }
+      await expect(keuze).toHaveValue('mp');
+      const afsluiten = page.locator('#toernooi-detail button:has-text("Toernooi afsluiten")');
+      await expect(afsluiten).toContainText('ladder bijwerken');
+      await afsluiten.click();
+      await expect(page.locator('#modal-toernooi-afsluiten')).toHaveClass(/open/);
+      await expect(page.locator('#t-eindstand')).toContainText('Rankingposities worden bijgewerkt in: MP');
+      await page.click('#modal-toernooi-afsluiten button:has-text("Bevestigen")');
+      await expect.poll(async () => (await haalToernooi(naam).catch(() => null))?.status ?? 'weg',
+        { timeout: 30000, message: 'het toernooi is afgesloten' }).not.toBe('actief');
+      // Snapshot van VLAK ERVOOR, met de stand van vóór het bijwerken.
+      const snaps = (await beheerDb.collection('snapshots').where('ladderId', '==', 'mp').get()).docs.map(d => d.data())
+        .filter(x => x.label === `Vóór toernooi: ${naam}`);
+      expect(snaps.length, 'snapshot vóór het bijwerken').toBe(1);
+      const anna = begin.find(x => (snaps[0].spelers || []).some(sp => sp.uid === x.uid && sp.rank === x.rank));
+      expect(!!anna, 'de snapshot heeft de stand van vóór het toernooi').toBe(true);
+      return mpStand();
+    };
+
+    try {
+      await inloggen(page, 'coord@MPladder.stb');
+      const achteraf = await speel('Ladder achteraf', false);
+      await zetMpStand(begin);
+      const vanafBegin = await speel('Ladder vanaf begin', true);
+      const kern = (st) => st.map(s => `${s.uid}:${s.rank}:${s.partijen}:${s.gewonnen}`);
+      expect(kern(achteraf), 'achteraf gekozen = vanaf het begin').toEqual(kern(vanafBegin));
+      expect(kern(achteraf), 'en de ladder is echt veranderd').not.toEqual(kern(begin));
+      expect(fouten, 'geen JavaScript-fouten').toEqual([]);
+    } finally {
+      await zetMpStand(begin);
+    }
+  });
+
+  // v6.5.4: de namenrij van "Scores invoeren" blijft staan (zie de rondeproef
+  // VASTE KOP in app.spec.cjs voor het waarom).
+  test('VASTE KOP: toernooi — de namenrij blijft staan, in alle drie de stijlen', async ({ page }) => {
+    test.setTimeout(180000);
+    jaOpAlles(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await inloggen(page, 'coord@MPladder.stb');
+    await naarToernooi(page);
+    await vulAanmaakformulier(page, 'Vaste kop', 1);
+    for (const n of ['Anna Speler', 'Bram Speler', 'Cees Speler', 'Nina Nieuw']) await kiesSpeler(page, n);
+    await naarFlightIndeling(page);
+    await slaOpEnStart(page);
+    await naarDagTab(page, 1);
+    const tabel = page.locator('#t-scorecard-wrap table.scorecard');
+    await expect(tabel.locator('tbody tr')).toHaveCount(19, { timeout: 20000 });
+    // ⚠ De kaart wordt opnieuw getekend zodra er iets binnenkomt; daarom elke
+    // keer de tabel vers opzoeken in één evaluate, niet een oude greep bewaren.
+    for (const stijl of ['club', 'matchcheck', 'papier']) {
+      await page.evaluate((s) => { document.documentElement.setAttribute('data-theme', s); window.scrollTo(0, 0); }, stijl);
+      await page.waitForTimeout(250);
+      await page.evaluate(() => {
+        const rij = document.querySelector('#t-scorecard-wrap table.scorecard').tBodies[0].rows[14];
+        window.scrollBy(0, rij.getBoundingClientRect().top - window.innerHeight / 2);
+      });
+      await page.waitForTimeout(300);
+      const m = await page.evaluate(() => {
+        const t = document.querySelector('#t-scorecard-wrap table.scorecard');
+        const th = t.tHead.rows[0].cells[1];
+        const nav = document.querySelector('nav');
+        const navOnder = parseFloat(getComputedStyle(nav).top) + nav.offsetHeight;
+        const invoer = t.tBodies[0].rows[14].querySelector('input');
+        const r = invoer.getBoundingClientRect();
+        const raak = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return { kopTop: Math.round(th.getBoundingClientRect().top), navOnder: Math.round(navOnder),
+          collapse: getComputedStyle(t).borderCollapse, achtergrond: getComputedStyle(th).backgroundColor,
+          invoerVrij: raak === invoer && r.top >= th.getBoundingClientRect().bottom - 1 };
+      });
+      expect(Math.abs(m.kopTop - m.navOnder), `${stijl}: namenrij onder de tabbladen (${m.kopTop} vs ${m.navOnder})`).toBeLessThanOrEqual(1);
+      expect(m.collapse, `${stijl}: separate`).toBe('separate');
+      expect(m.achtergrond, `${stijl}: dichte achtergrond`).not.toMatch(/rgba\(0, 0, 0, 0\)|transparent/);
+      expect(m.invoerVrij, `${stijl}: hole 15 zichtbaar en niet bedekt`).toBe(true);
+    }
+    const vak = tabel.locator('tbody tr').nth(14).locator('input').first();
+    await vak.fill('5');
+    await vak.blur();
+    await expect(vak, 'hole 15 laat zich invullen').toHaveValue('5');
+  });
+
   test('DAGEN BEHEREN: dag toevoegen op een andere baan, wijzigen en verwijderen', async ({ page }) => {
     test.setTimeout(180000);
     jaOpAlles(page);

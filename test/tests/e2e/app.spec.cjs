@@ -1532,3 +1532,76 @@ test.describe('Ladders beheren', () => {
     expect(await page.locator('#ladder-beheren-knoppen button').allTextContents()).toEqual(['Spelers']);
   });
 });
+
+// ============================================================
+//  v6.5.4 — DE NAMENRIJ VAN DE SCOREKAART BLIJFT STAAN
+// ------------------------------------------------------------
+//  Gevraagd voor ladder én toernooi: verder in de ronde moet je nog zien welk
+//  vakje bij welke naam hoort. Gemeten wordt het "viertal" (KRUISBESTUIVING
+//  E7): de rij staat precies onder balk + tabbladen, de tabel is separate
+//  (anders blijft de lijn onder de namen achter), de kop is dicht — in alle
+//  drie de stijlen — en een vakje onderin is nog gewoon in te vullen.
+// ============================================================
+async function meetVasteKop(page, tabelSel, rijNr) {
+  // Vers opzoeken in één evaluate: de kaart kan intussen opnieuw getekend zijn.
+  await page.evaluate(({ sel, rij }) => {
+    const r = document.querySelector(sel).tBodies[0].rows[rij - 1];
+    window.scrollBy(0, r.getBoundingClientRect().top - window.innerHeight / 2);
+  }, { sel: tabelSel, rij: rijNr });
+  await page.waitForTimeout(300);
+  return page.evaluate(({ sel, rij }) => {
+    const t = document.querySelector(sel);
+    const th = t.tHead.rows[0].cells[1];
+    const nav = document.querySelector('nav');
+    const navOnder = parseFloat(getComputedStyle(nav).top) + nav.offsetHeight;
+    const invoer = t.tBodies[0].rows[rij - 1].querySelector('input');
+    const r = invoer.getBoundingClientRect();
+    const raak = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    return {
+      kopTop: Math.round(th.getBoundingClientRect().top), navOnder: Math.round(navOnder),
+      collapse: getComputedStyle(t).borderCollapse, achtergrond: getComputedStyle(th).backgroundColor,
+      invoerZichtbaar: raak === invoer, invoerOnderKop: r.top >= th.getBoundingClientRect().bottom - 1,
+    };
+  }, { sel: tabelSel, rij: rijNr });
+}
+
+test.describe('Vaste namenrij', () => {
+  test('VASTE KOP: ronde — de namenrij blijft staan, in alle drie de stijlen', async ({ page }) => {
+    test.setTimeout(180000);
+    let partijId = null;
+    try {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await inloggen(page, 'cees@MPladder.stb');
+      await expect(page.locator('#ladder-list-mp')).toContainText('Nina Nieuw', { timeout: 25000 });
+      await page.click('#nav-partij-btn');
+      await page.selectOption('#partij-ladder-select', 'mp').catch(() => {});
+      await page.selectOption('#baan-select', 'De Goyer');
+      await page.fill('#player-2', 'Nina');
+      await page.locator('#speler-lijst-2 .speler-zoek-item', { hasText: 'Nina Nieuw' }).first().click();
+      await page.locator('#page-partij button:has-text("Partij starten")').first().click();
+      await expect(page.locator('#page-ronde')).toHaveClass(/active/, { timeout: 20000 });
+      partijId = ((await beheerDb.doc('ladders/mp').get()).data()?.actievePartijen || [])
+        .find(p => (p.spelers || []).some(s => s.naam === 'Cees Speler'))?.partijId || null;
+      await expect(page.locator('#scorecard-body tr')).toHaveCount(19, { timeout: 15000 });
+
+      for (const stijl of ['club', 'matchcheck', 'papier']) {
+        await page.evaluate((s) => { document.documentElement.setAttribute('data-theme', s); window.scrollTo(0, 0); }, stijl);
+        await page.waitForTimeout(250);
+        const m = await meetVasteKop(page, '#scorecard-table', 15);
+        expect(Math.abs(m.kopTop - m.navOnder), `${stijl}: namenrij precies onder de tabbladen (${m.kopTop} vs ${m.navOnder})`).toBeLessThanOrEqual(1);
+        expect(m.collapse, `${stijl}: separate, zodat de lijn meeschuift`).toBe('separate');
+        expect(m.achtergrond, `${stijl}: dichte achtergrond`).not.toMatch(/rgba\(0, 0, 0, 0\)|transparent/);
+        expect(m.invoerZichtbaar && m.invoerOnderKop, `${stijl}: hole 15 is zichtbaar en niet bedekt`).toBe(true);
+      }
+      const vak = page.locator('#scorecard-body tr').nth(14).locator('input').first();
+      await vak.fill('5');
+      await vak.blur();
+      await expect(vak, 'hole 15 laat zich invullen').toHaveValue('5');
+    } finally {
+      if (partijId) {
+        const lad = (await beheerDb.doc('ladders/mp').get()).data() || {};
+        await beheerDb.doc('ladders/mp').update({ actievePartijen: (lad.actievePartijen || []).filter(p => p.partijId !== partijId) });
+      }
+    }
+  });
+});

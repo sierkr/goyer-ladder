@@ -574,6 +574,79 @@ export function loginNaamVan(email) {
  * Gebruik rond ELKE user-input (spelersnamen, email, baan-namen, notities).
  * Voorbeeld: `<div>${esc(s.naam)}</div>`
  */
+// ============================================================
+//  v6.5.4 — VASTE NAMENRIJ: WAAR DE BALK EINDIGT, EN WEL OF GEEN SCHUIFVAK
+// ------------------------------------------------------------
+//  Zie de opmaak bij `.vaste-kop` in index.html. Twee dingen die alleen met
+//  code kunnen:
+//   - --vast-boven: de onderkant van de vaste balk + tabbladen, zodat de
+//     namenrij er precies onder blijft staan (ook met de inkeping van een
+//     iPhone, en op de toernooipagina met minder tabbladen);
+//   - het zijwaarts schuiven rond de tabel alleen aan als de tabel breder is
+//     dan het vak. Een schuifvak houdt het vastzetten tegen; past de tabel,
+//     dan is het niet nodig. Is hij te breed, dan blijft het schuiven zoals
+//     het was en staat de rij níet vast (uitzondering D in het plan).
+//  Opnieuw bekeken als de tabel of het scherm van maat verandert
+//  (ResizeObserver), want een ingeklapte kaart heeft bij het tekenen nog
+//  geen breedte.
+// ============================================================
+function _zetVastBoven() {
+  if (typeof document === 'undefined') return;
+  const nav = document.querySelector('nav');
+  const kop = document.querySelector('header');
+  let px = kop ? kop.offsetHeight : 0;
+  if (nav && nav.offsetHeight > 0) {
+    const top = parseFloat(getComputedStyle(nav).top);
+    px = (Number.isFinite(top) ? top : px) + nav.offsetHeight;
+  }
+  document.documentElement.style.setProperty('--vast-boven', Math.round(px) + 'px');
+}
+
+function _werkSchuifvakBij(tabel) {
+  const kaart = tabel.closest('.card');
+  if (!kaart) return;
+  for (let el = tabel.parentElement; el && el !== kaart; el = el.parentElement) {
+    // Eenmalig onthouden welke vakken een schuifvak WAREN (overflow-x:auto in
+    // de opmaak); daarna staat het misschien al op visible.
+    if (el.dataset.vasteKopSchuif === undefined) {
+      el.dataset.vasteKopSchuif = getComputedStyle(el).overflowX === 'auto' ? '1' : '0';
+    }
+    if (el.dataset.vasteKopSchuif !== '1') continue;
+    el.style.overflowX = tabel.scrollWidth <= el.clientWidth + 1 ? 'visible' : 'auto';
+  }
+}
+
+// Eén maatwachter voor alles. ⚠ De toernooikaart wordt bij elke ingevulde
+// score opnieuw getekend (nieuwe tabel); een wachter per tabel zou er over een
+// ronde honderden laten meelopen. Daarom volgt deze ene wachter alleen
+// tabellen die nog in beeld zijn, en laat hij losgemaakte tabellen los.
+let _maatwachter = null;
+const _gevolgd = new Set();
+function _volgMaat(el) {
+  if (typeof ResizeObserver !== 'function' || !el) return;
+  if (!_maatwachter) {
+    _maatwachter = new ResizeObserver(regels => {
+      _zetVastBoven();
+      for (const r of regels) {
+        if (r.target.tagName === 'TABLE' && r.target.isConnected) _werkSchuifvakBij(r.target);
+      }
+    });
+  }
+  for (const oud of [..._gevolgd]) {
+    if (!oud.isConnected) { _maatwachter.unobserve(oud); _gevolgd.delete(oud); }
+  }
+  if (!_gevolgd.has(el)) { _maatwachter.observe(el); _gevolgd.add(el); }
+}
+
+export function zetVasteKop(tabel) {
+  if (!tabel || typeof document === 'undefined') return;
+  _zetVastBoven();
+  _werkSchuifvakBij(tabel);
+  _volgMaat(document.querySelector('header'));
+  _volgMaat(document.querySelector('nav'));
+  _volgMaat(tabel);
+}
+
 export function esc(str) {
   if (str == null) return '';
   return String(str)

@@ -4,7 +4,7 @@
 //  v11.106: live/-subcollectie als bron van waarheid; scorekaart bovenaan voor spelers
 //  Datastructuur: t.dagen[dagNr-1].{datum,baan,holes,flights,scores,afgerond}
 // ============================================================
-import { db, auth, LADDERS_COL, TOERNOOIEN_COL, UITSLAGEN_COL, SNAPSHOTS_COL, ARCHIEF_DOC, UITDAGINGEN_DOC, USERS_DOC, INVITE_DOC, BANEN_DOC, DEFAULT_STATE, esc, escAttr, functions, httpsCallable, IS_TEST, IS_EMULATOR, EMAIL_SUFFIX, firebaseConfig, loginNaamVan, toernooiAdres } from './config.js';
+import { db, auth, LADDERS_COL, TOERNOOIEN_COL, UITSLAGEN_COL, SNAPSHOTS_COL, ARCHIEF_DOC, UITDAGINGEN_DOC, USERS_DOC, INVITE_DOC, BANEN_DOC, DEFAULT_STATE, esc, escAttr, functions, httpsCallable, IS_TEST, IS_EMULATOR, EMAIL_SUFFIX, firebaseConfig, loginNaamVan, toernooiAdres, zetVasteKop } from './config.js';
 // v5.2.1: toernooi-uitslag schrijft standen en punten samen weg (server-side).
 const _verwerkToernooiStandenFn = httpsCallable(functions, 'verwerkToernooiStanden');
 // v5.10.0: verwijdert een Auth-account waarvan het profiel al weg is. Bestond
@@ -3776,6 +3776,41 @@ async function toggleMatrixVoorDeelnemers(aan) {
 }
 window.toggleMatrixVoorDeelnemers = toggleMatrixVoorDeelnemers;
 
+// ============================================================
+//  v6.5.2 — DE LADDER ACHTERAF KIEZEN
+// ------------------------------------------------------------
+//  Sierk, 30 november 2026: "Het toernooi einde seizoen 2026 is gespeeld maar
+//  waarschijnlijk is de optie om deze te laten tellen voor de ladder niet
+//  aangeklikt. Kan dat alsnog?" De ranking-ladder werd alleen bij het
+//  aanmaken gekozen (startToernooi); daarna was er geen knop meer, en "opnieuw
+//  instellen" kan niet als er scores zijn. Afsluiten leest rankingLadderIds op
+//  het moment van afsluiten — dus zolang het toernooi niet is afgesloten, is
+//  dit het enige dat ontbrak. Alleen coördinator en beheerder (een
+//  toernooileider heeft niets te zeggen over de ladder, v6.0.0), en niet bij
+//  een strokeplay-dag (dan telt het toernooi nooit, zie heeftStrokeplayDag).
+//  Er is nog maar één ranking-ladder per toernooi (v5.12.8).
+// ============================================================
+async function kiesToernooiLadder(ladderId) {
+  try {
+    if (!toernooiData || !actieveToernooiId) return;
+    if (!isCoordinatorRol()) { toast('Alleen een coördinator of beheerder kiest de ladder'); return; }
+    if (toernooiData.status === 'afgerond' || toernooiData.status === 'geannuleerd') {
+      toast('Dit toernooi is al afgesloten — de ladder kiezen kan niet meer', 9000);
+      return;
+    }
+    const ids = ladderId ? [ladderId] : [];
+    await updateDoc(doc(db, 'toernooien', actieveToernooiId), { rankingLadderIds: ids, ladderId: ladderId || null });
+    toernooiData.rankingLadderIds = ids;
+    toernooiData.ladderId = ladderId || null;
+    const idx = alleToernooien.findIndex(t => t.id === actieveToernooiId);
+    if (idx >= 0) { alleToernooien[idx].rankingLadderIds = ids; alleToernooien[idx].ladderId = ladderId || null; }
+    renderToernooiActief();
+    const naam = alleLadders.find(l => l.id === ladderId)?.naam;
+    toast(naam ? `Telt voor de ladder ${naam} ✓ — die wordt bijgewerkt bij Toernooi afsluiten` : 'Telt niet voor een ladder');
+  } catch(e) { toernooiFout('Ladder kiezen', e); }
+}
+window.kiesToernooiLadder = kiesToernooiLadder;
+
 async function toonToernooiUitslag() {
   try {
     if (!toernooiData || !actieveToernooiId) return;
@@ -4906,7 +4941,7 @@ function renderToernooiActief() {
     </div>`;
 
   const echteScorecardKaart = `
-    <div class="card">
+    <div class="card vaste-kop">
       <div class="card-header inklapbaar ${dagAfgerond ? 'ingeklapt' : ''}" onclick="toggleAdminKaart(this)">
         <h2>${scorecardTitel}</h2>
         <div style="display:flex;gap:6px" onclick="event.stopPropagation()">
@@ -5081,6 +5116,20 @@ function renderToernooiActief() {
       <div style="padding:8px 12px;background:var(--gold-pale);border-radius:8px;margin-bottom:8px;font-size:12px;color:var(--gold)">
         ⚠ Er zit een <strong>strokeplay-dag</strong> in dit toernooi. De ladderstand
         wordt daarom niet bijgewerkt bij het afsluiten.
+      </div>
+      ` : ''}
+      ${isCoordinatorRol() && !heeftStrokeplayDag(t) && t.status !== 'afgerond' && t.status !== 'geannuleerd' ? `
+      <!-- v6.5.2: de ladder achteraf kiezen (zie kiesToernooiLadder). -->
+      <div class="form-group" style="margin-bottom:10px">
+        <label for="t-ladder-achteraf">Telt voor de ladder</label>
+        <select id="t-ladder-achteraf" onchange="kiesToernooiLadder(this.value)" style="width:100%">
+          <option value=""${(t.rankingLadderIds?.[0] || t.ladderId) ? '' : ' selected'}>Geen — telt niet voor een ladder</option>
+          ${alleLadders.map(l => `<option value="${escAttr(l.id)}"${l.id === (t.rankingLadderIds?.[0] || t.ladderId) ? ' selected' : ''}>${esc(l.naam)}</option>`).join('')}
+        </select>
+        <p style="font-size:11px;color:var(--light);margin:6px 0 0">
+          Bij Toernooi afsluiten wordt deze ladder bijgewerkt. Vlak daarvoor komt er een
+          snapshot, zodat je terug kunt.
+        </p>
       </div>
       ` : ''}
       ${dagAfgerond && (t.dagen || []).every(d => d.afgerond) ? `
@@ -5565,6 +5614,7 @@ function renderTScorecard() {
 
   scorecardWrap.innerHTML = html;
   scorecardWrap._activeFlight = activeFi;
+  zetVasteKop(scorecardWrap.querySelector('table.scorecard'));   // v6.5.4
 }
 
 function refreshToernooiScorekaart() {
@@ -6935,7 +6985,7 @@ function openToernooiAfsluiten() {
   });
   html += `</div><p style="font-size:12px;color:var(--light)">${
     heeftRankingLadders
-      ? `Rankingposities worden bijgewerkt in: ${rankingLadderNamen}. Alleen spelers met 5+ ladderwedstrijden.`
+      ? `Rankingposities worden bijgewerkt in: ${rankingLadderNamen}. Alleen spelers die in die ladder staan tellen mee; gasten niet. Vlak daarvoor komt er een snapshot.`
       : 'Er zijn geen ranking ladders gekoppeld. Ladders worden niet aangepast.'
   }</p>`;
 
@@ -6960,6 +7010,22 @@ async function bevestigToernooiAfsluiten() {
     if (!actieveToernooiId) {
       toast('Afsluiten kan niet: dit toernooi is niet gekoppeld aan de database', 9000);
       return;
+    }
+
+    // v6.5.2: terugzetpunt VÓÓR het bijwerken van de ladder. Tot nu kwam er
+    // alleen een snapshot ná ("Na toernooi"); pakte het bijwerken verkeerd
+    // uit, dan was er geen stand van vlak ervoor. Lukt de snapshot niet, dan
+    // gebeurt er niets (BOUWNORMEN F5) — daarom staat dit vóór het opruimen
+    // van de gastlogins, de eerste stap die iets verandert.
+    const _laddersVoorSnapshot = heeftStrokeplayDag(t) ? [] :
+      (t.rankingLadderIds?.length > 0 ? t.rankingLadderIds : (t.ladderId ? [t.ladderId] : []));
+    for (const ladderId of _laddersVoorSnapshot) {
+      stap = 'snapshot vóór het bijwerken';
+      const gelukt = await slaSnapshotOp(`Vóór toernooi: ${t.naam}`, ladderId);
+      if (!gelukt) {
+        toast('Snapshot maken mislukt — er is niets veranderd. Probeer het opnieuw.', 9000);
+        return;
+      }
     }
 
     // v5.10.0: gastlogins mogen na afloop weg.
