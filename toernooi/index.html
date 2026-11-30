@@ -383,6 +383,33 @@
   .card-collapse.ingeklapt {
     max-height: 0;
   }
+  /* ============================================================
+     v6.5.4 — DE NAMENRIJ VAN DE SCOREKAART BLIJFT STAAN
+     ------------------------------------------------------------
+     Gevraagd voor ladder én toernooi: als je verder in de ronde komt, moet je
+     nog zien welk vakje bij welke naam hoort. Volgens het "viertal" uit de
+     Goyer Tee Time Monitor (KRUISBESTUIVING E7): alle vier, of geen.
+       1. border-collapse: separate — bij collapse blijft de lijn onder de
+          namen bij de tabel achter (gemeten in WebKit, 30 nov 2026).
+       2. Een dichte achtergrond per kopvakje (Papier is doorzichtig, zie
+          hieronder bij papier).
+       3. Een eigen laag (z-index) voor de kop.
+       4. Bij de monitor: een scrolvak met een eigen hoogte. Hier andersom:
+          GEEN scrolvak om de kaart. .card en .card-collapse knippen met
+          `clip` in plaats van `hidden` (hidden maakt een scrolvak en houdt
+          het vastzetten tegen; gemeten), en het zijwaarts schuiven staat
+          alleen aan als de kaart echt te breed is (zetVasteKop in config.js).
+     Een browser zonder `clip` (iOS 15 en ouder) negeert die regel en houdt
+     hidden: dan schuift de rij weg zoals vroeger, zonder fout.
+     --vast-boven = onderkant van de balk + tabbladen (zetVasteKop).
+     ============================================================ */
+  .card.vaste-kop, .card.vaste-kop .card-collapse { overflow: clip; }
+  .vaste-kop table.scorecard { border-collapse: separate; border-spacing: 0; }
+  .vaste-kop .scorecard thead th {
+    position: sticky;
+    top: var(--vast-boven, calc(93px + env(safe-area-inset-top)));
+    z-index: 4;
+  }
   .badge {
     display: inline-block;
     padding: 2px 8px;
@@ -974,6 +1001,11 @@
     padding: 4px 6px 8px !important;
     border-bottom: 1px solid var(--dark) !important;
     vertical-align: bottom !important;
+  }
+  /* v6.5.4: de vaste namenrij heeft een dichte achtergrond nodig, anders
+     schuiven de vakjes er zichtbaar doorheen. Zelfde kleur als de kaart. */
+  html[data-theme="papier"] .vaste-kop .scorecard thead th {
+    background: var(--card-bg) !important;
   }
   html[data-theme="papier"] .scorecard th.player-col {
     font-weight: 500 !important; font-size: 13px !important; color: var(--mid) !important;
@@ -2240,7 +2272,7 @@
       <div id="match-overview"></div>
     </div>
 
-    <div class="card">
+    <div class="card vaste-kop">
       <div class="card-header inklapbaar" onclick="toggleAdminKaart(this)">
         <h2>Scorekaart</h2>
       </div>

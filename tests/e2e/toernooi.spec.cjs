@@ -1567,6 +1567,54 @@ test.describe('Toernooi — de hele route', () => {
     }
   });
 
+  // v6.5.4: de namenrij van "Scores invoeren" blijft staan (zie de rondeproef
+  // VASTE KOP in app.spec.cjs voor het waarom).
+  test('VASTE KOP: toernooi — de namenrij blijft staan, in alle drie de stijlen', async ({ page }) => {
+    test.setTimeout(180000);
+    jaOpAlles(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await inloggen(page, 'coord@MPladder.stb');
+    await naarToernooi(page);
+    await vulAanmaakformulier(page, 'Vaste kop', 1);
+    for (const n of ['Anna Speler', 'Bram Speler', 'Cees Speler', 'Nina Nieuw']) await kiesSpeler(page, n);
+    await naarFlightIndeling(page);
+    await slaOpEnStart(page);
+    await naarDagTab(page, 1);
+    const tabel = page.locator('#t-scorecard-wrap table.scorecard');
+    await expect(tabel.locator('tbody tr')).toHaveCount(19, { timeout: 20000 });
+    // ⚠ De kaart wordt opnieuw getekend zodra er iets binnenkomt; daarom elke
+    // keer de tabel vers opzoeken in één evaluate, niet een oude greep bewaren.
+    for (const stijl of ['club', 'matchcheck', 'papier']) {
+      await page.evaluate((s) => { document.documentElement.setAttribute('data-theme', s); window.scrollTo(0, 0); }, stijl);
+      await page.waitForTimeout(250);
+      await page.evaluate(() => {
+        const rij = document.querySelector('#t-scorecard-wrap table.scorecard').tBodies[0].rows[14];
+        window.scrollBy(0, rij.getBoundingClientRect().top - window.innerHeight / 2);
+      });
+      await page.waitForTimeout(300);
+      const m = await page.evaluate(() => {
+        const t = document.querySelector('#t-scorecard-wrap table.scorecard');
+        const th = t.tHead.rows[0].cells[1];
+        const nav = document.querySelector('nav');
+        const navOnder = parseFloat(getComputedStyle(nav).top) + nav.offsetHeight;
+        const invoer = t.tBodies[0].rows[14].querySelector('input');
+        const r = invoer.getBoundingClientRect();
+        const raak = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        return { kopTop: Math.round(th.getBoundingClientRect().top), navOnder: Math.round(navOnder),
+          collapse: getComputedStyle(t).borderCollapse, achtergrond: getComputedStyle(th).backgroundColor,
+          invoerVrij: raak === invoer && r.top >= th.getBoundingClientRect().bottom - 1 };
+      });
+      expect(Math.abs(m.kopTop - m.navOnder), `${stijl}: namenrij onder de tabbladen (${m.kopTop} vs ${m.navOnder})`).toBeLessThanOrEqual(1);
+      expect(m.collapse, `${stijl}: separate`).toBe('separate');
+      expect(m.achtergrond, `${stijl}: dichte achtergrond`).not.toMatch(/rgba\(0, 0, 0, 0\)|transparent/);
+      expect(m.invoerVrij, `${stijl}: hole 15 zichtbaar en niet bedekt`).toBe(true);
+    }
+    const vak = tabel.locator('tbody tr').nth(14).locator('input').first();
+    await vak.fill('5');
+    await vak.blur();
+    await expect(vak, 'hole 15 laat zich invullen').toHaveValue('5');
+  });
+
   test('DAGEN BEHEREN: dag toevoegen op een andere baan, wijzigen en verwijderen', async ({ page }) => {
     test.setTimeout(180000);
     jaOpAlles(page);

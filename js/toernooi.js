@@ -4,7 +4,7 @@
 //  v11.106: live/-subcollectie als bron van waarheid; scorekaart bovenaan voor spelers
 //  Datastructuur: t.dagen[dagNr-1].{datum,baan,holes,flights,scores,afgerond}
 // ============================================================
-import { db, auth, LADDERS_COL, TOERNOOIEN_COL, UITSLAGEN_COL, SNAPSHOTS_COL, ARCHIEF_DOC, UITDAGINGEN_DOC, USERS_DOC, INVITE_DOC, BANEN_DOC, DEFAULT_STATE, esc, escAttr, functions, httpsCallable, IS_TEST, IS_EMULATOR, EMAIL_SUFFIX, firebaseConfig, loginNaamVan, toernooiAdres } from './config.js';
+import { db, auth, LADDERS_COL, TOERNOOIEN_COL, UITSLAGEN_COL, SNAPSHOTS_COL, ARCHIEF_DOC, UITDAGINGEN_DOC, USERS_DOC, INVITE_DOC, BANEN_DOC, DEFAULT_STATE, esc, escAttr, functions, httpsCallable, IS_TEST, IS_EMULATOR, EMAIL_SUFFIX, firebaseConfig, loginNaamVan, toernooiAdres, zetVasteKop } from './config.js';
 // v5.2.1: toernooi-uitslag schrijft standen en punten samen weg (server-side).
 const _verwerkToernooiStandenFn = httpsCallable(functions, 'verwerkToernooiStanden');
 // v5.10.0: verwijdert een Auth-account waarvan het profiel al weg is. Bestond
@@ -4941,7 +4941,7 @@ function renderToernooiActief() {
     </div>`;
 
   const echteScorecardKaart = `
-    <div class="card">
+    <div class="card vaste-kop">
       <div class="card-header inklapbaar ${dagAfgerond ? 'ingeklapt' : ''}" onclick="toggleAdminKaart(this)">
         <h2>${scorecardTitel}</h2>
         <div style="display:flex;gap:6px" onclick="event.stopPropagation()">
@@ -5614,6 +5614,7 @@ function renderTScorecard() {
 
   scorecardWrap.innerHTML = html;
   scorecardWrap._activeFlight = activeFi;
+  zetVasteKop(scorecardWrap.querySelector('table.scorecard'));   // v6.5.4
 }
 
 function refreshToernooiScorekaart() {
