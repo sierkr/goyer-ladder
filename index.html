@@ -1839,6 +1839,19 @@
   </div>
 </div>
 
+<!-- v6.5.5: betaald-vinkje uitzetten vraagt eerst bevestiging (zetBetaald in
+     js/ladder.js). Aanzetten blijft één tik. -->
+<div class="modal-overlay" id="modal-betaald-uit" style="align-items:center">
+  <div class="modal" style="border-radius:16px">
+    <h3>Betaald weghalen?</h3>
+    <p id="betaald-uit-tekst" style="font-size:14px;line-height:1.5;color:var(--dark);margin:0 0 16px"></p>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" style="flex:1" onclick="closeModal('modal-betaald-uit')">Annuleren</button>
+      <button class="btn btn-primary" style="flex:2" id="betaald-uit-knop" onclick="bevestigBetaaldUit()">Niet betaald zetten</button>
+    </div>
+  </div>
+</div>
+
 <!-- Nieuw seizoen modal — v6.5.0: per ladder, met een keuze voor de beginstand
      en de nieuwe stand meteen als lijst. Zie js/archief.js. -->
 <div class="modal-overlay" id="modal-nieuw-seizoen" style="align-items:center">

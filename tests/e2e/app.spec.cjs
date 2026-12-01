@@ -787,12 +787,31 @@ test.describe('Beheer', () => {
         'Bram: laddernaam rood').toHaveCount(1);
 
       // ── Uitvinken haalt het weer weg ─────────────────────────
+      // v6.5.5: maar pas na bevestigen. Een tik opent een venster; het vinkje
+      // en de database blijven onveranderd tot de knop "Niet betaald zetten".
       await coord.click('#nav-ladder-btn');
       const annaVink2 = coord.locator('#ladder-list-mp .ladder-item', { hasText: 'Anna Speler' }).locator('.betaald-vink');
-      await annaVink2.uncheck();
+      const venster = coord.locator('#modal-betaald-uit');
+      await annaVink2.click();
+      await expect(venster, 'uitzetten opent eerst een venster').toHaveClass(/open/);
+      await expect(coord.locator('#betaald-uit-tekst')).toContainText('Bij bevestigen');
+      await expect(coord.locator('#betaald-uit-tekst')).toContainText('Anna Speler');
+      await expect(annaVink2, 'het vinkje staat nog aan').toBeChecked();
+      // Annuleren: niets veranderd.
+      await coord.click('#modal-betaald-uit button:has-text("Annuleren")');
+      await expect(venster).not.toHaveClass(/open/);
+      await coord.waitForTimeout(1500);
+      expect(((await beheerDb.doc('ladders/mp').get()).data().betaald || {})[annaId], 'na Annuleren nog betaald').toBe(true);
+      await expect(annaVink2).toBeChecked();
+      // Nu echt: tikken en bevestigen.
+      await annaVink2.click();
+      await expect(venster).toHaveClass(/open/);
+      await coord.click('#betaald-uit-knop');
+      await expect(venster).not.toHaveClass(/open/);
       await expect.poll(async () =>
         ((await beheerDb.doc('ladders/mp').get()).data().betaald || {})[annaId],
         { timeout: 15000, message: 'het vinkje is weer weg' }).toBeUndefined();
+      await expect(coord.locator('#ladder-list-mp .ladder-item', { hasText: 'Anna Speler' }).locator('.betaald-vink')).not.toBeChecked();
     } finally {
       await beheerDb.doc('ladders/mp').update({ betaald: FieldValue.delete() }).catch(() => {});
       await beheerDb.doc(`spelers/${coordId}`).update({ rol: 'coordinator' });

@@ -803,8 +803,39 @@ function betaaldTellingHtml(ladderId, spelers) {
     Betaald: ${betaald} van ${metUid.length}</div>`;
 }
 
+// v6.5.5 — UITZETTEN VRAAGT EERST BEVESTIGING. Sierk, 30 november 2026:
+// "Vinkje is niet helemaal waterdicht, als je het per ongeluk weer uitzet bij
+// iemand." Keuze A uit vier: aanzetten blijft één tik; uitzetten zet het
+// vinkje eerst terug en opent een venster met "Bij bevestigen: …" en één knop
+// (Sierks regel: aantikken mag niets uitvoeren dat gevolgen heeft). Pas die
+// knop slaat op. Annuleren of wegklikken laat alles zoals het was.
+let _betaaldUitWacht = null;   // { ladderId, uid, naam }
+
 async function zetBetaald(ladderId, uid, vak) {
   const aan = !!vak?.checked;
+  if (!aan) {
+    if (vak) vak.checked = true;   // eerst terug: er is nog niets veranderd
+    const naam = (getLadderSpelers(ladderId) || []).find(s => s.uid === uid)?.naam || 'deze speler';
+    const ladderNaam = alleLadders.find(x => x.id === ladderId)?.naam || 'deze ladder';
+    _betaaldUitWacht = { ladderId, uid, naam };
+    const tekst = document.getElementById('betaald-uit-tekst');
+    if (tekst) tekst.innerHTML = `<strong>Bij bevestigen:</strong> ${esc(naam)} staat in ${esc(ladderNaam)} weer op <strong>niet betaald</strong>.`;
+    document.getElementById('modal-betaald-uit')?.classList.add('open');
+    return;
+  }
+  await _slaBetaaldOp(ladderId, uid, true, vak);
+}
+
+async function bevestigBetaaldUit() {
+  const w = _betaaldUitWacht;
+  _betaaldUitWacht = null;
+  document.getElementById('modal-betaald-uit')?.classList.remove('open');
+  if (!w) return;
+  await _slaBetaaldOp(w.ladderId, w.uid, false, null);
+}
+window.bevestigBetaaldUit = bevestigBetaaldUit;
+
+async function _slaBetaaldOp(ladderId, uid, aan, vak) {
   const l = alleLadders.find(x => x.id === ladderId);
   const naam = (getLadderSpelers(ladderId) || []).find(s => s.uid === uid)?.naam || 'Speler';
   if (vak) vak.disabled = true;
