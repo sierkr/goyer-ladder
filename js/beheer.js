@@ -624,6 +624,19 @@ async function maakSnapshotNu() {
   }
 }
 
+// ============================================================
+//  snapshotNaam — v6.5.6
+//  Tot v6.5.6 heette de snapshot na een partij "Partij: …". Het is de stand
+//  NÁ die partij; Sierk zette er op 5 december 2026 een terug om de eerste
+//  partij van het seizoen ongedaan te maken, en er veranderde niets. Nieuwe
+//  heten "Na partij: …"; de oude worden in het venster ook zo getoond. In de
+//  database verandert niets.
+// ============================================================
+function snapshotNaam(label) {
+  const t = String(label ?? '');
+  return t.startsWith('Partij: ') ? 'Na partij: ' + t.slice('Partij: '.length) : t;
+}
+
 async function laadSnapshots() {
   const wrap = document.getElementById('snapshots-list');
   if (!wrap) return;
@@ -639,7 +652,7 @@ async function laadSnapshots() {
       const data = d.data();
       return `<div style="display:flex;align-items:center;padding:10px 16px;border-bottom:1px solid var(--border);gap:10px">
         <div style="flex:1">
-          <div style="font-weight:500;font-size:13px">${esc(data.label)}</div>
+          <div style="font-weight:500;font-size:13px">${esc(snapshotNaam(data.label))}</div>
           <div style="font-size:11px;color:var(--light)">${esc(data.datum)}${data.ladderNaam ? ' · ' + esc(data.ladderNaam) : ''}</div>
         </div>
         <button class="btn btn-sm btn-ghost" onclick="herstelSnapshot('${escAttr(d.id)}')">↩ Herstel</button>
@@ -676,7 +689,7 @@ async function herstelSnapshot(snapId) {
         'Alleen de posities worden hersteld; de puntenadministratie blijft staan zoals hij nu is.';
 
     if (!confirm(
-      `Ladderstand van "${ladderNaam}" herstellen naar:\n${data.label} (${data.datum})?\n\n` +
+      `Ladderstand van "${ladderNaam}" herstellen naar:\n${snapshotNaam(data.label)} (${data.datum})?\n\n` +
       `${aantalSpelers} spelers worden teruggezet.\n` +
       `De huidige stand wordt eerst opgeslagen als snapshot.${waarschuwing}`
     )) return;

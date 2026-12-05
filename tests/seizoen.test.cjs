@@ -10,7 +10,7 @@
 // ============================================================
 const { laadSeizoenKern, maakChecker } = require('./harnas.cjs');
 const { staat, check } = maakChecker();
-const { seizoenBeginstand } = laadSeizoenKern();
+const { seizoenBeginstand, seizoenWaarschuwing } = laadSeizoenKern();
 
 // Huidige stand: A1 … F6. Bewust door elkaar aangeleverd.
 const STAND = [
@@ -77,6 +77,18 @@ module.exports = (async () => {
   }
   check('lege ladder', seizoenBeginstand([], 'gewonnen'), []);
   check('geen lijst', seizoenBeginstand(null, 'huidig'), []);
+
+  // v6.5.6 (punt D): Sierk, 5 dec 2026 — eerste partij van seizoen 2027 zette
+  // Erik en Leo van plek 6 en 31 naar 1 en 2, omdat "zonder partijen onderaan"
+  // aan stond. Het venster waarschuwt daar nu voor.
+  console.log('\n══ WAARSCHUWING ZONDER PARTIJEN ONDERAAN (v6.5.6) ══\n');
+  check('regel aan: waarschuwing', seizoenWaarschuwing({ zonderPartijenOnderaan: true }).includes('Spelers zonder partijen onderaan'), true);
+  check('regel aan: zegt wat er gebeurt', seizoenWaarschuwing({ zonderPartijenOnderaan: true }).includes('komt bovenaan, ook bij verlies'), true);
+  check('regel aan: zegt waar het uit kan', seizoenWaarschuwing({ zonderPartijenOnderaan: true }).includes('Beheren, Instellingen'), true);
+  check('regel uit: niets', seizoenWaarschuwing({ zonderPartijenOnderaan: false }), '');
+  check('regel niet ingesteld: niets', seizoenWaarschuwing({ laagStijg: 4 }), '');
+  check('alleen echt true telt (geen "true" als tekst)', seizoenWaarschuwing({ zonderPartijenOnderaan: 'true' }), '');
+  check('geen instellingen: niets', seizoenWaarschuwing(null), '');
 
   return staat;
 })();

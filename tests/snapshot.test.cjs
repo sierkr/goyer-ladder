@@ -73,5 +73,22 @@ module.exports = (async () => {
     check('geen ladder → false', await L.slaSnapshotOp('x', null), false);
   }
 
+  // v6.5.6 (punt A): de snapshot na een partij is de stand NÁ die partij.
+  // Sierk zette er op 5 dec 2026 een terug om de partij ongedaan te maken en
+  // er veranderde niets. Oude snapshots heten "Partij: …"; het venster toont
+  // ze als "Na partij: …". De rest blijft zoals hij was.
+  console.log('\n══ NAAM IN HET VENSTER (v6.5.6) ══\n');
+  {
+    const K = laadSnapshotKern();
+    check('oude "Partij: …" wordt "Na partij: …"',
+      K.snapshotNaam('Partij: Erik Prillevitz vs Leo Lauw vs Simone'), 'Na partij: Erik Prillevitz vs Leo Lauw vs Simone');
+    check('nieuwe "Na partij: …" blijft gelijk', K.snapshotNaam('Na partij: Anna vs Bram'), 'Na partij: Anna vs Bram');
+    check('Eindstand blijft gelijk', K.snapshotNaam('Eindstand Seizoen 2027'), 'Eindstand Seizoen 2027');
+    check('Beginstand blijft gelijk', K.snapshotNaam('Beginstand Seizoen 2027'), 'Beginstand Seizoen 2027');
+    check('Vóór toernooi blijft gelijk', K.snapshotNaam('Vóór toernooi: Einde SEIZOEN 2026'), 'Vóór toernooi: Einde SEIZOEN 2026');
+    check('"Partij" midden in de naam blijft gelijk', K.snapshotNaam('Handmatig — Partij: x'), 'Handmatig — Partij: x');
+    check('geen naam → lege tekst', K.snapshotNaam(undefined), '');
+  }
+
   return staat;
 })();

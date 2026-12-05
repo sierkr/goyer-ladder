@@ -1348,6 +1348,65 @@ test.describe.serial('Spelvormen', () => {
       const ninaNa = await voor(nina.uid);
       expect(ninaNa.gewonnen, 'Nina boekt een winst').toBe((ninaVoor.gewonnen || 0) + 1);
       expect(ninaNa.rank, 'en staat hoger dan voorheen').toBeLessThan(ninaVoor.rank);
+      // v6.5.6: ook een spelvorm krijgt een snapshot "Na partij" (door de server).
+      await expect.poll(async () => (await beheerDb.collection('snapshots')
+        .where('partijId', '==', partij.partijId).get()).docs.map(d => d.data().label),
+        { timeout: 15000, message: 'snapshot na de Wolf-partij' })
+        .toEqual([expect.stringMatching(/^Na partij: /)]);
+    } finally {
+      await ctx.close();
+    }
+  });
+
+  // ============================================================
+  //  v6.5.6 (punt A en C) — SNAPSHOT NA EEN PARTIJ, OOK BIJ EEN GEWONE SPELER
+  // ------------------------------------------------------------
+  //  In de reservekopie van 29 nov 2026 had ongeveer 35 van de 87 MP-partijen
+  //  geen snapshot: bevestigde een gewone speler, dan weigerde de server
+  //  (maakLadderSnapshot, alleen coördinator) en struikelde de terugvalweg in
+  //  de app. Nu maakt verwerkPartijUitslag hem; de app maakt er dan geen
+  //  tweede bij. Cees is een gewone speler.
+  // ============================================================
+  test('SNAPSHOT NA PARTIJ: gewone speler sluit matchplay af, precies één "Na partij"', async ({ browser }) => {
+    test.setTimeout(180000);
+    const ctx = await browser.newContext();
+    const cees = await ctx.newPage();
+    const begin = Date.now();
+    try {
+      await inloggen(cees, 'cees');
+      await expect(cees.locator('#ladder-list-mp')).toContainText('Nina Nieuw', { timeout: 25000 });
+      await cees.click('#nav-partij-btn');
+      await cees.selectOption('#partij-ladder-select', 'mp').catch(() => {});
+      await cees.selectOption('#baan-select', 'De Goyer');
+      await cees.fill('#player-2', 'Nina');
+      await cees.locator('#speler-lijst-2 .speler-zoek-item', { hasText: 'Nina Nieuw' }).first().click();
+      await expect(cees.locator('#slot-2')).toHaveAttribute('data-speler-id', /\S/);
+      await cees.locator('#page-partij button:has-text("Partij starten")').first().click();
+      await expect(cees.locator('#page-ronde')).toHaveClass(/active/, { timeout: 20000 });
+
+      const partij = ((await beheerDb.doc('ladders/mp').get()).data()?.actievePartijen || [])
+        .find(p => (p.spelers || []).some(x => x.naam === 'Cees Speler') && (p.spelers || []).some(x => x.naam === 'Nina Nieuw')
+          && (p.speltype || 'matchplay') === 'matchplay');
+      expect(partij, 'de matchplay-partij loopt').toBeTruthy();
+
+      await cees.click('#ronde-afsluiten-btn');
+      await expect(cees.locator('#modal-uitslag')).toHaveClass(/open/, { timeout: 10000 });
+      await cees.click('#win-0-A');
+      await cees.click('#modal-uitslag button:has-text("Uitslag verwerken")');
+      await expect.poll(async () => ((await beheerDb.doc('ladders/mp').get()).data()?.actievePartijen || [])
+        .some(p => p.partijId === partij.partijId), { timeout: 20000, message: 'de partij is afgerond' }).toBe(false);
+
+      // De server maakte hem: hij draagt het partijId en bevat punten.
+      await expect.poll(async () => (await beheerDb.collection('snapshots')
+        .where('partijId', '==', partij.partijId).get()).docs.map(d => [d.data().label, d.data().bevatPunten]),
+        { timeout: 15000, message: 'snapshot na de partij, door de server' })
+        .toEqual([['Na partij: Cees Speler vs Nina Nieuw', true]]);
+      // En de app maakte er geen tweede bij (die zou geen partijId hebben).
+      await cees.waitForTimeout(3000);
+      const sindsBegin = (await beheerDb.collection('snapshots').where('ladderId', '==', 'mp').get()).docs
+        .map(d => d.data()).filter(d => (d.timestamp || 0) >= begin);
+      expect(sindsBegin.map(d => d.label), 'precies één snapshot sinds het begin van deze proef')
+        .toEqual(['Na partij: Cees Speler vs Nina Nieuw']);
     } finally {
       await ctx.close();
     }
@@ -1375,7 +1434,9 @@ test.describe('Nieuw seizoen', () => {
     await beheerDb.doc(`ladders/${LADDER}`).set({
       naam: 'Proefseizoen', spelerIds: [anna, bram, cees], uitslagen: [], actievePartijen: [],
       betaald: { [anna]: true },
-      config: { laagStijg: 4, laagZak: 2, hoogStijg: 1, hoogZak: 1, drempel: 4, activiteitPeriode: 'maand' },
+      // v6.5.6 (punt D): de regel staat aan, dus het venster moet waarschuwen.
+      config: { laagStijg: 4, laagZak: 2, hoogStijg: 1, hoogZak: 1, drempel: 4, activiteitPeriode: 'maand',
+                zonderPartijenOnderaan: true },
     });
     // Anna staat bovenaan maar won niets; Bram won alles.
     await beheerDb.doc(`ladders/${LADDER}/standen/${anna}`).set({ rank: 1, partijen: 2, gewonnen: 0 });
@@ -1416,6 +1477,10 @@ test.describe('Nieuw seizoen', () => {
       await page.fill('#seizoen-naam', 'Proefseizoen 2027');
       await expect(page.locator('#seizoen-gevolg')).toContainText('Bij bevestigen');
       await expect(page.locator('#seizoen-gevolg')).toContainText('Eindstand Proefseizoen 2027');
+      // v6.5.6 (punt B en D)
+      await expect(page.locator('#seizoen-gevolg')).toContainText('Beginstand Proefseizoen 2027');
+      await expect(page.locator('#seizoen-waarschuwing'), 'waarschuwing: zonder partijen onderaan staat aan').toBeVisible();
+      await expect(page.locator('#seizoen-waarschuwing')).toContainText('komt bovenaan, ook bij verlies');
 
       // Eén tik, geen tussenvraag.
       let vragen = 0;
@@ -1434,10 +1499,17 @@ test.describe('Nieuw seizoen', () => {
       expect(ladderNa.betaald, 'betaald-vinkjes uit').toBeUndefined();
 
       // ── Terugzetpunt staat er, het oude snapshot van deze ladder niet ──
+      // v6.5.6 (punt B): plus een snapshot van de nieuwe beginstand.
       const snaps = (await beheerDb.collection('snapshots').where('ladderId', '==', LADDER).get()).docs.map(d => d.data());
-      expect(snaps.map(s => s.label), 'alleen het terugzetpunt').toEqual(['Eindstand Proefseizoen 2027']);
-      const annaInSnap = (snaps[0].spelers || []).find(s => s.uid === anna);
+      expect(snaps.map(s => s.label).sort(), 'terugzetpunt en beginstand')
+        .toEqual(['Beginstand Proefseizoen 2027', 'Eindstand Proefseizoen 2027']);
+      const eind = snaps.find(s => s.label.startsWith('Eindstand'));
+      const annaInSnap = (eind.spelers || []).find(s => s.uid === anna);
       expect(annaInSnap && [annaInSnap.rank, annaInSnap.partijen], 'het terugzetpunt heeft de oude stand').toEqual([1, 2]);
+      const begin = snaps.find(s => s.label.startsWith('Beginstand'));
+      const plekBegin = Object.fromEntries((begin.spelers || []).map(s => [s.uid, `${s.rank}:${s.partijen}`]));
+      expect([plekBegin[bram], plekBegin[cees], plekBegin[anna]], 'de beginstand is de nieuwe stand, tellers op 0')
+        .toEqual(['1:0', '2:0', '3:0']);
       expect((await oudProef.get()).exists, 'het oude snapshot van deze ladder is weg').toBe(false);
 
       // ── De andere ladder is ongemoeid ──

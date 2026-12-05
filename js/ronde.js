@@ -1648,6 +1648,8 @@ function _scoreVanMatchup(matchup, kant) {
 
 async function bevestigUitslag() {
   let _alVerwerkt = false;
+  // v6.5.6: maakte de server de snapshot na de partij al? Dan niet nog een.
+  let _snapshotDoorServer = false;
   console.log('[bevestig] bevestigUitslag gestart');
   const p = mijnPartij();
   if (!p) { console.warn('[bevestig] geen mijnPartij — abort'); return; }
@@ -1824,6 +1826,7 @@ async function bevestigUitslag() {
         matchups: matchupsPayload,
       });
       changes = resultaat?.data?.changes || [];
+      _snapshotDoorServer = resultaat?.data?.snapshotGemaakt === true;
       if (resultaat?.data?.alVerwerkt) {
         // v5.7.0 — BESTAANDE FOUT, hier gerepareerd. De ladder was al
         // beschermd tegen dubbel verwerken, maar de client schreef daarna
@@ -1933,7 +1936,13 @@ async function bevestigUitslag() {
   // Cloud Function hierboven — syncStandenNaBevestigUitslag() is hier niet
   // meer nodig (en zou anders de server-berekening overschrijven met stale
   // client-data, aangezien rankSpelers niet meer lokaal wordt bijgehouden).
-  slaSnapshotOp(`Partij: ${p.spelers.map(s => s.naam).join(' vs ')}`, p.ladderId);
+  // v6.5.6: "Na partij" — het is de stand ná deze partij, niet ervoor. Sinds
+  // v6.5.6 maakt de server hem (ook als een gewone speler bevestigt; de app
+  // mocht dat niet en de snapshot ontbrak dan). Alleen als de server dat niet
+  // meldt — oude server, of het lukte daar niet — doet de app het nog zelf.
+  if (!_snapshotDoorServer) {
+    slaSnapshotOp(`Na partij: ${p.spelers.map(s => s.naam).join(' vs ')}`, p.ladderId);
+  }
 
   // Update knockout bracket als dit een knockout ladder is
   await verwerkKnockoutUitslag(p);

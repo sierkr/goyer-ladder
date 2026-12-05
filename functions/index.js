@@ -1859,7 +1859,39 @@ exports.verwerkPartijUitslag = onCall(
         .map(d => d.ref.delete()));
     } catch (e) { console.warn('spelersprofielen opruimen mislukt:', e?.message); }
 
-    return { success: true, changes, spelerRegels };
+    // v6.5.6 — DE SNAPSHOT NA DE PARTIJ MAAKT NU DE SERVER.
+    // Tot nu deed de app dat ná deze aanroep, via maakLadderSnapshot. Die
+    // weigert een gewone speler (alleen coordinator), en de terugvalweg in de
+    // app struikelde over het opruimen van oude snapshots (lezen mag alleen de
+    // coordinator). Bevestigde een gewone speler, dan kwam er dus GEEN
+    // snapshot: in de reservekopie van 29 nov 2026 ontbrak hij bij ongeveer
+    // 35 van de 87 MP-partijen. Hier, met beheerrechten, lukt hij altijd.
+    // "Na partij": het is de stand NÁ deze partij (Sierk zette op 5 dec 2026
+    // zo'n snapshot terug om de partij ongedaan te maken; er veranderde niets).
+    // Mislukt hij, dan blijft de uitslag gewoon staan; de app ziet aan
+    // snapshotGemaakt dat hij het zelf nog moet proberen.
+    let snapshotGemaakt = false;
+    try {
+      const namen = (partij.spelers || [])
+        .map(sp => sp && (sp.naam || naamVanUid[sp.uid] || sp.uid))
+        .filter(Boolean);
+      const { spelers } = await _leesLadderStaat(fs, ladderId);
+      const datum = new Date().toLocaleString('nl-NL', { timeZone: 'Europe/Amsterdam' });
+      await fs.collection('snapshots').add({
+        label: 'Na partij: ' + namen.join(' vs '),
+        ladderId,
+        ladderNaam: ladderData.naam || ladderId,
+        timestamp: Date.now(),
+        datum,
+        spelers,
+        bevatPunten: true,
+        partijId,
+        gemaaktDoor: auth.uid,
+      });
+      snapshotGemaakt = true;
+    } catch (e) { console.warn('snapshot na partij mislukt:', e?.message); }
+
+    return { success: true, changes, spelerRegels, snapshotGemaakt };
   }
 );
 

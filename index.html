@@ -1777,6 +1777,7 @@
   <div class="modal">
     <h3>Ladderstand herstellen</h3>
     <p style="font-size:13px;color:var(--mid);margin-bottom:12px">Kies een moment om naar terug te keren. Snapshots worden 2 jaar bewaard. De huidige stand wordt automatisch vastgelegd voordat er hersteld wordt.</p>
+    <p id="snapshots-uitleg-partij" style="font-size:13px;color:var(--mid);margin-bottom:12px">Eén partij ongedaan maken? Ga naar het tabblad Uitslag en tik bij die partij op Terugdraaien. Een snapshot "Na partij" is de stand ná die partij: terugzetten draait die partij niet terug.</p>
     <div id="snapshots-list"></div>
     <button class="btn btn-ghost btn-block" style="margin-top:16px" onclick="closeModal('modal-snapshots')">Sluiten</button>
   </div>
@@ -1876,6 +1877,7 @@
       <div id="seizoen-voorbeeld" style="max-height:40vh;overflow-y:auto"></div>
     </div>
     <p id="seizoen-gevolg" style="font-size:13px;color:var(--mid);line-height:1.5;margin:0 0 14px"></p>
+    <p id="seizoen-waarschuwing" style="display:none;font-size:13px;color:var(--alert-text);line-height:1.5;margin:0 0 14px"></p>
     <div class="modal-actions">
       <button class="btn btn-ghost" style="flex:1" onclick="closeModal('modal-nieuw-seizoen')">Annuleren</button>
       <button class="btn btn-gold" style="flex:2" id="seizoen-start-knop" onclick="bevestigNieuwSeizoen()">Nieuw seizoen starten</button>

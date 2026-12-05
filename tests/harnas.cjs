@@ -553,8 +553,9 @@ function laadSnapshotKern() {
       return { id: 'x' };
     };
     ${knip('js/beheer.js', ['slaSnapshotOp', '_slaSnapshotClientOp', 'draaiActiviteitNu'], 'async ')}
+    ${knip('js/beheer.js', ['snapshotNaam'])}
     return {
-      draaiActiviteitNu, slaSnapshotOp,
+      draaiActiviteitNu, slaSnapshotOp, snapshotNaam,
       _log, _meldingen,
       _zetAntwoord:            (v) => { _antwoord = v; },
       _zetServerSnapshotFout:  (v) => { _serverSnapshotFout = v; },
@@ -569,8 +570,8 @@ function laadSnapshotKern() {
 // functie en wordt ECHT uit js/archief.js geknipt.
 function laadSeizoenKern() {
   const bron = `
-    ${knip('js/archief.js', ['seizoenBeginstand'])}
-    return { seizoenBeginstand };
+    ${knip('js/archief.js', ['seizoenBeginstand', 'seizoenWaarschuwing'])}
+    return { seizoenBeginstand, seizoenWaarschuwing };
   `;
   return new Function(bron)();
 }

@@ -108,6 +108,23 @@ function seizoenBeginstand(lijst, methode, opties) {
 
 let _seizoen = null;        // { ladderId, ladderNaam, stand, volgorde, methode }
 let _seizoenBezig = false;
+let _seizoenLadderId = null; // v6.5.6: al bekend vóór de stand geladen is (waarschuwing)
+
+// ============================================================
+//  seizoenWaarschuwing — v6.5.6 (punt D)
+//  Sierk, 5 december 2026: na de start van seizoen 2027 speelden Erik en Leo
+//  de eerste partij. "Spelers zonder partijen onderaan" stond aan, en omdat
+//  verder niemand nog een partij had, gingen ze van plek 6 en 31 naar 1 en 2
+//  (Erik verloor). Dat is wat die regel doet, maar bij een nieuw seizoen
+//  verwacht niemand het. Geeft de tekst terug, of '' als er niets te melden is.
+// ============================================================
+function seizoenWaarschuwing(cfg) {
+  if (!cfg || cfg.zonderPartijenOnderaan !== true) return '';
+  return 'Let op: bij deze ladder staat "Spelers zonder partijen onderaan" aan. ' +
+    'In het nieuwe seizoen heeft nog niemand een partij gespeeld, dus wie als eerste ' +
+    'een partij speelt komt bovenaan, ook bij verlies. Wil je dat niet, zet het ' +
+    'dan eerst uit bij Beheren, Instellingen.';
+}
 
 // Leest de stand van één ladder: wie erin staat, op welke plek, met tellers.
 async function _leesSeizoenStand(ladderId) {
@@ -139,6 +156,7 @@ async function openNieuwSeizoenModal(ladderId) {
   const ladder = alleLadders.find(l => l.id === ladderId);
   if (!ladder) { toast('Ladder niet gevonden'); return; }
   _seizoen = null;
+  _seizoenLadderId = ladderId;
   const jaar = new Date().getFullYear();
   document.getElementById('seizoen-titel').textContent = `Nieuw seizoen — ${ladder.naam || ladderId}`;
   document.getElementById('seizoen-naam').value = `Seizoen ${jaar}`;
@@ -212,7 +230,15 @@ function tekenSeizoenGevolg() {
   el.innerHTML = `<strong>Bij bevestigen:</strong> de eindstand van ${esc(ladder)} gaat naar het archief en er
     blijft een snapshot "Eindstand ${esc(naam)}" staan om terug te kunnen. Daarna wordt de lijst hierboven de
     nieuwe stand, gaan gespeeld en gewonnen op 0, worden de scorekaarten, uitslagen en andere snapshots van
-    deze ladder gewist en gaan de betaald-vinkjes uit. De andere ladders blijven zoals ze zijn.`;
+    deze ladder gewist en gaan de betaald-vinkjes uit. Van de nieuwe stand komt een snapshot
+    "Beginstand ${esc(naam)}". De andere ladders blijven zoals ze zijn.`;
+  // v6.5.6 (punt D): waarschuwing als "zonder partijen onderaan" aan staat.
+  const w = document.getElementById('seizoen-waarschuwing');
+  if (w) {
+    const tekst = _seizoenLadderId ? seizoenWaarschuwing(getLadderConfig(_seizoenLadderId)) : '';
+    w.textContent = tekst;
+    w.style.display = tekst ? '' : 'none';
+  }
 }
 
 const _seizoenSleutel = (lijst) => JSON.stringify((lijst || [])
@@ -290,6 +316,14 @@ async function bevestigNieuwSeizoen() {
       await Promise.all(snSnap.docs.filter(d => d.data().label !== snapLabel).map(d => deleteDoc(d.ref)));
     } catch(e) { console.warn('snapshots ladderId-filter mislukt:', e.message); }
 
+    // 6b) v6.5.6 (punt B): snapshot van de NIEUWE beginstand. Tot nu bleef
+    //     alleen "Eindstand" over (de stand van vóór het nieuwe seizoen); na
+    //     de eerste partij was er dan geen weg terug naar het begin van het
+    //     seizoen (5 dec 2026). Pas ná stap 6, anders wist die hem meteen.
+    //     Lukt hij niet, dan is het seizoen toch gestart — dat wordt gezegd.
+    const beginLabel = `Beginstand ${naam}`;
+    const beginGelukt = await slaSnapshotOp(beginLabel, ladderId);
+
     // 7) Lokale kopie bijwerken.
     const idx = alleLadders.findIndex(l => l.id === ladderId);
     if (idx >= 0) {
@@ -324,7 +358,12 @@ async function bevestigNieuwSeizoen() {
     closeModal('modal-nieuw-seizoen');
     renderAdmin();
     if (typeof renderLadder === 'function') renderLadder();
-    toast(`${naam} gestart voor ${ladderNaam} ✓`, 7000);
+    if (beginGelukt) {
+      toast(`${naam} gestart voor ${ladderNaam} ✓`, 7000);
+    } else {
+      toast(`${naam} is gestart voor ${ladderNaam}, maar de snapshot "${beginLabel}" is niet gelukt. ` +
+        'Maak er zelf een met "Snapshot maken" bij Ladder herstellen.', 12000);
+    }
   } catch(e) {
     console.error('bevestigNieuwSeizoen mislukt:', e);
     toast(terugzetpunt
