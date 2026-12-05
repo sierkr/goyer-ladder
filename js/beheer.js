@@ -529,6 +529,7 @@ async function renderAdminLadders() {
 // ============================================================
 function openSnapshotsModal() {
   document.getElementById('modal-snapshots').classList.add('open');
+  snapshotTerugNaarLijst();
   laadSnapshots();
 }
 
@@ -607,8 +608,26 @@ async function _slaSnapshotClientOp(label, ladderId) {
 //  na een toernooi, vóór een herstel). Er was geen manier om er zelf een te
 //  maken vlak voordat je iets ingrijpends doet.
 // ============================================================
+// ============================================================
+//  snapshotLadderId — v6.5.7
+//  Van welke ladder het snapshotvenster de snapshots toont. Tot nu was dat
+//  activeLadderId, en die kan LEEG zijn: na een verse inlog met de echte
+//  databaseregels wordt de opstartvraag naar ladders/ vóór het inloggen
+//  geweigerd ("Firestore init error ... list"), en dan zet het opstarten de
+//  actieve ladder nooit. Het venster zocht dan snapshots van geen enkele ladder
+//  en zei "Nog geen snapshots voor deze ladder" (gemeten 5 dec 2026 in de
+//  browserproef met regels; past bij Sierk na de uitrol van 6.5.6: "Er zijn nu
+//  geen snapshots meer", later "Nu zie ik ze ineens weer" — op zijn telefoon
+//  niet gemeten). Leeg → zoals het opstarten zelf kiest: MP, anders de eerste.
+//  De opstartfout zelf staat in OPENSTAAND.
+// ============================================================
+function snapshotLadderId() {
+  return _standAanpassenLadderId || activeLadderId
+    || (alleLadders.find(l => l.id === 'mp') || alleLadders[0])?.id || null;
+}
+
 async function maakSnapshotNu() {
-  const ladderId = _standAanpassenLadderId || _instellingenLadderId || activeLadderId;
+  const ladderId = _instellingenLadderId || snapshotLadderId();
   if (!ladderId) { toast('Kies eerst een ladder'); return; }
   const ladder = alleLadders.find(l => l.id === ladderId);
   const standaard = 'Handmatig — ' + new Date().toLocaleString('nl-NL');
@@ -642,7 +661,7 @@ async function laadSnapshots() {
   if (!wrap) return;
   try {
     const snaps = await getDocs(query(SNAPSHOTS_COL, orderBy('timestamp', 'desc')));
-    const snapLadderId = _standAanpassenLadderId || activeLadderId;
+    const snapLadderId = snapshotLadderId();
     const relevant = snaps.docs.filter(d => !d.data().ladderId || d.data().ladderId === snapLadderId);
     if (relevant.length === 0) {
       wrap.innerHTML = '<p style="font-size:13px;color:var(--light);padding:12px 16px">Nog geen snapshots voor deze ladder.</p>';
@@ -671,7 +690,93 @@ async function laadSnapshots() {
 //  toegepast — de eerstvolgende periodieke run rekende dan met een verkeerd
 //  verschil. De server zet nu beide terug, en maakt eerst automatisch een
 //  snapshot van de huidige staat.
+//
+//  v6.5.7 — EERST ZIEN WAT ER VERANDERT. Sierk, 5 december 2026: "wat heb ik
+//  aan snapshots als die niet werken". Hij zette een snapshot terug om de
+//  eerste partij van het seizoen ongedaan te maken; die snapshot was de stand
+//  NÁ de partij, er veranderde niets, en het venster zei alleen "67 spelers
+//  worden teruggezet". Nu toont het venster eerst wie er verschuift (zelfde
+//  rekenwijze als herstelLadderSnapshot op de server), en "verandert niets"
+//  als de snapshot gelijk is aan de huidige stand. Pas de knop Terugzetten
+//  doet iets (BOUWNORMEN: aantikken heeft geen gevolgen).
 // ============================================================
+
+// Rekent uit wat terugzetten doet, precies zoals herstelLadderSnapshot:
+// de spelers uit de snapshot op volgorde van hun plek (zonder plek achteraan),
+// opnieuw genummerd 1..N; wie nu in de ladder staat maar niet in de snapshot,
+// verliest zijn stand. Alleen de spelers van de ladder (`leden`) tellen, want
+// alleen die staan in beeld.
+//   snapSpelers: snapshot.spelers   huidig: { uid: {rank, partijen, gewonnen} }
+//   leden: [uid]                    namen: { uid: naam } (voor wie niet in de snapshot staat)
+function snapshotVerschil(snapSpelers, huidig, leden, namen) {
+  const bewaard = (Array.isArray(snapSpelers) ? snapSpelers : []).filter(x => x && x.uid);
+  const volgorde = [...bewaard].sort((a, b) => (a.rank || 9999) - (b.rank || 9999));
+  const nieuw = {};
+  volgorde.forEach((x, i) => { nieuw[x.uid] = { rank: i + 1, partijen: x.partijen ?? 0, gewonnen: x.gewonnen ?? 0, naam: x.naam }; });
+  const nu = huidig || {};
+  const verschuivingen = [];
+  const zonderPlek = [];
+  let tellers = 0;
+  for (const uid of (Array.isArray(leden) ? leden : [])) {
+    const h = nu[uid] || {};
+    const n = nieuw[uid];
+    const naam = (n && n.naam) || (namen && namen[uid]) || uid;
+    if (!n) { zonderPlek.push(naam); continue; }
+    const van = h.rank || 0;
+    if (van !== n.rank) verschuivingen.push({ uid, naam, van, naar: n.rank });
+    if ((h.partijen || 0) !== (n.partijen || 0) || (h.gewonnen || 0) !== (n.gewonnen || 0)) tellers++;
+  }
+  verschuivingen.sort((a, b) => a.naar - b.naar);
+  return { verschuivingen, tellers, zonderPlek,
+           gelijk: verschuivingen.length === 0 && tellers === 0 && zonderPlek.length === 0 };
+}
+
+// De tekst in het venster. `max`: zoveel verschuivingen noemen, de rest telt.
+function snapshotBevestigHtml(verschil, opties) {
+  const o = opties || {};
+  const max = o.max || 12;
+  if (verschil.gelijk) {
+    return `<p style="font-size:13px;margin:0 0 8px">Deze snapshot is gelijk aan de huidige stand.
+      Terugzetten verandert niets.</p>`;
+  }
+  const v = verschil.verschuivingen;
+  let html = `<p style="font-size:13px;margin:0 0 8px"><strong>Bij bevestigen:</strong> de stand van
+    ${esc(o.ladderNaam || 'deze ladder')} gaat terug naar dit moment. Alles wat daarna kwam gaat ook terug.
+    De huidige stand wordt eerst als snapshot bewaard.</p>`;
+  if (v.length) {
+    html += `<p style="font-size:13px;margin:0 0 4px">Wie verschuift:</p>
+      <ul id="snapshot-verschuivingen" style="font-size:13px;margin:0 0 8px;padding-left:18px">` +
+      v.slice(0, max).map(x => `<li>${esc(x.naam)}: ${x.van || 'geen plek'} naar ${x.naar}</li>`).join('') +
+      (v.length > max ? `<li>en ${v.length - max} anderen</li>` : '') + '</ul>';
+  } else {
+    html += '<p style="font-size:13px;margin:0 0 8px">Niemand verschuift.</p>';
+  }
+  if (verschil.tellers) {
+    html += `<p style="font-size:13px;margin:0 0 8px">Bij ${verschil.tellers} ${verschil.tellers === 1 ? 'speler gaan' : 'spelers gaan'}
+      gespeeld en gewonnen terug naar dat moment.</p>`;
+  }
+  if (verschil.zonderPlek.length) {
+    html += `<p style="font-size:13px;margin:0 0 8px">Niet in deze snapshot, en dus zonder plek:
+      ${verschil.zonderPlek.map(esc).join(', ')}.</p>`;
+  }
+  if (o.zonderPunten) {
+    html += `<p style="font-size:13px;margin:0 0 8px">Let op: deze snapshot is gemaakt vóór v5.2.0 en bevat
+      geen punten. Alleen de plekken worden teruggezet.</p>`;
+  }
+  return html;
+}
+
+let _snapshotKeuze = null;   // { snapId, ladderId, ladderNaam }
+
+function snapshotTerugNaarLijst() {
+  _snapshotKeuze = null;
+  const lijst = document.getElementById('snapshots-list');
+  const bev = document.getElementById('snapshot-bevestig');
+  if (lijst) lijst.style.display = '';
+  if (bev) bev.style.display = 'none';
+}
+
+// Tik op "Herstel": nog niets terugzetten, eerst laten zien wat er verandert.
 async function herstelSnapshot(snapId) {
   try {
     const snapDoc = await getDoc(doc(db, 'snapshots', snapId));
@@ -680,28 +785,52 @@ async function herstelSnapshot(snapId) {
     const ladderId = data.ladderId;
     if (!ladderId) { toast('Snapshot heeft geen ladderId'); return; }
     const ladderNaam = data.ladderNaam || ladderId;
-    const aantalSpelers = (data.spelers || []).length;
-    const heeftPunten = data.bevatPunten === true;
 
-    const waarschuwing = heeftPunten
-      ? ''
-      : '\n\nLET OP: deze snapshot is gemaakt vóór v5.2.0 en bevat geen punten. ' +
-        'Alleen de posities worden hersteld; de puntenadministratie blijft staan zoals hij nu is.';
+    const [ladderSnap, standenSnap] = await Promise.all([
+      getDoc(doc(db, 'ladders', ladderId)),
+      getDocs(collection(db, 'ladders', ladderId, 'standen')),
+    ]);
+    const leden = ((ladderSnap.exists() ? ladderSnap.data().spelerIds : null) || [])
+      .filter(id => typeof id === 'string' && id.length > 10);
+    const huidig = {};
+    standenSnap.docs.forEach(d => { huidig[d.id] = d.data(); });
+    const namen = {};
+    (store._usersCache || []).forEach(u => { if (u && u.uid) namen[u.uid] = u.naam; });
 
-    if (!confirm(
-      `Ladderstand van "${ladderNaam}" herstellen naar:\n${snapshotNaam(data.label)} (${data.datum})?\n\n` +
-      `${aantalSpelers} spelers worden teruggezet.\n` +
-      `De huidige stand wordt eerst opgeslagen als snapshot.${waarschuwing}`
-    )) return;
+    const verschil = snapshotVerschil(data.spelers, huidig, leden, namen);
+    _snapshotKeuze = { snapId, ladderId, ladderNaam };
 
-    const res = await _herstelSnapshotFn({ ladderId, isTest: IS_TEST, snapshotId: snapId });
-    const n = res?.data?.hersteld ?? aantalSpelers;
+    document.getElementById('snapshot-bevestig-titel').textContent =
+      `${snapshotNaam(data.label)} (${data.datum || ''})`;
+    document.getElementById('snapshot-bevestig-tekst').innerHTML =
+      snapshotBevestigHtml(verschil, { ladderNaam, zonderPunten: data.bevatPunten !== true });
+    document.getElementById('snapshot-terugzetten-knop').style.display = verschil.gelijk ? 'none' : '';
+    document.getElementById('snapshots-list').style.display = 'none';
+    document.getElementById('snapshot-bevestig').style.display = '';
+  } catch(e) {
+    console.error('herstelSnapshot (voorbeeld) mislukt:', e);
+    toast(e?.message || 'Snapshot bekijken mislukt');
+  }
+}
+
+// De knop Terugzetten: nu pas gebeurt het.
+async function bevestigSnapshotHerstel() {
+  const keuze = _snapshotKeuze;
+  if (!keuze) return;
+  const knop = document.getElementById('snapshot-terugzetten-knop');
+  if (knop) knop.disabled = true;
+  try {
+    const res = await _herstelSnapshotFn({ ladderId: keuze.ladderId, isTest: IS_TEST, snapshotId: keuze.snapId });
+    const n = res?.data?.hersteld ?? 0;
     renderLadder();
-    toast(`Ladderstand "${ladderNaam}" hersteld — ${n} spelers ✓`);
+    toast(`Ladderstand "${keuze.ladderNaam}" teruggezet — ${n} spelers ✓`);
+    snapshotTerugNaarLijst();
     closeModal('modal-snapshots');
   } catch(e) {
     console.error('herstelSnapshot mislukt:', e);
-    toast(e?.message || 'Herstel mislukt');
+    toast(e?.message || 'Terugzetten mislukt');
+  } finally {
+    if (knop) knop.disabled = false;
   }
 }
 
@@ -899,4 +1028,4 @@ window.kiesBackupBestand = kiesBackupBestand;
 // Expose functions to global scope (needed because script is type=module)
 // ============================================================
 
-export { openLadderBeheren, openLadderInstellingen, slaLadderInstellingenOp, openNieuweLadderModal, maakNieuweLadder, verschuifLadder, verwijderLadder, openLadderSpelersModal, slaLadderSpelersOp, puntenVeldGewijzigd, renderAdminLadders, openSnapshotsModal, slaSnapshotOp, laadSnapshots, herstelSnapshot , draaiActiviteitNu , maakSnapshotNu };
+export { openLadderBeheren, openLadderInstellingen, slaLadderInstellingenOp, openNieuweLadderModal, maakNieuweLadder, verschuifLadder, verwijderLadder, openLadderSpelersModal, slaLadderSpelersOp, puntenVeldGewijzigd, renderAdminLadders, openSnapshotsModal, slaSnapshotOp, laadSnapshots, herstelSnapshot , draaiActiviteitNu , maakSnapshotNu, bevestigSnapshotHerstel, snapshotTerugNaarLijst };

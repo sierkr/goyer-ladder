@@ -1779,8 +1779,17 @@
   <div class="modal">
     <h3>Ladderstand herstellen</h3>
     <p style="font-size:13px;color:var(--mid);margin-bottom:12px">Kies een moment om naar terug te keren. Snapshots worden 2 jaar bewaard. De huidige stand wordt automatisch vastgelegd voordat er hersteld wordt.</p>
-    <p id="snapshots-uitleg-partij" style="font-size:13px;color:var(--mid);margin-bottom:12px">Eén partij ongedaan maken? Ga naar het tabblad Uitslag en tik bij die partij op Terugdraaien. Een snapshot "Na partij" is de stand ná die partij: terugzetten draait die partij niet terug.</p>
+    <p id="snapshots-uitleg-partij" style="font-size:13px;color:var(--mid);margin-bottom:12px">Terugzetten zet de hele ladder terug naar dat moment; alles wat daarna kwam gaat ook terug. "Vóór partij" is de stand vlak vóór die partij. Oudere snapshots "Na partij" zijn de stand erna. Je ziet eerst wie er verschuift. Een partij ongedaan maken kan ook bij Uitslag, met Terugdraaien.</p>
     <div id="snapshots-list"></div>
+    <!-- v6.5.7: eerst zien wat terugzetten doet; pas de knop Terugzetten doet het. -->
+    <div id="snapshot-bevestig" style="display:none">
+      <p id="snapshot-bevestig-titel" style="font-weight:600;font-size:14px;margin:0 0 8px"></p>
+      <div id="snapshot-bevestig-tekst"></div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" style="flex:1" onclick="snapshotTerugNaarLijst()">Terug</button>
+        <button class="btn btn-gold" style="flex:2" id="snapshot-terugzetten-knop" onclick="bevestigSnapshotHerstel()">Terugzetten</button>
+      </div>
+    </div>
     <button class="btn btn-ghost btn-block" style="margin-top:16px" onclick="closeModal('modal-snapshots')">Sluiten</button>
   </div>
 </div>

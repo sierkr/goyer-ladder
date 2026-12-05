@@ -140,22 +140,23 @@ async function main() {
   R.check('verliezer Anna is twee plekken gezakt', await rang(SPELER_A), 3);
   R.check('Cees is opgeschoven naar de tweede plek', await rang(SPELER_C), 2);
 
-  // v6.5.6 (punt C): de snapshot na de partij maakt de server, ook als een
-  // GEWONE speler (Anna) bevestigt. Tot v6.5.5 kwam er dan geen snapshot:
-  // maakLadderSnapshot weigert een speler. Label "Na partij": het is de stand
-  // NÁ de partij.
+  // v6.5.7 (punt A): de server legt de stand VÓÓR de partij vast, in dezelfde
+  // schrijfactie, ook als een GEWONE speler (Anna) bevestigt. Tot v6.5.5 kwam
+  // er dan geen snapshot (maakLadderSnapshot weigert een speler); v6.5.6
+  // maakte er een NÁ de partij, waar je niets aan hebt om hem ongedaan te maken.
   {
     const snaps = (await db.collection('snapshots').where('ladderId', '==', 'mp').get()).docs.map(d => d.data());
-    R.check('v6.5.6: precies één snapshot na de partij', snaps.length, 1);
+    R.check('v6.5.7: precies één snapshot bij de partij', snaps.length, 1);
     const sn = snaps[0] || {};
-    R.check('v6.5.6: heet "Na partij: Anna vs Bram"', sn.label, 'Na partij: Anna vs Bram');
-    R.check('v6.5.6: bevat punten', sn.bevatPunten, true);
-    R.check('v6.5.6: hoort bij partij p1', sn.partijId, 'p1');
+    R.check('v6.5.7: heet "Vóór partij: Anna vs Bram"', sn.label, 'Vóór partij: Anna vs Bram');
+    R.check('v6.5.7: bevat punten', sn.bevatPunten, true);
+    R.check('v6.5.7: hoort bij partij p1', sn.partijId, 'p1');
     const plek = Object.fromEntries((sn.spelers || []).map(x => [x.uid, x.rank]));
-    R.check('v6.5.6: het is de stand NÁ de partij (Bram 1, Cees 2, Anna 3)',
-      [plek[SPELER_B], plek[SPELER_C], plek[SPELER_A]], [1, 2, 3]);
+    R.check('v6.5.7: het is de stand VÓÓR de partij (Anna 1, Bram 2, Cees 3)',
+      [plek[SPELER_A], plek[SPELER_B], plek[SPELER_C]], [1, 2, 3]);
     const pa = (sn.spelers || []).find(x => x.uid === SPELER_A) || {};
-    R.check('v6.5.6: met de tellers van na de partij (Anna 1 gespeeld)', pa.partijen, 1);
+    R.check('v6.5.7: met de tellers van vóór de partij (Anna 0 gespeeld)', pa.partijen, 0);
+    R.check('v6.5.7: met de naam uit het profiel', pa.naam, 'Anna');
   }
 
   // Idempotentie: een tweede aanroep (netwerkhapering, dubbele tik) mag de
@@ -166,7 +167,7 @@ async function main() {
   R.check('tweede aanroep meldt "al verwerkt"', tweede.alVerwerkt, true);
   R.check('tweede aanroep verschuift de stand niet',
     { b: await rang(SPELER_B), a: await rang(SPELER_A) }, voorTweede);
-  R.check('v6.5.6: tweede aanroep maakt geen tweede snapshot',
+  R.check('v6.5.7: tweede aanroep maakt geen tweede snapshot',
     (await db.collection('snapshots').where('ladderId', '==', 'mp').get()).size, 1);
 
   await zetLadderKlaar();
@@ -251,6 +252,9 @@ async function main() {
   R.check('Cees is één plek opgeschoven', await rang(SPELER_C), 2);
   const stempels = await db.collection('ladders/mp/verwerkt').get();
   R.check('er staat precies één verwerkt-stempel', stempels.size, 1);
+  // v6.5.7: de snapshot zit in dezelfde schrijfactie, dus ook precies één.
+  R.check('v6.5.7: twee gelijktijdige aanroepen geven precies één snapshot',
+    (await db.collection('snapshots').where('partijId', '==', 'p1').get()).size, 1);
 
   // ══ draaiPartijTerug ═══════════════════════════════════════
   await zetLadderKlaar();
@@ -685,10 +689,10 @@ async function main() {
   R.check('Cees staat nu bovenaan', await rankVan(SPELER_C), 1);
   const cees = (await db.doc(`ladders/mp/standen/${SPELER_C}`).get()).data() || {};
   R.check('en heeft een gewonnen partij', cees.gewonnen, 1);
-  // v6.5.6: ook een spelvorm (eindstand) krijgt een snapshot "Na partij".
-  R.check('v6.5.6: skins meldt dat de server de snapshot maakte', skins?.snapshotGemaakt, true);
+  // v6.5.7: ook een spelvorm (eindstand) krijgt een snapshot "Vóór partij".
+  R.check('v6.5.7: skins meldt dat de server de snapshot maakte', skins?.snapshotGemaakt, true);
   const skinsSnap = (await db.collection('snapshots').where('partijId', '==', 'psk').get()).docs.map(d => d.data());
-  R.check('v6.5.6: skins heeft één snapshot "Na partij"', skinsSnap.map(x => x.label.startsWith('Na partij: ')), [true]);
+  R.check('v6.5.7: skins heeft één snapshot "Vóór partij"', skinsSnap.map(x => x.label.startsWith('Vóór partij: ')), [true]);
 
   // ══ v6.2.0: spelers zonder partijen onderaan ═══════════════
   // Sierk, 30 okt 2026: "iedereen met 0 partijen onder de groep die wel
@@ -713,22 +717,21 @@ async function main() {
     [await rang(SPELER_A), await rang(SPELER_B), await rang(SPELER_C)].sort().join(','), '1,2,3');
   R.check('onderaan: het uitslagbericht noemt dezelfde nieuwe plek',
     (pOnder?.changes || []).every(c => typeof c.wNieuw === 'number' && c.wNieuw <= 2 && c.vNieuw <= 2), true);
-  // v6.5.6 — het geval van Sierk, 5 dec 2026: nieuw seizoen (iedereen 0
-  // partijen), regel aan, eerste partij. De snapshot "Na partij" is de stand
-  // NÁ de partij; terugzetten daarvan verandert niets. Terugdraaien (Uitslag)
-  // zet de beginstand terug, mét de tellers op 0.
-  R.check('v6.5.6: server meldt snapshotGemaakt', pOnder?.snapshotGemaakt, true);
-  const naPartij = (await db.collection('snapshots').where('partijId', '==', 'p1').get()).docs[0];
-  R.check('v6.5.6: de snapshot "Na partij" van deze partij staat er', !!naPartij, true);
-  if (naPartij) {
-    const voorHerstel = await volgorde();
-    await roepAan('herstelLadderSnapshot', { ladderId: 'mp', snapshotId: naPartij.id }, tokenBeh);
-    R.check('v6.5.6: "Na partij" terugzetten verandert de volgorde niet', await volgorde(), voorHerstel);
+  // v6.5.7 — het geval van Sierk, 5 dec 2026: nieuw seizoen (iedereen 0
+  // partijen), regel aan, eerste partij. Nu zet de snapshot "Vóór partij" de
+  // beginstand terug, mét de tellers op 0. Terugdraaien (Uitslag) doet dat ook.
+  R.check('v6.5.7: server meldt snapshotGemaakt', pOnder?.snapshotGemaakt, true);
+  const tellers = async uid => (await db.doc(`ladders/mp/standen/${uid}`).get()).data()?.partijen;
+  const voorPartij = (await db.collection('snapshots').where('partijId', '==', 'p1').get()).docs[0];
+  R.check('v6.5.7: de snapshot "Vóór partij" van deze partij staat er', !!voorPartij, true);
+  if (voorPartij) {
+    await roepAan('herstelLadderSnapshot', { ladderId: 'mp', snapshotId: voorPartij.id }, tokenBeh);
+    R.check('v6.5.7: "Vóór partij" terugzetten geeft de beginstand (Cees, Anna, Bram)', await volgorde(), 'CAB');
+    R.check('v6.5.7: met de tellers op 0', [await tellers(SPELER_A), await tellers(SPELER_B), await tellers(SPELER_C)], [0, 0, 0]);
   }
   await roepAan('draaiPartijTerug', { ladderId: 'mp', partijId: 'p1' }, tokenBeh);
-  R.check('v6.5.6: Terugdraaien zet de beginstand terug (Cees, Anna, Bram)', await volgorde(), 'CAB');
-  const tellers = async uid => (await db.doc(`ladders/mp/standen/${uid}`).get()).data()?.partijen;
-  R.check('v6.5.6: en de tellers op 0', [await tellers(SPELER_A), await tellers(SPELER_B), await tellers(SPELER_C)], [0, 0, 0]);
+  R.check('v6.5.7: Terugdraaien geeft ook de beginstand (Cees, Anna, Bram)', await volgorde(), 'CAB');
+  R.check('v6.5.7: en de tellers op 0', [await tellers(SPELER_A), await tellers(SPELER_B), await tellers(SPELER_C)], [0, 0, 0]);
   await zetLadderKlaar();
   await zetCeesBovenaan(false, 0);
   await roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'p1', matchups: matchup }, tokenA);

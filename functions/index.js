@@ -1569,6 +1569,9 @@ exports.verwerkPartijUitslag = onCall(
     const standenMap = {}; standenSnap.forEach(d => { standenMap[d.id] = d.data(); });
     const naamVanUid = {};
     spelersSnap.forEach((s, i) => { naamVanUid[spelerIds[i]] = s.exists ? (s.data().naam || spelerIds[i]) : spelerIds[i]; });
+    // v6.5.7: profielen voor de snapshot "Vóór partij" (naam en handicap).
+    const profielVanUid = {};
+    spelersSnap.forEach((s, i) => { if (s.exists) profielVanUid[spelerIds[i]] = s.data() || {}; });
 
     // Werklijst: huidige (publieke, dus al activiteits-gecorrigeerde) positie
     // per speler, schoongetrokken naar 1..N.
@@ -1804,6 +1807,30 @@ exports.verwerkPartijUitslag = onCall(
     // — dus ook de standen- en puntenschrijfacties hierboven. Dat is precies de
     // bedoeling: de tweede aanroep schrijft niets. De opvang bij commit() zet
     // die weigering om in hetzelfde "al verwerkt"-antwoord als de tak bovenaan.
+    // v6.5.7 — SNAPSHOT "VÓÓR PARTIJ", IN DEZELFDE SCHRIJFACTIE.
+    // Sierk, 5 dec 2026: "wat heb ik aan snapshots als die niet werken". Om de
+    // eerste partij van seizoen 2027 ongedaan te maken was er geen snapshot van
+    // vlak ervóór: de app maakte er een ná de partij ("Partij: …"), en v6.5.6
+    // ("Na partij: …", door de server) veranderde daar niets aan. Nu legt de
+    // server de stand van VÓÓR deze partij vast — dezelfde standen en punten
+    // waarop hij net gerekend heeft — samen met de verschuiving zelf. Mislukt
+    // de schrijfactie (ook bij een gelijktijdige tweede aanroep: create
+    // hieronder), dan komt er dus ook geen snapshot: precies één per partij.
+    const snapshotRef = fs.collection('snapshots').doc();
+    const snapshotNamen = (partij.spelers || [])
+      .map(sp => sp && (sp.naam || naamVanUid[sp.uid] || sp.uid))
+      .filter(Boolean);
+    batch.set(snapshotRef, {
+      label: 'Vóór partij: ' + snapshotNamen.join(' vs '),
+      ladderId,
+      ladderNaam: ladderData.naam || ladderId,
+      timestamp: Date.now(),
+      datum: new Date().toLocaleString('nl-NL', { timeZone: 'Europe/Amsterdam' }),
+      spelers: _snapshotSpelers(standenMap, puntenVoor, profielVanUid),
+      bevatPunten: true,
+      partijId,
+      gemaaktDoor: auth.uid,
+    });
     batch.create(verwerktRef, {
       partijId,
       verwerktOp: Date.now(),
@@ -1859,39 +1886,11 @@ exports.verwerkPartijUitslag = onCall(
         .map(d => d.ref.delete()));
     } catch (e) { console.warn('spelersprofielen opruimen mislukt:', e?.message); }
 
-    // v6.5.6 — DE SNAPSHOT NA DE PARTIJ MAAKT NU DE SERVER.
-    // Tot nu deed de app dat ná deze aanroep, via maakLadderSnapshot. Die
-    // weigert een gewone speler (alleen coordinator), en de terugvalweg in de
-    // app struikelde over het opruimen van oude snapshots (lezen mag alleen de
-    // coordinator). Bevestigde een gewone speler, dan kwam er dus GEEN
-    // snapshot: in de reservekopie van 29 nov 2026 ontbrak hij bij ongeveer
-    // 35 van de 87 MP-partijen. Hier, met beheerrechten, lukt hij altijd.
-    // "Na partij": het is de stand NÁ deze partij (Sierk zette op 5 dec 2026
-    // zo'n snapshot terug om de partij ongedaan te maken; er veranderde niets).
-    // Mislukt hij, dan blijft de uitslag gewoon staan; de app ziet aan
-    // snapshotGemaakt dat hij het zelf nog moet proberen.
-    let snapshotGemaakt = false;
-    try {
-      const namen = (partij.spelers || [])
-        .map(sp => sp && (sp.naam || naamVanUid[sp.uid] || sp.uid))
-        .filter(Boolean);
-      const { spelers } = await _leesLadderStaat(fs, ladderId);
-      const datum = new Date().toLocaleString('nl-NL', { timeZone: 'Europe/Amsterdam' });
-      await fs.collection('snapshots').add({
-        label: 'Na partij: ' + namen.join(' vs '),
-        ladderId,
-        ladderNaam: ladderData.naam || ladderId,
-        timestamp: Date.now(),
-        datum,
-        spelers,
-        bevatPunten: true,
-        partijId,
-        gemaaktDoor: auth.uid,
-      });
-      snapshotGemaakt = true;
-    } catch (e) { console.warn('snapshot na partij mislukt:', e?.message); }
-
-    return { success: true, changes, spelerRegels, snapshotGemaakt };
+    // v6.5.6 maakte hier na de commit een snapshot "Na partij: …". Sinds
+    // v6.5.7 staat de snapshot "Vóór partij: …" in de schrijfactie hierboven.
+    // snapshotGemaakt blijft in het antwoord: de app van v6.5.6 maakt dan zelf
+    // geen snapshot meer bij.
+    return { success: true, changes, spelerRegels, snapshotGemaakt: true };
   }
 );
 
@@ -2260,6 +2259,30 @@ async function _eisCoordinator(fs, uid) {
   return rol;
 }
 
+// v6.5.7: één vorm voor de spelers in een snapshot, zodat de snapshot die
+// verwerkPartijUitslag maakt ("Vóór partij") precies zo is opgebouwd als die
+// van maakLadderSnapshot en herstelLadderSnapshot. Alle standen-documenten
+// gaan mee, ook van wie niet (meer) in spelerIds staat — zoals altijd.
+function _snapshotSpelers(standenMap, puntenMap, profielen) {
+  return Object.keys(standenMap).map(uid => {
+    const data = standenMap[uid] || {};
+    const prof = profielen[uid] || {};
+    const p = puntenMap[uid] || {};
+    return {
+      uid,
+      naam: prof.naam || uid,
+      hcp: prof.hcp ?? 0,
+      rank: data.rank || 0,
+      partijen: data.partijen || 0,
+      gewonnen: data.gewonnen || 0,
+      // v5.2.0: punten horen bij de stand. Zonder deze twee is een herstel
+      // onvolledig — zie de toelichting bovenaan dit blok.
+      score: p.score ?? null,
+      activiteitVerschuiving: p.activiteitVerschuiving ?? 0,
+    };
+  });
+}
+
 // Leest standen + punten van één ladder. Gebruikt door snapshot en backup.
 async function _leesLadderStaat(fs, ladderId) {
   const ladderRef = fs.collection('ladders').doc(ladderId);
@@ -2270,34 +2293,11 @@ async function _leesLadderStaat(fs, ladderId) {
   ]);
   const profielen = {};
   spelersSnap.forEach(d => { profielen[d.id] = d.data(); });
-
   const punten = {};
-  puntenSnap.forEach(d => {
-    const p = d.data() || {};
-    punten[d.id] = {
-      score: p.score ?? null,
-      basisScore: p.basisScore ?? null,
-      activiteitVerschuiving: p.activiteitVerschuiving ?? 0,
-    };
-  });
-
-  const spelers = standenSnap.docs.map(d => {
-    const data = d.data() || {};
-    const prof = profielen[d.id] || {};
-    return {
-      uid: d.id,
-      naam: prof.naam || d.id,
-      hcp: prof.hcp ?? 0,
-      rank: data.rank || 0,
-      partijen: data.partijen || 0,
-      gewonnen: data.gewonnen || 0,
-      // v5.2.0: punten horen bij de stand. Zonder deze twee is een herstel
-      // onvolledig — zie de toelichting bovenaan dit blok.
-      score: punten[d.id]?.score ?? null,
-      activiteitVerschuiving: punten[d.id]?.activiteitVerschuiving ?? 0,
-    };
-  });
-  return { spelers };
+  puntenSnap.forEach(d => { punten[d.id] = d.data() || {}; });
+  const standen = {};
+  standenSnap.docs.forEach(d => { standen[d.id] = d.data() || {}; });
+  return { spelers: _snapshotSpelers(standen, punten, profielen) };
 }
 
 /**

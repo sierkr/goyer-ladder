@@ -529,6 +529,7 @@ function laadSnapshotKern() {
     const store = { _usersCache: [] };
     const alleLadders = [{ id: 'mp', naam: 'MP Ladder' }];
     const SNAPSHOTS_COL = { pad: ['snapshots'] };
+    const esc = (t) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     const confirm = () => { _log.push('vraag'); return _antwoord; };
     const toast = (t) => { _meldingen.push(t); };
     const renderLadder = () => { _log.push('tekenen'); };
@@ -553,9 +554,11 @@ function laadSnapshotKern() {
       return { id: 'x' };
     };
     ${knip('js/beheer.js', ['slaSnapshotOp', '_slaSnapshotClientOp', 'draaiActiviteitNu'], 'async ')}
-    ${knip('js/beheer.js', ['snapshotNaam'])}
+    let _standAanpassenLadderId = null;
+    ${knip('js/beheer.js', ['snapshotNaam', 'snapshotVerschil', 'snapshotBevestigHtml', 'snapshotLadderId'])}
     return {
-      draaiActiviteitNu, slaSnapshotOp, snapshotNaam,
+      draaiActiviteitNu, slaSnapshotOp, snapshotNaam, snapshotVerschil, snapshotBevestigHtml, snapshotLadderId,
+      _zetAlleLadders: (lijst) => { alleLadders.length = 0; alleLadders.push(...lijst); },
       _log, _meldingen,
       _zetAntwoord:            (v) => { _antwoord = v; },
       _zetServerSnapshotFout:  (v) => { _serverSnapshotFout = v; },

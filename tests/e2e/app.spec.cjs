@@ -1348,26 +1348,26 @@ test.describe.serial('Spelvormen', () => {
       const ninaNa = await voor(nina.uid);
       expect(ninaNa.gewonnen, 'Nina boekt een winst').toBe((ninaVoor.gewonnen || 0) + 1);
       expect(ninaNa.rank, 'en staat hoger dan voorheen').toBeLessThan(ninaVoor.rank);
-      // v6.5.6: ook een spelvorm krijgt een snapshot "Na partij" (door de server).
+      // v6.5.7: ook een spelvorm krijgt een snapshot "Vóór partij" (door de server).
       await expect.poll(async () => (await beheerDb.collection('snapshots')
         .where('partijId', '==', partij.partijId).get()).docs.map(d => d.data().label),
-        { timeout: 15000, message: 'snapshot na de Wolf-partij' })
-        .toEqual([expect.stringMatching(/^Na partij: /)]);
+        { timeout: 15000, message: 'snapshot bij de Wolf-partij' })
+        .toEqual([expect.stringMatching(/^Vóór partij: /)]);
     } finally {
       await ctx.close();
     }
   });
 
   // ============================================================
-  //  v6.5.6 (punt A en C) — SNAPSHOT NA EEN PARTIJ, OOK BIJ EEN GEWONE SPELER
+  //  v6.5.6/v6.5.7 — SNAPSHOT BIJ EEN PARTIJ, OOK BIJ EEN GEWONE SPELER
   // ------------------------------------------------------------
   //  In de reservekopie van 29 nov 2026 had ongeveer 35 van de 87 MP-partijen
   //  geen snapshot: bevestigde een gewone speler, dan weigerde de server
   //  (maakLadderSnapshot, alleen coördinator) en struikelde de terugvalweg in
-  //  de app. Nu maakt verwerkPartijUitslag hem; de app maakt er dan geen
-  //  tweede bij. Cees is een gewone speler.
+  //  de app. Sinds v6.5.7 legt verwerkPartijUitslag de stand VÓÓR de partij
+  //  vast; de app maakt er geen bij. Cees is een gewone speler.
   // ============================================================
-  test('SNAPSHOT NA PARTIJ: gewone speler sluit matchplay af, precies één "Na partij"', async ({ browser }) => {
+  test('SNAPSHOT BIJ PARTIJ: gewone speler sluit matchplay af, precies één "Vóór partij"', async ({ browser }) => {
     test.setTimeout(180000);
     const ctx = await browser.newContext();
     const cees = await ctx.newPage();
@@ -1389,6 +1389,9 @@ test.describe.serial('Spelvormen', () => {
           && (p.speltype || 'matchplay') === 'matchplay');
       expect(partij, 'de matchplay-partij loopt').toBeTruthy();
 
+      const standVoor = async () => Object.fromEntries((await beheerDb.collection('ladders/mp/standen').get())
+        .docs.map(d => [d.id, `${d.data().rank}:${d.data().partijen || 0}`]));
+      const voorDePartij = await standVoor();
       await cees.click('#ronde-afsluiten-btn');
       await expect(cees.locator('#modal-uitslag')).toHaveClass(/open/, { timeout: 10000 });
       await cees.click('#win-0-A');
@@ -1399,16 +1402,97 @@ test.describe.serial('Spelvormen', () => {
       // De server maakte hem: hij draagt het partijId en bevat punten.
       await expect.poll(async () => (await beheerDb.collection('snapshots')
         .where('partijId', '==', partij.partijId).get()).docs.map(d => [d.data().label, d.data().bevatPunten]),
-        { timeout: 15000, message: 'snapshot na de partij, door de server' })
-        .toEqual([['Na partij: Cees Speler vs Nina Nieuw', true]]);
+        { timeout: 15000, message: 'snapshot bij de partij, door de server' })
+        .toEqual([['Vóór partij: Cees Speler vs Nina Nieuw', true]]);
+      // En het is de stand van VÓÓR de partij.
+      const sn = (await beheerDb.collection('snapshots').where('partijId', '==', partij.partijId).get()).docs[0].data();
+      const inSnap = Object.fromEntries(sn.spelers.map(x => [x.uid, `${x.rank}:${x.partijen || 0}`]));
+      expect(inSnap, 'de snapshot is de stand van vlak vóór de partij').toEqual(voorDePartij);
       // En de app maakte er geen tweede bij (die zou geen partijId hebben).
       await cees.waitForTimeout(3000);
       const sindsBegin = (await beheerDb.collection('snapshots').where('ladderId', '==', 'mp').get()).docs
         .map(d => d.data()).filter(d => (d.timestamp || 0) >= begin);
       expect(sindsBegin.map(d => d.label), 'precies één snapshot sinds het begin van deze proef')
-        .toEqual(['Na partij: Cees Speler vs Nina Nieuw']);
+        .toEqual(['Vóór partij: Cees Speler vs Nina Nieuw']);
     } finally {
       await ctx.close();
+    }
+  });
+
+  // ============================================================
+  //  v6.5.7 (punt B en C) — TERUGZETTEN: EERST ZIEN WIE ER VERSCHUIFT
+  // ------------------------------------------------------------
+  //  Sierk, 5 dec 2026: "wat heb ik aan snapshots als die niet werken". Hij
+  //  zette een snapshot terug die gelijk was aan de stand; er veranderde niets
+  //  en het venster zei alleen "67 spelers worden teruggezet". Nu: tikken op
+  //  Herstel laat eerst zien wat er gebeurt (en "verandert niets"); pas de
+  //  knop Terugzetten zet de stand terug. Met echte klikken.
+  // ============================================================
+  test('SNAPSHOT TERUGZETTEN: eerst wie verschuift, "verandert niets", pas de knop zet terug', async ({ page }) => {
+    test.setTimeout(180000);
+    const idVan = async (naam) => (await beheerDb.collection('spelers').where('naam', '==', naam).get()).docs[0]?.id;
+    const coordId = await idVan('Coen Coordinator');
+    const begin = Date.now();
+    // Bewaar mp precies zoals hij is; de andere proeven leunen erop.
+    const standenVoor = (await beheerDb.collection('ladders/mp/standen').get()).docs.map(d => [d.id, d.data()]);
+    const puntenVoor  = (await beheerDb.collection('ladders/mp/punten').get()).docs.map(d => [d.id, d.data()]);
+    const leden = ((await beheerDb.doc('ladders/mp').get()).data()?.spelerIds || []);
+    const naamVan = {};
+    for (const d of (await beheerDb.collection('spelers').get()).docs) naamVan[d.id] = d.data().naam;
+    const spelers = standenVoor.map(([uid, st]) => ({ uid, naam: naamVan[uid] || uid, rank: st.rank || 0,
+      partijen: st.partijen || 0, gewonnen: st.gewonnen || 0, score: null, activiteitVerschuiving: 0 }));
+    const opPlek = spelers.filter(x => leden.includes(x.uid)).sort((a, b) => a.rank - b.rank);
+    expect(opPlek.map(x => x.rank), 'voorwaarde: de plekken van mp lopen 1..N').toEqual(opPlek.map((_, i) => i + 1));
+    const [een, twee] = opPlek;
+    const anders = spelers.map(x => x.uid === een.uid ? { ...x, rank: 2 } : x.uid === twee.uid ? { ...x, rank: 1 } : x);
+    const snapGelijk = await beheerDb.collection('snapshots').add({ label: 'Proef gelijk', ladderId: 'mp', ladderNaam: 'MP',
+      timestamp: Date.now() + 60000, datum: 'proef', spelers, bevatPunten: true });
+    const snapAnders = await beheerDb.collection('snapshots').add({ label: 'Proef anders', ladderId: 'mp', ladderNaam: 'MP',
+      timestamp: Date.now() + 61000, datum: 'proef', spelers: anders, bevatPunten: true });
+    await beheerDb.doc(`spelers/${coordId}`).update({ rol: 'beheerder' });
+    const plekVan = async uid => (await beheerDb.doc(`ladders/mp/standen/${uid}`).get()).data()?.rank;
+    try {
+      await inloggen(page, 'coord@MPladder.stb');
+      await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+      await page.click('#nav-admin-btn');
+      await page.click('button:has-text("Bekijk snapshots")');
+      const venster = page.locator('#modal-snapshots');
+      await expect(venster).toHaveClass(/open/);
+      const rij = (label) => page.locator('#snapshots-list > div', { hasText: label });
+      await expect(rij('Proef gelijk')).toBeVisible({ timeout: 15000 });
+
+      // ── Gelijk aan de stand: "verandert niets", geen knop ──
+      await rij('Proef gelijk').locator('button').click();
+      await expect(page.locator('#snapshot-bevestig')).toBeVisible({ timeout: 15000 });
+      await expect(page.locator('#snapshot-bevestig-tekst')).toContainText('Terugzetten verandert niets');
+      await expect(page.locator('#snapshot-terugzetten-knop'), 'geen knop als er niets verandert').toBeHidden();
+      await expect(page.locator('#snapshots-list')).toBeHidden();
+      await page.click('#snapshot-bevestig button:has-text("Terug")');
+      await expect(page.locator('#snapshots-list')).toBeVisible();
+
+      // ── Anders: eerst zien wie verschuift; tikken alleen verandert niets ──
+      await rij('Proef anders').locator('button').click();
+      await expect(page.locator('#snapshot-bevestig-tekst')).toContainText('Bij bevestigen', { timeout: 15000 });
+      await expect(page.locator('#snapshot-verschuivingen')).toContainText(`${twee.naam}: 2 naar 1`);
+      await expect(page.locator('#snapshot-verschuivingen')).toContainText(`${een.naam}: 1 naar 2`);
+      await expect(page.locator('#snapshot-terugzetten-knop')).toBeVisible();
+      expect([await plekVan(een.uid), await plekVan(twee.uid)], 'na alleen tikken is er niets teruggezet').toEqual([1, 2]);
+
+      // ── Pas de knop zet terug ──
+      await page.click('#snapshot-terugzetten-knop');
+      await expect(venster, 'het venster gaat dicht').not.toHaveClass(/open/, { timeout: 20000 });
+      await expect.poll(async () => [await plekVan(een.uid), await plekVan(twee.uid)],
+        { timeout: 20000, message: 'teruggezet naar de snapshot' }).toEqual([2, 1]);
+    } finally {
+      await beheerDb.doc(`spelers/${coordId}`).update({ rol: 'coordinator' });
+      for (const d of (await beheerDb.collection('ladders/mp/standen').get()).docs) await d.ref.delete();
+      for (const [uid, data] of standenVoor) await beheerDb.doc(`ladders/mp/standen/${uid}`).set(data);
+      for (const d of (await beheerDb.collection('ladders/mp/punten').get()).docs) await d.ref.delete();
+      for (const [uid, data] of puntenVoor) await beheerDb.doc(`ladders/mp/punten/${uid}`).set(data);
+      await snapGelijk.delete(); await snapAnders.delete();
+      for (const d of (await beheerDb.collection('snapshots').where('ladderId', '==', 'mp').get()).docs) {
+        if ((d.data().timestamp || 0) >= begin && String(d.data().label).startsWith('Voor herstel')) await d.ref.delete();
+      }
     }
   });
 });

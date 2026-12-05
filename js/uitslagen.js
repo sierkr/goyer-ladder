@@ -12,7 +12,6 @@ import { mijnPartij, kortNaam } from './partij.js';
 import { getLadderSpelers, ladderStandenGeladen } from './ladder-view.js';
 import { renderLadder } from './ladder.js';
 import { renderRonde, showLadderChanges, verwijderPartijMetRetry, wachtOpScoreOpslag, berekenMatchStand, matchScoreTekst, matchWinnaarUitScores } from './ronde.js';
-import { slaSnapshotOp } from './beheer.js';
 import { getFirestore, doc, collection, onSnapshot, setDoc, getDoc, updateDoc, deleteDoc, getDocs, addDoc, query, where, orderBy } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { closeModal } from './admin.js';
 
@@ -437,8 +436,6 @@ async function bevestigBeheerUitslag() {
     }));
 
   let changes = [];
-  // v6.5.6: maakte de server de snapshot na de partij al? Dan niet nog een.
-  let snapshotDoorServer = false;
   if (matchupsPayload.length > 0) {
     // v5.0.0 (punt 4): wachten tot openstaande scores zijn weggeschreven.
     await wachtOpScoreOpslag();
@@ -452,7 +449,6 @@ async function bevestigBeheerUitslag() {
         matchups: matchupsPayload,
       });
       changes = resultaat?.data?.changes || [];
-      snapshotDoorServer = resultaat?.data?.snapshotGemaakt === true;
     } catch(e) {
       console.error('verwerkPartijUitslag (beheer) mislukt:', e);
       const melding = e?.message && e.code !== 'internal'
@@ -507,13 +503,8 @@ async function bevestigBeheerUitslag() {
   }
   await verwijderPartijMetRetry(p.ladderId, _beheerPartijId);
   // v4.2.0: standen/{uid} is al bijgewerkt door de Cloud Function hierboven.
-  // v6.5.6: "Na partij" — het is de stand ná deze partij, niet ervoor (Sierk
-  // zette op 5 dec 2026 zo'n snapshot terug om de partij ongedaan te maken, en
-  // er veranderde niets). Sinds v6.5.6 maakt de server hem; alleen als die
-  // dat niet meldt (oude server, of het lukte daar niet) doet de app het nog.
-  if (!snapshotDoorServer) {
-    slaSnapshotOp(`Na partij: ${p.spelers.map(s => s.naam.split(' ')[0]).join(' vs ')}`, p.ladderId);
-  }
+  // v6.5.7: geen snapshot meer vanuit de app na een partij — de server legt
+  // "Vóór partij: …" vast in dezelfde schrijfactie (zie verwerkPartijUitslag).
   showLadderChanges(changes);
   } catch(e) { meldFout('Uitslag bevestigen', e); }
 }
