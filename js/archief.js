@@ -302,7 +302,7 @@ async function bevestigNieuwSeizoen() {
 
     // 4) v5.2.1: standen op de nieuwe volgorde en het vorige seizoen opruimen
     //    (punten, partijen, verwerkt, teruggedraaid), via de server.
-    await _resetSeizoenFn({ ladderId, isTest: IS_TEST, volgorde: volgordeUids });
+    await _resetSeizoenFn({ ladderId, isTest: IS_TEST, volgorde: volgordeUids, naam });   // v6.6.2: naam = het seizoen
 
     // 5) Uitslagen van deze ladder weg.
     try {

@@ -49,9 +49,30 @@ function _uitslagTs(u) {
 //  Net als server-side (punt 6) wordt hier op uid geteld waar dat kan, met
 //  terugval op de naam voor uitslagen van vóór v5.0.0.
 // ============================================================
-function bepaalActiviteitsIconen(spelers, ladder, cfg, nu = Date.now(), toernooien = []) {
+// v6.6.2 (stap 1a): letterlijke kopieën van de server (functions/index.js) —
+// wijzig je er één, wijzig dan beide; de rekentest "Seizoen en activiteit" legt
+// ze naast elkaar.
+function toernooiTeltVoorLadder(t, ladderId) {
+  if (!t || !ladderId) return false;
+  const ids = Array.isArray(t.rankingLadderIds) && t.rankingLadderIds.length
+    ? t.rankingLadderIds : (t.ladderId ? [t.ladderId] : []);
+  return ids.includes(ladderId);
+}
+function seizoenStartVan(ladderData, archiefSeizoenen, ladderId) {
+  const start = Number(ladderData && ladderData.seizoen && ladderData.seizoen.start) || 0;
+  if (start) return start;
+  return (Array.isArray(archiefSeizoenen) ? archiefSeizoenen : [])
+    .filter(s => s && s.ladderId === ladderId && Number(s.timestamp) > 0)
+    .reduce((m, s) => Math.max(m, Number(s.timestamp)), 0);
+}
+
+function bepaalActiviteitsIconen(spelers, ladder, cfg, nu = Date.now(), toernooien = [], archief = null) {
   const uitslagen = (ladder && (ladder.data?.uitslagen || ladder.uitslagen)) || [];
-  const refTs = new Date(cfg.inactiviteitReferentiedatum || '2026-04-01').getTime();
+  // v6.6.2: alleen dit seizoen, toernooien alleen voor deze ladder, en
+  // inactiviteit vanaf de seizoensstart als die later is (zelfde als de server).
+  const ladderId = ladder && ladder.id;
+  const seizoenStart = seizoenStartVan(ladder && (ladder.data || ladder), archief || archiefData, ladderId);
+  const refTs = Math.max(new Date(cfg.inactiviteitReferentiedatum || '2026-04-01').getTime(), seizoenStart || 0);
   const drempel  = cfg.inactiviteitDrempelWeken ?? 4;
   const model    = cfg.inactiviteitModel || 'zacht';
   const inactAan = cfg.inactiviteitAan !== false;
@@ -84,8 +105,10 @@ function bepaalActiviteitsIconen(spelers, ladder, cfg, nu = Date.now(), toernooi
   const ensure = k => (stat[k] || (stat[k] = { laatst: null, maand: 0, opp: new Set() }));
 
   for (const u of uitslagen) {
+    if (u && u.teltMee === false) continue;   // v6.6.2: zoals de server (sinds v5.41.0)
     const ts = _uitslagTs(u);
     if (ts == null) continue;
+    if (ts < seizoenStart) continue;          // v6.6.2: van vóór dit seizoen
     const d = new Date(ts);
     const maandKey = d.getFullYear() * 12 + d.getMonth();
     const deelnemers = Array.isArray(u.spelerUids)
@@ -112,11 +135,13 @@ function bepaalActiviteitsIconen(spelers, ladder, cfg, nu = Date.now(), toernooi
   // Toernooidagen tellen ook als activiteit (v3.0.0-11.104). Toernooispelers
   // hebben altijd een uid, dus daar is geen naam-terugval nodig.
   for (const t of (toernooien || [])) {
+    if (ladderId && !toernooiTeltVoorLadder(t, ladderId)) continue;   // v6.6.2
     for (const dag of (t.dagen || [])) {
       const gespeeld = dag.afgerond === true || (dag.datum && new Date(dag.datum).getTime() <= nu);
       if (!gespeeld || !dag.datum) continue;
       const ts = new Date(dag.datum).getTime();
       if (isNaN(ts)) continue;
+      if (ts < seizoenStart) continue;   // v6.6.2: van vóór dit seizoen
       const dd = new Date(ts);
       const maandKey = dd.getFullYear() * 12 + dd.getMonth();
       const flights = Array.isArray(dag.flights) ? dag.flights : [];
