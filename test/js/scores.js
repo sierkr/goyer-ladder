@@ -27,19 +27,17 @@
 //  bijhoudt terwijl hij zelf een andere hole invult, worden die samengevoegd
 //  in plaats van dat er één verdwijnt.
 //
-//  OVERGANG (dubbel schrijven)
-//  Deze versie schrijft nog steeds ook naar de oude actievePartijen-array,
-//  zodat een speler die de update nog niet heeft binnengehaald blijft werken.
-//  De array is vanaf nu echter een AFGELEIDE, alleen-lezen kopie: hij wordt
-//  vertraagd bijgewerkt vanuit de live cache (die zelf uit deze documenten
-//  komt), en bij het lezen heeft de subcollectie altijd voorrang. Raakt die
-//  kopie een keer achter door twee flights tegelijk, dan is dat onschadelijk —
-//  de echte scores staan hier. In v5.1.0 verdwijnt de array.
+//  SINDS v6.7.0 (route stap 1b)
+//  De app schrijft hier alleen nog scores (schrijfScore). Het partijblad, de
+//  scorebladen bij starten en wijzigen, de lopende lijst, de uitslag, de
+//  scorekaart en het opruimen doet de server (startLadderPartij,
+//  wijzigLadderPartij, annuleerLadderPartij, verwerkPartijUitslag). De lopende
+//  lijst in het ladderblad draagt geen bijgewerkte scores meer; die staan hier.
 // ============================================================
 
-import { db } from './config.js';
+import { db, functions, httpsCallable, IS_TEST } from './config.js';
 import {
-  doc, collection, setDoc, getDoc, getDocs, deleteDoc, onSnapshot, writeBatch
+  doc, collection, setDoc, getDoc, getDocs, onSnapshot
 } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
 // ─── Refs ────────────────────────────────────────────────────
@@ -98,57 +96,38 @@ export function zoekGenesteLijsten(waarde, pad = '') {
   return uit;
 }
 
-export async function maakPartijDocument(ladderId, partij) {
-  const genest = zoekGenesteLijsten(partij);
+// ─── Partij via de server (v6.7.0, route stap 1b) ────────────
+// Starten, wijzigen en annuleren: de app stelt de partij samen, de server
+// controleert en schrijft blad, scorebladen en lopende lijst in één keer.
+const _startPartijFn    = httpsCallable(functions, 'startLadderPartij');
+const _wijzigPartijFn   = httpsCallable(functions, 'wijzigLadderPartij');
+const _annuleerPartijFn = httpsCallable(functions, 'annuleerLadderPartij');
+
+function _zonderTijdelijk(partij) {
+  // Velden die met _ beginnen zijn schermgegevens (keuzes in een venster).
+  const uit = {};
+  for (const [k, v] of Object.entries(partij || {})) if (!k.startsWith('_') && k !== 'scores') uit[k] = v;
+  return uit;
+}
+
+export async function startPartijOpServer(ladderId, partij) {
+  const genest = zoekGenesteLijsten(_zonderTijdelijk(partij));
   if (genest.length) {
     throw new Error('Partij bevat een lijst binnen een lijst (' + genest.join(', ')
       + '). Firestore accepteert dat niet.');
   }
-  const batch = writeBatch(db);
-
-  // Metadata zonder de scores — die horen vanaf nu in de subcollectie.
-  const { scores, ...meta } = partij;
-  batch.set(partijRef(ladderId, partij.partijId), {
-    ...meta,
-    ladderId,
-    status: 'actief',
-    aangemaakt: Date.now(),
-  });
-
-  const aantalHoles = (partij.holes || []).length;
-  (partij.spelers || []).forEach(s => {
-    if (!s || !s.uid) return;
-    const bestaand = partij.scores?.[s.uid];
-    batch.set(scoreRef(ladderId, partij.partijId, s.uid), {
-      uid: s.uid,
-      naam: s.naam || '',
-      holes: Array.isArray(bestaand)
-        ? arrayNaarHolesMap(bestaand)
-        : arrayNaarHolesMap(new Array(aantalHoles).fill(null)),
-      bijgewerkt: Date.now(),
-    });
-  });
-
-  await batch.commit();
+  const res = await _startPartijFn({ ladderId, isTest: IS_TEST, partij: _zonderTijdelijk(partij) });
+  return res?.data || {};
 }
 
-/**
- * Voegt een scoredocument toe voor een speler die later bij een lopende
- * partij komt (v5.8.0: via 'Partij-instellingen aanpassen').
- */
-export async function voegSpelerToeAanPartij(ladderId, partijId, speler, aantalHoles) {
-  if (!speler?.uid) return;
-  await setDoc(scoreRef(ladderId, partijId, speler.uid), {
-    uid: speler.uid,
-    naam: speler.naam || '',
-    holes: arrayNaarHolesMap(new Array(aantalHoles).fill(null)),
-    bijgewerkt: Date.now(),
-  }, { merge: true });
+export async function wijzigPartijOpServer(ladderId, partij) {
+  const res = await _wijzigPartijFn({ ladderId, isTest: IS_TEST, partij: _zonderTijdelijk(partij) });
+  return res?.data || {};
 }
 
-export async function verwijderSpelerUitPartijDoc(ladderId, partijId, uid) {
-  try { await deleteDoc(scoreRef(ladderId, partijId, uid)); }
-  catch (e) { console.warn('[scores] speler verwijderen mislukt:', e?.code || e); }
+export async function annuleerPartijOpServer(ladderId, partijId) {
+  const res = await _annuleerPartijFn({ ladderId, isTest: IS_TEST, partijId });
+  return res?.data || {};
 }
 
 // ─── Score schrijven ─────────────────────────────────────────
@@ -224,21 +203,4 @@ export function luisterOpScores(ladderId, partijId, partijObj, onWijziging) {
     },
     (err) => console.warn('[scores] listener mislukt:', err?.code || err)
   );
-}
-
-// ─── Opruimen ────────────────────────────────────────────────
-/**
- * Verwijdert het partij-document inclusief alle scoredocumenten.
- * Wordt aangeroepen als een partij wordt afgesloten of geannuleerd.
- */
-export async function verwijderPartijDocument(ladderId, partijId) {
-  try {
-    const snap = await getDocs(scoresCol(ladderId, partijId));
-    const batch = writeBatch(db);
-    snap.forEach(d => batch.delete(d.ref));
-    batch.delete(partijRef(ladderId, partijId));
-    await batch.commit();
-  } catch (e) {
-    console.warn('[scores] verwijderPartijDocument mislukt:', e?.code || e);
-  }
 }

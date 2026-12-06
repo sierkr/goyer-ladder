@@ -91,6 +91,14 @@ async function main() {
     await db.doc('toernooien/t1/beheer/gastlogin').set({ wachtwoord: 'geheim123' });
     await db.doc('toernooien/t1/live/' + SPELER).set({ dagNr: 1, scores: [4] });
     await db.doc('uitslagen/u1').set({ ladderId: 'mp', datum: '2026-08-01' });
+    // v6.7.0 (stap 1b): een afgerond, een geannuleerd en een lopend blad, met
+    // scorebladen; en een regel in het logboek.
+    await db.doc('ladders/mp/partijen/p_af').set({ partijId: 'p_af', status: 'afgerond', spelers: [{ uid: SPELER }] });
+    await db.doc(`ladders/mp/partijen/p_af/scores/${SPELER}`).set({ holes: { '0': 4 } });
+    await db.doc('ladders/mp/partijen/p_ann').set({ partijId: 'p_ann', status: 'geannuleerd', spelers: [{ uid: SPELER }] });
+    await db.doc('ladders/mp/partijen/p_loopt').set({ partijId: 'p_loopt', status: 'actief', spelers: [{ uid: SPELER }] });
+    await db.doc(`ladders/mp/partijen/p_loopt/scores/${SPELER}`).set({ holes: { '0': 4 } });
+    await db.doc('ladders/mp/gebeurtenissen/g1').set({ nr: 1, soort: 'partij', op: 1 });
   });
 
   const anon    = testEnv.unauthenticatedContext().firestore();
@@ -577,6 +585,34 @@ async function main() {
       .doc(`toernooien/t1/live/${SPELER}`).set({ dagen: { '1': [6] } }, { merge: true }));
   await R.magWel('een gewone inlog schrijft in beide (geen pincode)',
     () => speler.doc(`toernooien/t2/live/${SPELER}`).set({ dagen: { '1': [5] } }, { merge: true }));
+
+  // ══ v6.7.0 (route stap 1b): afgesloten partijen staan vast ══
+  await R.magWel('v6.7.0: scores in een lopende partij mogen',
+    () => speler.doc(`ladders/mp/partijen/p_loopt/scores/${SPELER}`).set({ holes: { '1': 5 } }, { merge: true }));
+  await R.magNiet('v6.7.0: scores in een afgeronde partij NIET',
+    () => speler.doc(`ladders/mp/partijen/p_af/scores/${SPELER}`).set({ holes: { '1': 5 } }, { merge: true }));
+  await R.magNiet('v6.7.0: ook de coördinator niet',
+    () => coord.doc(`ladders/mp/partijen/p_af/scores/${SPELER}`).set({ holes: { '1': 5 } }, { merge: true }));
+  await R.magNiet('v6.7.0: scores in een geannuleerde partij NIET',
+    () => speler.doc(`ladders/mp/partijen/p_ann/scores/${SPELER}`).set({ holes: { '0': 5 } }, { merge: true }));
+  await R.magNiet('v6.7.0: een afgerond blad wijzigen NIET (speler van de partij)',
+    () => speler.doc('ladders/mp/partijen/p_af').update({ baan: 'x' }));
+  await R.magNiet('v6.7.0: een afgerond blad weer op actief zetten NIET',
+    () => speler.doc('ladders/mp/partijen/p_af').update({ status: 'actief' }));
+  await R.magNiet('v6.7.0: een afgerond blad verwijderen NIET, ook de coördinator niet',
+    () => coord.doc('ladders/mp/partijen/p_af').delete());
+  await R.magNiet('v6.7.0: een lopend blad op afgerond zetten vanuit de app NIET (dat doet de server)',
+    () => speler.doc('ladders/mp/partijen/p_loopt').update({ status: 'afgerond' }));
+  await R.magWel('v6.7.0: een lopend blad bijwerken mag nog (oude app-versie, overgang)',
+    () => speler.doc('ladders/mp/partijen/p_loopt').update({ baan: 'y' }));
+  await R.magNiet('v6.7.0: een nieuw blad dat al afgerond is NIET',
+    () => speler.doc('ladders/mp/partijen/p_nep').set({ partijId: 'p_nep', status: 'afgerond', spelers: [{ uid: SPELER }] }));
+  await R.magWel('v6.7.0: logboek lezen: de coördinator',
+    () => coord.doc('ladders/mp/gebeurtenissen/g1').get());
+  await R.magNiet('v6.7.0: logboek lezen: een speler NIET',
+    () => speler.doc('ladders/mp/gebeurtenissen/g1').get());
+  await R.magNiet('v6.7.0: logboek schrijven: niemand, ook de beheerder niet',
+    () => beheer.doc('ladders/mp/gebeurtenissen/g2').set({ nr: 2 }));
 
   await R.magNiet('onbekende collectie is dicht',
     () => speler.doc('geheimen/x').get());

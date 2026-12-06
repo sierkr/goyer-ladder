@@ -1239,6 +1239,13 @@ async function zetBackupTerug(data) {
           delete kopie.config;
           const nu = await getDoc(doc(db, 'ladders', id));
           if (nu.exists() && nu.data().config !== undefined) kopie.config = nu.data().config;
+          // v6.7.0: het volgnummer van de stand (standVersie, het logboek) en
+          // het tijdstip van de laatste handmatige puntenaanpassing lopen door;
+          // een oud nummer uit de kopie zou het logboek laten terugspringen.
+          for (const veld of ['standVersie', 'laatstePuntenAanpassing']) {
+            if (nu.exists() && nu.data()[veld] !== undefined) kopie[veld] = nu.data()[veld];
+            else delete kopie[veld];
+          }
         }
         await setDoc(doc(db, c, id), kopie);
         geschreven++;

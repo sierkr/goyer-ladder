@@ -1435,6 +1435,105 @@ test.describe.serial('Spelvormen', () => {
   });
 
   // ============================================================
+  //  v6.7.0 (route stap 1b) — DE PARTIJ ALS ÉÉN BLAD, VIA DE SERVER
+  // ------------------------------------------------------------
+  //  Met echte klikken: een speler start, annuleert, start opnieuw en sluit
+  //  af; de coördinator draait terug. Na elke stap: het partijblad (bewaard,
+  //  met status), de lopende lijst, de uitslagenlijst, de scorekaart en het
+  //  logboek — allemaal door de server geschreven.
+  // ============================================================
+  test('PARTIJBLAD: starten, annuleren, afsluiten en terugdraaien — blad, lijsten en logboek', async ({ browser }) => {
+    test.setTimeout(240000);
+    const ctx = await browser.newContext();
+    const cees = await ctx.newPage();
+    cees.on('dialog', d => d.accept());
+    const ctxC = await browser.newContext();
+    const coord = await ctxC.newPage();
+    coord.on('dialog', d => d.accept());
+    const blad = async id => (await beheerDb.doc(`ladders/mp/partijen/${id}`).get()).data() || null;
+    const ladder = async () => (await beheerDb.doc('ladders/mp').get()).data() || {};
+    const log = async id => (await beheerDb.collection('ladders/mp/gebeurtenissen').where('partijId', '==', id).get())
+      .docs.map(d => d.data()).sort((a, b) => a.nr - b.nr).map(x => x.soort);
+    const start = async () => {
+      await cees.click('#nav-partij-btn');
+      await cees.selectOption('#partij-ladder-select', 'mp').catch(() => {});
+      await cees.selectOption('#baan-select', 'De Goyer');
+      await cees.fill('#player-2', 'Nina');
+      await cees.locator('#speler-lijst-2 .speler-zoek-item', { hasText: 'Nina Nieuw' }).first().click();
+      await expect(cees.locator('#slot-2')).toHaveAttribute('data-speler-id', /\S/);
+      await cees.locator('#page-partij button:has-text("Partij starten")').first().click();
+      await expect(cees.locator('#page-ronde')).toHaveClass(/active/, { timeout: 20000 });
+      let id = null;
+      await expect.poll(async () => {
+        const p = ((await ladder()).actievePartijen || []).find(x => (x.spelers || []).some(y => y.naam === 'Cees Speler')
+          && (x.spelers || []).some(y => y.naam === 'Nina Nieuw'));
+        id = p?.partijId || null;
+        return !!id;
+      }, { timeout: 20000, message: 'de partij staat in de lopende lijst' }).toBe(true);
+      return id;
+    };
+    try {
+      await inloggen(cees, 'cees');
+      await expect(cees.locator('#ladder-list-mp')).toContainText('Nina Nieuw', { timeout: 25000 });
+
+      // ── 1. Starten: het blad loopt, door de server gemaakt ──
+      const p1 = await start();
+      const b1 = await blad(p1);
+      expect([b1?.status, (b1?.spelerUids || []).length, !!b1?.gestartDoor], 'blad actief, met spelers en wie startte')
+        .toEqual(['actief', 2, true]);
+
+      // ── 2. Annuleren: blad bewaard als geannuleerd, uit de lopende lijst ──
+      await cees.click('#ronde-afsluiten-btn');
+      await expect(cees.locator('#modal-uitslag')).toHaveClass(/open/, { timeout: 10000 });
+      await cees.click('#modal-uitslag button:has-text("Partij annuleren")');
+      await expect.poll(async () => (await blad(p1))?.status, { timeout: 20000, message: 'geannuleerd' }).toBe('geannuleerd');
+      expect(((await ladder()).actievePartijen || []).some(x => x.partijId === p1), 'uit de lopende lijst').toBe(false);
+      expect(await log(p1), 'annuleren verandert de stand niet: geen regel in het logboek').toEqual([]);
+
+      // ── 3. Opnieuw starten, één score, en afsluiten: alles in één keer ──
+      const p2 = await start();
+      const eersteScore = cees.locator('#scorecard-body input[type=number]').first();
+      await eersteScore.fill('4');
+      await eersteScore.blur();
+      await expect.poll(async () => (await beheerDb.collection(`ladders/mp/partijen/${p2}/scores`).get()).docs
+        .some(d => Object.values(d.data().holes || {}).includes(4)), { timeout: 15000, message: 'de score staat op het scoreblad' }).toBe(true);
+      expect(((await ladder()).actievePartijen || []).find(x => x.partijId === p2)?.scores?.[b1?.spelerUids?.[0]]?.[0] ?? null,
+        'de lopende lijst krijgt geen scores meer van de app').toBe(null);
+      // De coördinator ziet de voortgang toch (de app leest de scorebladen).
+      await inloggen(coord, 'coord');
+      await expect(coord.locator('#ladder-list-mp')).toContainText('Nina Nieuw', { timeout: 25000 });
+      await coord.click('#nav-uitslagen-btn');
+      await expect(coord.locator('#actieve-partijen-list'), 'voortgang op het tabblad Uitslag').toContainText('hole 1/', { timeout: 20000 });
+      await cees.click('#ronde-afsluiten-btn');
+      await expect(cees.locator('#modal-uitslag')).toHaveClass(/open/, { timeout: 10000 });
+      await cees.click('#win-0-A');
+      await cees.click('#modal-uitslag button:has-text("Uitslag verwerken")');
+      await expect.poll(async () => (await blad(p2))?.status, { timeout: 20000, message: 'afgerond' }).toBe('afgerond');
+      const b2 = await blad(p2);
+      expect((b2?.uitslag?.matchupUids || []).length, 'de uitslag staat op het blad').toBe(1);
+      const l2 = await ladder();
+      expect((l2.uitslagen || []).filter(u => u.partijId === p2).length, 'één uitslag in de lijst').toBe(1);
+      expect((l2.actievePartijen || []).some(x => x.partijId === p2), 'uit de lopende lijst').toBe(false);
+      expect((await beheerDb.doc(`uitslagen/${p2}`).get()).data()?.type, 'de scorekaart (door de server)').toBe('partij');
+      expect(await log(p2), 'één regel in het logboek').toEqual(['partij']);
+
+      // ── 4. De coördinator draait terug, op het tabblad Uitslag ──
+      await coord.click('#nav-ladder-btn').catch(() => {});
+      await coord.click('#nav-uitslagen-btn');
+      const knop = coord.locator(`button[onclick*="${p2}"]:has-text("Terugdraaien")`);
+      await expect(knop).toBeVisible({ timeout: 20000 });
+      await knop.click();
+      await expect.poll(async () => (await blad(p2))?.status, { timeout: 20000, message: 'teruggedraaid' }).toBe('teruggedraaid');
+      const u4 = ((await ladder()).uitslagen || []).find(u => u.partijId === p2);
+      expect([u4?.teruggedraaid, u4?.teltMee], 'uitslag gemarkeerd (door de server)').toEqual([true, false]);
+      expect(await log(p2), 'en een regel "terugdraaien"').toEqual(['partij', 'terugdraaien']);
+    } finally {
+      await ctx.close();
+      await ctxC.close();
+    }
+  });
+
+  // ============================================================
   //  v6.5.7 (punt B en C) — TERUGZETTEN: EERST ZIEN WIE ER VERSCHUIFT
   // ------------------------------------------------------------
   //  Sierk, 5 dec 2026: "wat heb ik aan snapshots als die niet werken". Hij

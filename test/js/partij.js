@@ -3,12 +3,11 @@
 // ============================================================
 import { db, BANEN_DOC, LADDERS_COL, DEFAULT_STATE, esc, escAttr, functions, httpsCallable, laadBanen } from './config.js';
 import { store, alleLadders, activeLadderId, alleToernooien, huidigeBruiker, playerSlotCount, aangepasteBanen } from './store.js';
-import { getLadderData, isBeheerderRol, isCoordinatorRol, toast, meldFout, rondeVanSessie,
-  voegActievePartijToe, werkActievePartijBij } from './auth.js';   // v6.6.0
+import { getLadderData, isBeheerderRol, isCoordinatorRol, toast, meldFout, rondeVanSessie } from './auth.js';
 import { objNaarRondes } from './knockout.js';
 import { getLadderSpelers, isInLadder } from './ladder-view.js';
 // v5.0.0 (punt 4): partijen krijgen een eigen document met scores per speler.
-import { maakPartijDocument, verwijderPartijDocument, voegSpelerToeAanPartij, verwijderSpelerUitPartijDoc } from './scores.js';
+import { startPartijOpServer, wijzigPartijOpServer } from './scores.js';   // v6.7.0: via de server
 import { SPELVORMEN, SPELVORM_VOLGORDE, spelvormZichtbaar, isNieuweSpelvorm, uitlegVerschuiving, bonusInstellingen } from './spelvormen.js';
 // v5.8.0: alle handicaprekenwerk staat op een plek.
 import { HCP_STANDAARD, hcpInstellingen, hcpOmschrijving, koppelSlagen, spelerSlagen,
@@ -1275,18 +1274,11 @@ async function slaPartijInstellingenOp() {
   p.matchups = bouwMatchups(spelers, speltype, inst.hcpPct);
 
   try {
-    // Scoredocumenten van vertrekkers opruimen, nieuwkomers een lege kaart.
-    for (const uid of verwijderd) {
-      await verwijderSpelerUitPartijDoc(p.ladderId, p.partijId, uid);
-    }
-    for (const uid of toegevoegd) {
-      const s = spelers.find(x => x.uid === uid);
-      await voegSpelerToeAanPartij(p.ladderId, p.partijId, s, lengte);
-    }
-    // De server controleert de uitslag tegen de matchups in het
-    // partij-document, dus dat moet mee.
-    await maakPartijDocument(p.ladderId, p);
-    await werkActievePartijBij(p.ladderId, p.partijId);   // v6.6.0: alleen deze partij
+    // v6.7.0 (route stap 1b): via de server. Die ruimt de scorebladen van
+    // vertrekkers op, geeft nieuwkomers een lege kaart en laat de scores van
+    // wie blijft staan — tot nu schreef de app ze opnieuw vanuit deze kopie,
+    // en een score die een flightgenoot net intikte kon dan verdwijnen.
+    await wijzigPartijOpServer(p.ladderId, p);
   } catch (e) {
     console.error('[slaPartijInstellingenOp] opslaan mislukt:', e);
     // Draai de lokale wijziging terug, anders staat het scherm iets anders te
@@ -1496,17 +1488,18 @@ async function startPartij() {
     // scores. De schrijfactie naar actievePartijen[] blijft er tijdens de
     // overgang naast staan, zodat clients die nog niet zijn bijgewerkt de
     // partij blijven zien.
-    await maakPartijDocument(partijLadderId, nieuwePartij);
-    await voegActievePartijToe(partijLadderId, nieuwePartij);   // v6.6.0: alleen deze partij erbij
+    // v6.7.0 (route stap 1b): de server controleert (zit niemand al in een
+    // partij, zitten de spelers in de ladder) en maakt blad, scorebladen en de
+    // regel in de lopende lijst in één keer. Tot nu deed de app dat zelf, met
+    // de controle op de kopie van dit toestel.
+    await startPartijOpServer(partijLadderId, nieuwePartij);
   } catch(e) {
     // Draai lokale toevoeging terug
     if (ladderIdx >= 0) {
       alleLadders[ladderIdx].actievePartijen = (alleLadders[ladderIdx].actievePartijen || [])
         .filter(p => p.partijId !== nieuwePartij.partijId);
     }
-    // Ruim een half aangemaakt partij-document op, zodat er geen partij
-    // achterblijft die nergens meer in beeld komt.
-    try { await verwijderPartijDocument(partijLadderId, nieuwePartij.partijId); } catch(_) {}
+    // v6.7.0: niets op te ruimen — de server schrijft alles of niets.
     console.error('[startPartij] opslaan partij mislukt:', e);
     // v5.7.1: de echte reden erbij. "Controleer je verbinding of rechten" was
     // bij een geweigerde documentvorm volstrekt misleidend.

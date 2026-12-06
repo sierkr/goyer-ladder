@@ -1144,101 +1144,12 @@ async function wijzigWachtwoord() {
 // ============================================================
 
 // ============================================================
-//  v6.6.0 — DE TWEE LIJSTEN IN HET LADDERBLAD: NOOIT MEER HELEMAAL TERUGSCHRIJVEN
-// ------------------------------------------------------------
-//  Tot v6.5.7 schreven slaActievePartijenOp() en slaUitslagenOp() de HELE
-//  lijst (lopende partijen, uitslagen) terug vanuit de kopie op dit toestel.
-//  Gemeten op 5 december 2026 in de emulator, met de echte regels, op de code
-//  die toen live stond: twee spelers bevestigen tegelijk elk hun eigen
-//  partij → de server verwerkte er twee, maar in de uitslagenlijst bleef er
-//  één over; in een tweede ronde bleef een al verwerkte partij als "lopend"
-//  staan, en daarna konden die spelers geen partij meer beginnen. Wie het
-//  laatst schreef, won — met een kopie waarin het werk van de ander nog niet
-//  stond.
-//
-//  Nu wijzigt elke actie alleen haar eigen partij of uitslag, in één
-//  transactie tegen de actuele database (Firestore leest, wijzigt en
-//  schrijft; schreef een ander ertussendoor, dan doet hij het opnieuw). Een
-//  uitslag met hetzelfde partijId komt er nooit twee keer in; een partij die
-//  al is afgesloten wordt nooit teruggezet. De kopie op dit toestel volgt
-//  daarna via de luisteraar, zoals altijd.
+//  v6.7.0 (route stap 1b): hier stonden de transactie-hulpen van v6.6.0 voor
+//  de lopende partijen en de uitslagenlijst op het ladderblad
+//  (voegActievePartijToe, werkActievePartijBij, verwijderActievePartijUitLijst,
+//  voegUitslagToe, markeerUitslagTeruggedraaidInLijst). Die lijsten schrijft
+//  sinds v6.7.0 alleen de server, in dezelfde transactie als het partijblad.
 // ============================================================
-async function _wijzigLadderLijst(ladderId, veld, wijzig, pogingen = 3) {
-  if (!ladderId) return null;
-  const ref = doc(db, 'ladders', ladderId);
-  let laatsteFout = null;
-  for (let poging = 1; poging <= pogingen; poging++) {
-    try {
-      let lijst = null;
-      await runTransaction(db, async (tx) => {
-        const snap = await tx.get(ref);
-        if (!snap.exists()) throw new Error('Ladder niet gevonden: ' + ladderId);
-        const huidig = Array.isArray(snap.data()[veld]) ? snap.data()[veld] : [];
-        const nieuw = wijzig(huidig.slice());
-        lijst = nieuw || huidig;
-        if (nieuw) tx.update(ref, { [veld]: nieuw });
-      });
-      return lijst;
-    } catch (e) {
-      laatsteFout = e;
-      console.warn(`[lijst ${veld}] poging ${poging} mislukt:`, e?.code || e?.message || e);
-      if (String(e?.message || '').startsWith('Ladder niet gevonden')) break;
-      if (poging < pogingen) await new Promise(r => setTimeout(r, 800 * poging));
-    }
-  }
-  throw laatsteFout;
-}
-
-// Een nieuwe partij erbij — staat hij er al (dubbele tik), dan niets.
-export async function voegActievePartijToe(ladderId, partij) {
-  return _wijzigLadderLijst(ladderId, 'actievePartijen', (lijst) =>
-    lijst.some(x => x && x.partijId === partij.partijId) ? null : [...lijst, partij]);
-}
-
-// De versie van dit toestel van ÉÉN partij wegschrijven. Staat die partij
-// niet meer in de database (afgesloten of verwijderd), dan niets: nooit een
-// afgesloten partij terugzetten.
-export async function werkActievePartijBij(ladderId, partijId) {
-  const lokaal = (alleLadders.find(l => l.id === ladderId)?.actievePartijen || [])
-    .find(x => x && x.partijId === partijId);
-  if (!lokaal) return null;
-  return _wijzigLadderLijst(ladderId, 'actievePartijen', (lijst) => {
-    const i = lijst.findIndex(x => x && x.partijId === partijId);
-    if (i < 0) return null;
-    lijst[i] = lokaal;
-    return lijst;
-  });
-}
-
-// Eén partij uit de lijst; de andere blijven precies zoals ze in de database staan.
-export async function verwijderActievePartijUitLijst(ladderId, partijId) {
-  return _wijzigLadderLijst(ladderId, 'actievePartijen', (lijst) => {
-    const rest = lijst.filter(x => !(x && x.partijId === partijId));
-    return rest.length === lijst.length ? null : rest;
-  });
-}
-
-// Een uitslag vooraan erbij — met hetzelfde partijId nooit twee keer.
-export async function voegUitslagToe(ladderId, uitslag) {
-  return _wijzigLadderLijst(ladderId, 'uitslagen', (lijst) =>
-    (uitslag && uitslag.partijId && lijst.some(u => u && u.partijId === uitslag.partijId))
-      ? null : [uitslag, ...lijst]);
-}
-
-// De uitslag(en) van één partij als teruggedraaid markeren.
-export async function markeerUitslagTeruggedraaidInLijst(ladderId, partijId) {
-  return _wijzigLadderLijst(ladderId, 'uitslagen', (lijst) => {
-    let gewijzigd = false;
-    const nieuw = lijst.map(u => {
-      if (u && u.partijId === partijId && u.teruggedraaid !== true) {
-        gewijzigd = true;
-        return { ...u, teruggedraaid: true, teltMee: false };
-      }
-      return u;
-    });
-    return gewijzigd ? nieuw : null;
-  });
-}
 
 // ============================================================
 //  MIGRATIE — vaste banen naar Firestore (v3.0.0-11.34)
@@ -1328,7 +1239,17 @@ function _startLadderDocListener(ladderId) {
       if (lokaalNietVerwijderd && snapAllesVerwijderd) return;
 
       alleLadders[idx].spelerIds       = data.spelerIds       || [];
-      alleLadders[idx].actievePartijen = actieveInSnap;
+      // v6.7.0 (route stap 1b): de lopende lijst draagt geen bijgewerkte scores
+      // meer (de app kopieerde ze tot nu elke 5 seconden naar het ladderblad).
+      // De scores die dit toestel al had (van de scorebladen) blijven daarom
+      // staan als de lijst ververst — anders flitst de kaart leeg tot de
+      // score-luisteraar opnieuw levert.
+      const oudeScores = {};
+      (alleLadders[idx].actievePartijen || []).forEach(op => {
+        if (op && op.partijId && op.scores) oudeScores[op.partijId] = op.scores;
+      });
+      alleLadders[idx].actievePartijen = actieveInSnap.map(np =>
+        (np && oudeScores[np.partijId]) ? { ...np, scores: oudeScores[np.partijId] } : np);
       alleLadders[idx].data            = data;
       if (eerste) return;   // v6.6.0: zie boven
 

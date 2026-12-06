@@ -213,6 +213,17 @@ service cloud.firestore {
     }
     // v6.6.1: speelt de ingelogde speler mee in deze partij? Een partij heeft
     // hooguit vier spelers (lijst van {uid, naam, …}).
+    // v6.7.0: een partijblad "loopt" zolang het geen eindstatus heeft (afgerond,
+    // geannuleerd, teruggedraaid). Bladen zonder status (van vóór v5.0.0) lopen.
+    function partijBladLoopt(d) {
+      return !(d.get('status', 'actief') in ['afgerond', 'geannuleerd', 'teruggedraaid']);
+    }
+    // Voor de scorebladen: het blad erboven. Bestaat dat niet (heel oude partij
+    // die alleen in de lopende lijst staat), dan mag het zoals voorheen.
+    function partijLooptOpPad(ladderId, partijId) {
+      return !exists(/databases/$(database)/documents/ladders/$(ladderId)/partijen/$(partijId))
+          || partijBladLoopt(get(/databases/$(database)/documents/ladders/$(ladderId)/partijen/$(partijId)).data);
+    }
     function speeltMee(d) {
       let sp = d.get('spelers', []);
       return (sp.size() > 0 && sp[0].get('uid', '') == request.auth.uid)
@@ -334,9 +345,18 @@ service cloud.firestore {
         // v6.6.1: bijwerken en verwijderen alleen door een speler van DEZE
         // partij of de coördinator (gemeten 6 dec 2026: een gewoon lid kon de
         // partij van een ander verwijderen). Aanmaken blijft voor elk lid.
-        allow create: if !viaBeperkteSessie() && (isCoordinator() || isInLadder(ladderId));
-        allow update: if !viaBeperkteSessie() && (isCoordinator() || (isInLadder(ladderId) && speeltMee(resource.data)));
-        allow delete: if !viaBeperkteSessie() && (isCoordinator() || (isInLadder(ladderId) && speeltMee(resource.data)));
+        // v6.7.0 (route stap 1b): de app van 6.7.0 schrijft hier niet meer —
+        // starten, wijzigen, annuleren en afsluiten gaan via de server. Een
+        // oudere app-versie die nog openstaat mag dat tijdens de overgang nog,
+        // maar alleen zolang de partij LOOPT: een afgerond, geannuleerd of
+        // teruggedraaid blad is geschiedenis en blijft zoals het is. Definitief
+        // op slot in stap 4.
+        allow create: if !viaBeperkteSessie() && (isCoordinator() || isInLadder(ladderId))
+                      && partijBladLoopt(request.resource.data);
+        allow update: if !viaBeperkteSessie() && (isCoordinator() || (isInLadder(ladderId) && speeltMee(resource.data)))
+                      && partijBladLoopt(resource.data) && partijBladLoopt(request.resource.data);
+        allow delete: if !viaBeperkteSessie() && (isCoordinator() || (isInLadder(ladderId) && speeltMee(resource.data)))
+                      && partijBladLoopt(resource.data);
 
         // Scores: elke ingelogde speler die in de ladder zit mag schrijven.
         // Bewust niet beperkt tot de eigen uid: flightgenoten houden elkaars
@@ -348,9 +368,20 @@ service cloud.firestore {
           // v5.40.0: een ronde-sessie mag hier schrijven, maar alleen in de
           // partij die in zijn eigen stempel staat. `partijId` komt uit het
           // pad, niet uit iets dat de client meestuurt.
-          allow write: if inEigenRonde(partijId)
-                       || (!viaBeperkteSessie() && (isCoordinator() || isInLadder(ladderId)));
+          // v6.7.0: alleen in een partij die nog loopt — na het afsluiten
+          // staat de scorekaart vast (ook een score die nog in een wachtrij
+          // op een telefoon stond, komt er dan niet meer bij).
+          allow write: if (inEigenRonde(partijId)
+                       || (!viaBeperkteSessie() && (isCoordinator() || isInLadder(ladderId))))
+                       && partijLooptOpPad(ladderId, partijId);
         }
+      }
+
+      // v6.7.0: het logboek van de stand (zie _logGebeurtenis op de server).
+      // Alleen de server schrijft; lezen de coördinator en de beheerder.
+      match /gebeurtenissen/{nr} {
+        allow read:  if isCoordinator();
+        allow write: if false;
       }
 
       // v5.0.0 (punt 2): verwerkings-stempel per partij. Dit is de
