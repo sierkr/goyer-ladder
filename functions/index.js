@@ -1947,6 +1947,51 @@ exports.draaiPartijTerug = onCall(
     }
     const rec = snap.data() || {};
 
+    // v6.6.1 (stap 0) — NIET TERUGDRAAIEN ALS ER DAARNA NOG IETS GEBEURDE.
+    // Dit zet van ÁLLE spelers plek, gespeeld en gewonnen terug naar vlak vóór
+    // deze partij (voorStanden). Gebeurde er daarna nog iets met de stand —
+    // een andere partij, een activiteitsrun, een toernooi, een snapshot
+    // terugzetten, een nieuw seizoen — dan werd dat stilzwijgend mee
+    // teruggedraaid, ook de tellers van die latere partijen, terwijl hun
+    // uitslagen bleven staan (kaart L7; zelfde soort fout als René–Han op
+    // 5 dec 2026). Dan nu weigeren, met de reden. Corrigeren met opnieuw
+    // doorrekenen komt in stap 3 van de route.
+    {
+      const sinds = Number(rec.verwerktOp) || 0;
+      const [latereSnap, ladderSnapT, snapsSnap] = await Promise.all([
+        ladderRef.collection('verwerkt').where('verwerktOp', '>', sinds).get(),
+        ladderRef.get(),
+        fs.collection('snapshots').where('ladderId', '==', ladderId).get(),
+      ]);
+      const redenen = [];
+      const latere = latereSnap.docs.filter(d => d.id !== partijId).map(d => d.data() || {});
+      if (latere.length) {
+        const namen = latere.slice(0, 3).map(r => {
+          const c = (r.changes || [])[0];
+          if (c && c.winnaar && c.verliezer) return `${c.winnaar} – ${c.verliezer}`;
+          const sr = (r.spelerRegels || []).map(x => x.naam).filter(Boolean);
+          return sr.length ? sr.join(' – ') : 'een partij';
+        });
+        redenen.push(`${latere.length} ${latere.length === 1 ? 'latere partij' : 'latere partijen'} (${namen.join(', ')}${latere.length > 3 ? ', …' : ''})`);
+      }
+      const laatsteRun = Number((ladderSnapT.data() || {}).laatsteActiviteitRun) || 0;
+      if (laatsteRun > sinds) redenen.push('een activiteitscorrectie');
+      const soorten = [['Voor herstel', 'een teruggezette snapshot'], ['Vóór toernooi', 'een toernooi'],
+        ['Na toernooi', 'een toernooi'], ['Eindstand', 'een nieuw seizoen'], ['Vóór activiteitscorrectie', 'een activiteitscorrectie']];
+      snapsSnap.docs.map(d => d.data() || {})
+        .filter(x => Number(x.timestamp) > sinds)
+        .forEach(x => {
+          const hit = soorten.find(([begin]) => String(x.label || '').replace(/^🏅 /, '').startsWith(begin));
+          if (hit && !redenen.includes(hit[1])) redenen.push(hit[1]);
+        });
+      if (redenen.length) {
+        throw new HttpsError('failed-precondition',
+          `Niet teruggedraaid: na deze partij is de stand nog veranderd door ${redenen.join(', ')}. ` +
+          'Terugdraaien zou dat ook ongedaan maken. Er is niets veranderd.',
+          { redenen });
+      }
+    }
+
     const batch = fs.batch();
     for (const [uid, st] of Object.entries(rec.voorStanden || {})) {
       const payload = {};

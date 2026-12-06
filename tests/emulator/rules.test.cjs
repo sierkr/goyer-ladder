@@ -56,6 +56,16 @@ async function main() {
     await db.doc('ladders/mp').set({ naam: 'MP', spelerIds: [SPELER, SPELER2, COORDINATOR, PUNTENBAAS],
       config: { zonderPartijenOnderaan: false, laagStijg: 4 } });   // v6.6.0
     await db.doc('ladders/mp/instellingenLog/l1').set({ veld: 'laagStijg', van: 3, naar: 4, door: BEHEERDER, op: 1 });
+    // v6.6.1 (stap 0): een eigen proefladder met twee lopende partijen, twee
+    // uitslagen en een geldige uitnodiging; plus een banenlijst.
+    const p1 = { partijId: 'pa', spelers: [{ uid: SPELER, naam: 'Speler' }] };
+    const p2 = { partijId: 'pb', spelers: [{ uid: SPELER2, naam: 'Speler2' }] };
+    await db.doc('ladders/stap0').set({ naam: 'Stap0', spelerIds: [SPELER, SPELER2],
+      actievePartijen: [p1, p2], uitslagen: [{ partijId: 'u1' }, { partijId: 'u2' }] });
+    await db.doc('ladders/stap0_weg').set({ naam: 'Weg', spelerIds: [SPELER] });
+    await db.doc('ladders/stap0/partijen/pa').set(p1);
+    await db.doc('ladders/stap0/partijen/pb').set(p2);
+    await db.doc('ladder/invite_stap0').set({ verloopt: Date.now() + 86400000 });
     await db.doc(`ladders/mp/standen/${SPELER}`).set({ rank: 1, partijen: 3, gewonnen: 2, hcp: 18 });
     await db.doc(`ladders/mp/standen/${SPELER2}`).set({ rank: 2, partijen: 3, gewonnen: 1, hcp: 20 });
     await db.doc(`ladders/mp/punten/${SPELER}`).set({ score: 1000000, basisScore: 1000000, activiteitVerschuiving: 0 });
@@ -197,6 +207,80 @@ async function main() {
     () => beheer.doc('ladders/mp/instellingenLog/l2').set({ veld: 'laagStijg', van: 4, naar: 9 }));
   await R.magNiet('v6.6.0: niemand verandert een logregel',
     () => beheer.doc('ladders/mp/instellingenLog/l1').update({ door: 'iemand anders' }));
+
+  // ══ v6.6.1 (stap 0): de gemeten gaten dicht ═══════════════
+  // Gemeten 6 dec 2026 met de regels van 6.6.0: een gewone speler mocht het
+  // ladderblad verwijderen, anderen uit de ladder halen, de lijsten leegmaken,
+  // de partij van een ander verwijderen en de banenlijst wissen.
+  {
+    const p1 = { partijId: 'pa', spelers: [{ uid: SPELER, naam: 'Speler' }] };
+    const p2 = { partijId: 'pb', spelers: [{ uid: SPELER2, naam: 'Speler2' }] };
+    const p3 = { partijId: 'pc', spelers: [{ uid: SPELER, naam: 'Speler' }] };
+    // Vóór ELKE controle de proefladder, de partijen en de banenlijst opnieuw
+    // klaarzetten — anders maskeert een geslaagde vernieling (op de oude
+    // regels) de controles erna.
+    const herzaai = () => testEnv.withSecurityRulesDisabled(async (ctx) => {
+      const d = ctx.firestore();
+      await d.doc('ladders/stap0').set({ naam: 'Stap0', spelerIds: [SPELER, SPELER2],
+        actievePartijen: [p1, p2], uitslagen: [{ partijId: 'u1' }, { partijId: 'u2' }] });
+      await d.doc('ladders/stap0_weg').set({ naam: 'Weg', spelerIds: [SPELER] });
+      await d.doc('ladders/stap0/partijen/pa').set(p1);
+      await d.doc('ladders/stap0/partijen/pb').set(p2);
+      await d.doc('ladder/banen').set({ lijst: [{ naam: 'De Goyer' }, { naam: 'Loenen' }] });
+    });
+    const niet = async (naam, fn) => { await herzaai(); await R.magNiet(naam, fn); };
+    const wel  = async (naam, fn) => { await herzaai(); await R.magWel(naam, fn); };
+    await niet('v6.6.1: speler verwijdert het ladderblad NIET',
+      () => speler.doc('ladders/stap0').delete());
+    await niet('v6.6.1: speler haalt een ander NIET uit de ladder',
+      () => speler.doc('ladders/stap0').update({ spelerIds: [SPELER] }));
+    await niet('v6.6.1: speler maakt de uitslagenlijst NIET leeg',
+      () => speler.doc('ladders/stap0').update({ uitslagen: [] }));
+    await niet('v6.6.1: speler maakt de lopende partijen NIET leeg',
+      () => speler.doc('ladders/stap0').update({ actievePartijen: [] }));
+    await niet('v6.6.1: speler verwijdert de partij van een ander NIET',
+      () => speler.doc('ladders/stap0/partijen/pb').delete());
+    await niet('v6.6.1: speler wist de banenlijst NIET',
+      () => speler.doc('ladder/banen').set({ lijst: [] }));
+    await niet('v6.6.1: speler haalt een uitslag NIET weg',
+      () => speler.doc('ladders/stap0').update({ uitslagen: [{ partijId: 'u1' }] }));
+    await niet('v6.6.1: speler zet NIET twee uitslagen tegelijk erbij',
+      () => speler.doc('ladders/stap0').update({ uitslagen: [{ partijId: 'u4' }, { partijId: 'u3' }, { partijId: 'u1' }, { partijId: 'u2' }] }));
+    await niet('v6.6.1: speler wijzigt de naam van de ladder NIET',
+      () => speler.doc('ladders/stap0').update({ naam: 'Anders' }));
+    await niet('v6.6.1: speler schrijft NIET meer in de uitdagingen',
+      () => speler.doc('ladder/uitdagingen').set({ lijst: [] }));
+    // Wat een gewone speler in de app doet, moet blijven werken.
+    await wel('v6.6.1: speler start een partij (één erbij)',
+      () => speler.doc('ladders/stap0').update({ actievePartijen: [p1, p2, p3] }));
+    await wel('v6.6.1: speler werkt één partij bij (één eraf, één erbij)',
+      () => speler.doc('ladders/stap0').update({ actievePartijen: [{ ...p1, baan: 'Loenen' }, p2] }));
+    await wel('v6.6.1: speler haalt één partij weg (afsluiten)',
+      () => speler.doc('ladders/stap0').update({ actievePartijen: [p2] }));
+    await wel('v6.6.1: speler zet één uitslag erbij',
+      () => speler.doc('ladders/stap0').update({ uitslagen: [{ partijId: 'u3' }, { partijId: 'u1' }, { partijId: 'u2' }] }));
+    await wel('v6.6.1: speler werkt zijn eigen partijdocument bij',
+      () => speler.doc('ladders/stap0/partijen/pa').update({ baan: 'Loenen' }));
+    await wel('v6.6.1: speler verwijdert zijn eigen partijdocument (afsluiten)',
+      () => speler.doc('ladders/stap0/partijen/pa').delete());
+    await wel('v6.6.1: speler voegt één baan toe',
+      () => speler.doc('ladder/banen').set({ lijst: [{ naam: 'De Goyer' }, { naam: 'Loenen' }, { naam: 'Hilversum' }] }));
+    await wel('v6.6.1: speler verwijdert één baan',
+      () => speler.doc('ladder/banen').set({ lijst: [{ naam: 'De Goyer' }] }));
+    await wel('v6.6.1: met een uitnodiging zet je jezelf in de ladder',
+      () => buiten.doc('ladders/stap0').update({ spelerIds: [SPELER, SPELER2, BUITEN] }));
+    await niet('v6.6.1: met een uitnodiging zet je NIET een ander in de ladder',
+      () => buiten.doc('ladders/stap0').update({ spelerIds: [SPELER, SPELER2, BUITEN, 'iemand_anders'] }));
+    // De coördinator houdt alle rechten.
+    await wel('v6.6.1: coordinator maakt de uitslagenlijst leeg (nieuw seizoen)',
+      () => coord.doc('ladders/stap0').update({ uitslagen: [], actievePartijen: [] }));
+    await wel('v6.6.1: coordinator verwijdert de partij van een ander',
+      () => coord.doc('ladders/stap0/partijen/pb').delete());
+    await wel('v6.6.1: coordinator wist de banenlijst',
+      () => coord.doc('ladder/banen').set({ lijst: [] }));
+    await wel('v6.6.1: coordinator verwijdert een ladderblad',
+      () => coord.doc('ladders/stap0_weg').delete());
+  }
 
   // ══ punten — afgeschermd ═══════════════════════════════════
   await R.magNiet('speler kan punten NIET lezen',
@@ -424,8 +508,13 @@ async function main() {
   //  De gewone speler mag dit allemaal nog steeds.
   await R.magWel('een gewone speler kan nog scores in een partij schrijven',
     () => speler.doc(`ladders/mp/partijen/p_test/scores/${SPELER}`).set({ holes: { '0': 4 } }));
+  // v6.6.1: deze proef schreef een LEGE lijst weg; dat is nu terecht
+  // verboden (het wist banen). Nu echt: één baan erbij.
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().doc('ladder/banen').set({ lijst: [{ naam: 'De Goyer' }] });
+  });
   await R.magWel('en nog steeds een baan toevoegen',
-    () => speler.doc('ladder/banen').set({ lijst: [] }));
+    () => speler.doc('ladder/banen').set({ lijst: [{ naam: 'De Goyer' }, { naam: 'Nieuw' }] }));
 
   // ══ uitslagen ══════════════════════════════════════════════
   await R.magWel('speler kan uitslagen lezen',

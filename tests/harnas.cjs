@@ -555,9 +555,9 @@ function laadSnapshotKern() {
     };
     ${knip('js/beheer.js', ['slaSnapshotOp', '_slaSnapshotClientOp', 'draaiActiviteitNu'], 'async ')}
     let _standAanpassenLadderId = null;
-    ${knip('js/beheer.js', ['snapshotNaam', 'snapshotVerschil', 'snapshotBevestigHtml', 'snapshotLadderId'])}
+    ${knip('js/beheer.js', ['snapshotNaam', 'snapshotVerschil', 'snapshotBevestigHtml', 'snapshotLadderId', 'ongedaanPartijen'])}
     return {
-      draaiActiviteitNu, slaSnapshotOp, snapshotNaam, snapshotVerschil, snapshotBevestigHtml, snapshotLadderId,
+      draaiActiviteitNu, slaSnapshotOp, snapshotNaam, snapshotVerschil, snapshotBevestigHtml, snapshotLadderId, ongedaanPartijen,
       _zetAlleLadders: (lijst) => { alleLadders.length = 0; alleLadders.push(...lijst); },
       _log, _meldingen,
       _zetAntwoord:            (v) => { _antwoord = v; },

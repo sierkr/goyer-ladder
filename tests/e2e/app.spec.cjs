@@ -1465,6 +1465,11 @@ test.describe.serial('Spelvormen', () => {
     const snapAnders = await beheerDb.collection('snapshots').add({ label: 'Proef anders', ladderId: 'mp', ladderNaam: 'MP',
       timestamp: Date.now() + 61000, datum: 'proef', spelers: anders, bevatPunten: true });
     await beheerDb.doc(`spelers/${coordId}`).update({ rol: 'beheerder' });
+    // v6.6.1: een verwerkt-stempel ná "Proef anders": het venster moet die
+    // partij noemen als "wordt ongedaan gemaakt".
+    const stempel = beheerDb.doc('ladders/mp/verwerkt/proef_ongedaan');
+    await stempel.set({ partijId: 'proef_ongedaan', verwerktOp: Date.now() + 61500,
+      changes: [{ winnaar: 'René Proef', verliezer: 'Han Proef' }] });
     const plekVan = async uid => (await beheerDb.doc(`ladders/mp/standen/${uid}`).get()).data()?.rank;
     try {
       await inloggen(page, 'coord@MPladder.stb');
@@ -1490,6 +1495,7 @@ test.describe.serial('Spelvormen', () => {
       await expect(page.locator('#snapshot-bevestig-tekst')).toContainText('Bij bevestigen', { timeout: 15000 });
       await expect(page.locator('#snapshot-verschuivingen')).toContainText(`${twee.naam}: 2 naar 1`);
       await expect(page.locator('#snapshot-verschuivingen')).toContainText(`${een.naam}: 1 naar 2`);
+      await expect(page.locator('#snapshot-ongedaan'), 'v6.6.1: de latere partij wordt genoemd').toContainText('René Proef – Han Proef');
       await expect(page.locator('#snapshot-terugzetten-knop')).toBeVisible();
       expect([await plekVan(een.uid), await plekVan(twee.uid)], 'na alleen tikken is er niets teruggezet').toEqual([1, 2]);
 
@@ -1504,7 +1510,7 @@ test.describe.serial('Spelvormen', () => {
       for (const [uid, data] of standenVoor) await beheerDb.doc(`ladders/mp/standen/${uid}`).set(data);
       for (const d of (await beheerDb.collection('ladders/mp/punten').get()).docs) await d.ref.delete();
       for (const [uid, data] of puntenVoor) await beheerDb.doc(`ladders/mp/punten/${uid}`).set(data);
-      await snapGelijk.delete(); await snapAnders.delete();
+      await snapGelijk.delete(); await snapAnders.delete(); await stempel.delete();
       for (const d of (await beheerDb.collection('snapshots').where('ladderId', '==', 'mp').get()).docs) {
         if ((d.data().timestamp || 0) >= begin && String(d.data().label).startsWith('Voor herstel')) await d.ref.delete();
       }

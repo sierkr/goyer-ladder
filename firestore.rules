@@ -185,6 +185,48 @@ service cloud.firestore {
         ? !request.resource.data.keys().hasAny(['config'])
         : request.resource.data.get('config', null) == resource.data.get('config', null);
     }
+    // v6.6.1 (stap 0, kaart §2): wat een GEWOON lid met het ladderblad mag.
+    // Gemeten 6 dec 2026: een gewone speler kon het hele blad verwijderen,
+    // anderen uit de ladder halen en de lijsten leegmaken. Nu: alleen de
+    // lopende partijen, de uitslagen en de leden; per keer hooguit één partij
+    // erbij en één eraf (bijwerken = één eraf, één erbij); uitslagen alleen
+    // erbij en hooguit één; leden alleen zichzelf erbij (uitnodiging).
+    function lijstVan(d, veld) { return d.get(veld, []); }
+    function erbij(veld) {
+      return lijstVan(request.resource.data, veld).toSet().difference(lijstVan(resource.data, veld).toSet()).size();
+    }
+    function eraf(veld) {
+      return lijstVan(resource.data, veld).toSet().difference(lijstVan(request.resource.data, veld).toSet()).size();
+    }
+    function ledenHoogstensZelfErbij() {
+      let oud = lijstVan(resource.data, 'spelerIds');
+      let nieuw = lijstVan(request.resource.data, 'spelerIds');
+      return eraf('spelerIds') == 0
+        && (nieuw.toSet().difference(oud.toSet()).size() == 0
+            || nieuw.toSet().difference(oud.toSet()) == [request.auth.uid].toSet());
+    }
+    function lidWijzigtLadderblad() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['actievePartijen', 'uitslagen', 'spelerIds'])
+        && erbij('actievePartijen') <= 1 && eraf('actievePartijen') <= 1
+        && erbij('uitslagen') <= 1 && eraf('uitslagen') == 0
+        && ledenHoogstensZelfErbij();
+    }
+    // v6.6.1: speelt de ingelogde speler mee in deze partij? Een partij heeft
+    // hooguit vier spelers (lijst van {uid, naam, …}).
+    function speeltMee(d) {
+      let sp = d.get('spelers', []);
+      return (sp.size() > 0 && sp[0].get('uid', '') == request.auth.uid)
+          || (sp.size() > 1 && sp[1].get('uid', '') == request.auth.uid)
+          || (sp.size() > 2 && sp[2].get('uid', '') == request.auth.uid)
+          || (sp.size() > 3 && sp[3].get('uid', '') == request.auth.uid);
+    }
+    // v6.6.1: banenlijst — een gewone speler hooguit één baan tegelijk erbij
+    // of eraf (wijzigen = één eraf, één erbij); wissen kan hij niet meer.
+    function banenHoogstensEen() {
+      return resource == null
+        || (lijstVan(request.resource.data, 'lijst').toSet().difference(lijstVan(resource.data, 'lijst').toSet()).size() <= 1
+            && lijstVan(resource.data, 'lijst').toSet().difference(lijstVan(request.resource.data, 'lijst').toSet()).size() <= 1);
+    }
     function isInLadder(ladderId) {
       return isIngelogd() &&
         exists(/databases/$(database)/documents/ladders/$(ladderId)) &&
@@ -242,8 +284,8 @@ service cloud.firestore {
                    || (isIngelogd() && isInLadder(ladderId) && betaaldOngewijzigd() && configOngewijzigd())
                    || (isIngelogd() && heeftGeldigeInvite(ladderId) && betaaldOngewijzigd() && configOngewijzigd()));
       allow update: if !viaBeperkteSessie() && configOngewijzigd() && (isCoordinator()
-                   || (isIngelogd() && isInLadder(ladderId) && betaaldOngewijzigd())
-                   || (isIngelogd() && heeftGeldigeInvite(ladderId) && betaaldOngewijzigd()));
+                   || (isIngelogd() && isInLadder(ladderId) && betaaldOngewijzigd() && lidWijzigtLadderblad())
+                   || (isIngelogd() && heeftGeldigeInvite(ladderId) && betaaldOngewijzigd() && lidWijzigtLadderblad()));
 
       // v6.6.0: logboek van de instellingen. Alleen de server schrijft
       // (wijzigLadderInstellingen, importeerBackupExtra); lezen mag de
@@ -252,9 +294,9 @@ service cloud.firestore {
         allow read:  if isCoordinator();
         allow write: if false;
       }
-      allow delete: if !viaBeperkteSessie() && (isCoordinator()
-                   || (isIngelogd() && isInLadder(ladderId))
-                   || (isIngelogd() && heeftGeldigeInvite(ladderId)));
+      // v6.6.1: verwijderen alleen de coördinator (gemeten 6 dec 2026: een
+      // gewoon lid kon het hele ladderblad van MP verwijderen).
+      allow delete: if !viaBeperkteSessie() && isCoordinator();
 
       // Stand per speler in deze ladder.
       // v5.0.0 (punt 3): rank is niet langer door gewone spelers te wijzigen.
@@ -289,8 +331,12 @@ service cloud.firestore {
         allow read:   if isIngelogd();
         // Aanmaken/wijzigen van een partij mag elk ladderlid (partij starten,
         // speler toevoegen/verwijderen) - net als voorheen op het ladderdoc.
-        allow create, update: if !viaBeperkteSessie() && (isCoordinator() || isInLadder(ladderId));
-        allow delete: if !viaBeperkteSessie() && (isCoordinator() || isInLadder(ladderId));
+        // v6.6.1: bijwerken en verwijderen alleen door een speler van DEZE
+        // partij of de coördinator (gemeten 6 dec 2026: een gewoon lid kon de
+        // partij van een ander verwijderen). Aanmaken blijft voor elk lid.
+        allow create: if !viaBeperkteSessie() && (isCoordinator() || isInLadder(ladderId));
+        allow update: if !viaBeperkteSessie() && (isCoordinator() || (isInLadder(ladderId) && speeltMee(resource.data)));
+        allow delete: if !viaBeperkteSessie() && (isCoordinator() || (isInLadder(ladderId) && speeltMee(resource.data)));
 
         // Scores: elke ingelogde speler die in de ladder zit mag schrijven.
         // Bewust niet beperkt tot de eigen uid: flightgenoten houden elkaars
@@ -481,13 +527,17 @@ service cloud.firestore {
 
       // uitdagingen: lijst met uitdagingen - iedere ingelogde speler mag wijzigen
       // (eigen uitdagingen sturen, accepteren, weigeren, verwijderen)
-      allow write: if doc == 'uitdagingen' && isIngelogd() && !viaBeperkteSessie();
+      // v6.6.1: uitdagingen staan sinds 6.3.0 niet meer in de app; de
+      // schrijfregel is weg, dus niemand schrijft er nog in (iedere speler kon
+      // de hele lijst overschrijven). Lezen blijft zoals het was.
 
       // ladderVolgorde: display-volgorde van ladders - alleen coordinator
       allow write: if doc == 'ladderVolgorde' && isCoordinator();
 
       // banen: custom banen - iedere ingelogde speler mag toevoegen/verwijderen
-      allow write: if doc == 'banen' && isIngelogd() && !viaBeperkteSessie();
+      // v6.6.1: een gewone speler hooguit één baan tegelijk; wissen alleen de
+      // coördinator (gemeten 6 dec 2026: iedere speler kon de lijst wissen).
+      allow write: if doc == 'banen' && isIngelogd() && !viaBeperkteSessie() && (isCoordinator() || banenHoogstensEen());
 
       // state: legacy main-state doc - alleen coordinator (wordt uitgefaseerd)
       allow write: if doc == 'state' && isCoordinator();

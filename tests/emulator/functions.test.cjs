@@ -278,6 +278,40 @@ async function main() {
   await R.magNiet('een partij die nooit verwerkt is, blijft "niet gevonden"',
     () => roepAan('draaiPartijTerug', { ladderId: 'mp', partijId: 'nooit_verwerkt' }, tokenBeh));
 
+  // ══ v6.6.1 (stap 0): niet terugdraaien als er daarna nog iets gebeurde ══
+  // Tot 6.6.0 zette Terugdraaien van ÁLLE spelers de stand en tellers terug
+  // naar vóór die partij — ook die van latere partijen (kaart L7).
+  {
+    await zetLadderKlaar();
+    await db.doc('ladders/mp/partijen/p2').set({
+      partijId: 'p2', ladderId: 'mp', holes: HOLES, status: 'actief',
+      spelers: [{ uid: SPELER_B, naam: 'Bram', hcp: 10, partijHcp: 10 },
+                { uid: SPELER_C, naam: 'Cees', hcp: 10, partijHcp: 10 }],
+      matchups: [{ id: 'm1', spelerA: { uid: SPELER_B, naam: 'Bram' }, spelerB: { uid: SPELER_C, naam: 'Cees' },
+                   hcpOntvanger: SPELER_C, hcpSlagen: 0 }],
+    });
+    await roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'p1', matchups: matchup }, tokenA);
+    await new Promise(r => setTimeout(r, 20));
+    await roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'p2',
+      matchups: [{ spelerAUid: SPELER_B, spelerBUid: SPELER_C, winnaarUid: SPELER_C }] }, tokenB);
+    const stand = async () => [await rang(SPELER_A), await rang(SPELER_B), await rang(SPELER_C)].join(',');
+    const tel = async uid => (await db.doc(`ladders/mp/standen/${uid}`).get()).data()?.partijen;
+    const voor = await stand();
+    let fout = null;
+    try { await roepAan('draaiPartijTerug', { ladderId: 'mp', partijId: 'p1' }, tokenBeh); }
+    catch (e) { fout = e; }
+    R.check('v6.6.1: de eerste partij terugdraaien wordt geweigerd (er kwam een partij na)', fout?.status, 'FAILED_PRECONDITION');
+    R.check('v6.6.1: de reden noemt de latere partij', /1 latere partij \(Cees – Bram\)/.test(fout?.message || ''), true);
+    R.check('v6.6.1: en er is niets veranderd aan de stand', await stand(), voor);
+    R.check('v6.6.1: ook niet aan de tellers van de latere partij', [await tel(SPELER_B), await tel(SPELER_C)], [2, 1]);
+    await R.magWel('v6.6.1: de laatste partij terugdraaien mag wel',
+      () => roepAan('draaiPartijTerug', { ladderId: 'mp', partijId: 'p2' }, tokenBeh));
+    R.check('v6.6.1: daarna mag ook de eerste weer (er kwam niets meer na)',
+      await (async () => { try { await roepAan('draaiPartijTerug', { ladderId: 'mp', partijId: 'p1' }, tokenBeh); return 'gelukt'; }
+        catch (e) { return e.status; } })(), 'gelukt');
+    R.check('v6.6.1: en dan staat de beginstand er weer (Anna, Bram, Cees)', await stand(), '1,2,3');
+  }
+
   // ══ Activiteit — mag NIET opstapelen ═══════════════════════
   await zetLadderKlaar();
   await db.doc('ladders/mp').set({
@@ -730,9 +764,13 @@ async function main() {
     R.check('v6.5.7: "Vóór partij" terugzetten geeft de beginstand (Cees, Anna, Bram)', await volgorde(), 'CAB');
     R.check('v6.5.7: met de tellers op 0', [await tellers(SPELER_A), await tellers(SPELER_B), await tellers(SPELER_C)], [0, 0, 0]);
   }
-  await roepAan('draaiPartijTerug', { ladderId: 'mp', partijId: 'p1' }, tokenBeh);
-  R.check('v6.5.7: Terugdraaien geeft ook de beginstand (Cees, Anna, Bram)', await volgorde(), 'CAB');
-  R.check('v6.5.7: en de tellers op 0', [await tellers(SPELER_A), await tellers(SPELER_B), await tellers(SPELER_C)], [0, 0, 0]);
+  // v6.6.1: ná het terugzetten van een snapshot weigert Terugdraaien (de stand
+  // veranderde na de partij); er verandert dan niets.
+  const naHerstel = await (async () => { try { await roepAan('draaiPartijTerug', { ladderId: 'mp', partijId: 'p1' }, tokenBeh); return 'gelukt'; }
+    catch (e) { return e.status; } })();
+  R.check('v6.6.1: Terugdraaien ná een teruggezette snapshot wordt geweigerd', naHerstel, 'FAILED_PRECONDITION');
+  R.check('v6.6.1: en de beginstand blijft staan (Cees, Anna, Bram)', await volgorde(), 'CAB');
+  R.check('v6.6.1: met de tellers op 0', [await tellers(SPELER_A), await tellers(SPELER_B), await tellers(SPELER_C)], [0, 0, 0]);
   await zetLadderKlaar();
   await zetCeesBovenaan(false, 0);
   await roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'p1', matchups: matchup }, tokenA);

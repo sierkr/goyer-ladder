@@ -165,5 +165,25 @@ module.exports = (async () => {
     check('geen ladders: niets', K.snapshotLadderId(), null);
   }
 
+  // v6.6.1 (stap 0): het venster noemt welke partijen ongedaan worden.
+  console.log('\n══ WELKE PARTIJEN ONGEDAAN (v6.6.1) ══\n');
+  {
+    const K = laadSnapshotKern();
+    const t = (j, m, d, u, mi) => new Date(j, m - 1, d, u, mi).getTime();
+    const lijst = K.ongedaanPartijen([
+      { verwerktOp: t(2026, 12, 5, 17, 34), changes: [{ winnaar: 'Erik Prillevitz', verliezer: 'Leo Lauw' }] },
+      { verwerktOp: t(2026, 12, 5, 16, 11), changes: [{ winnaar: 'René Imthorn', verliezer: 'Han Siem' }] },
+      { verwerktOp: t(2026, 12, 5, 17, 36), spelerRegels: [{ naam: 'Piet Hein Meeter' }, { naam: 'Richard Dirne' }] },
+    ]);
+    check('op tijd, met wie en wanneer', lijst,
+      ['René Imthorn – Han Siem (5-12 16:11)', 'Erik Prillevitz – Leo Lauw (5-12 17:34)', 'Piet Hein Meeter – Richard Dirne (5-12 17:36)']);
+    check('geen stempels: lege lijst', K.ongedaanPartijen([]), []);
+    const h = K.snapshotBevestigHtml({ verschuivingen: [{ naam: 'René Imthorn', van: 9, naar: 10 }], tellers: 2, zonderPlek: [], gelijk: false },
+      { ladderNaam: 'MP', ongedaan: ['René Imthorn – Han Siem (5-12 16:11)'] });
+    check('het venster noemt de partij', h.includes('<li>René Imthorn – Han Siem (5-12 16:11)</li>'), true);
+    check('en zegt dat de uitslag blijft staan', h.includes('de uitslag blijft in de lijst staan'), true);
+    check('zonder ongedaan: geen kopje', K.snapshotBevestigHtml({ verschuivingen: [], tellers: 1, zonderPlek: [], gelijk: false }, {}).includes('ongedaan'), false);
+  }
+
   return staat;
 })();

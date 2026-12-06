@@ -982,6 +982,11 @@ function snapshotBevestigHtml(verschil, opties) {
     html += `<p style="font-size:13px;margin:0 0 8px">Bij ${verschil.tellers} ${verschil.tellers === 1 ? 'speler gaan' : 'spelers gaan'}
       gespeeld en gewonnen terug naar dat moment.</p>`;
   }
+  if (Array.isArray(o.ongedaan) && o.ongedaan.length) {
+    html += `<p style="font-size:13px;margin:0 0 4px">Deze partijen worden ongedaan gemaakt (de uitslag blijft in de lijst staan):</p>
+      <ul id="snapshot-ongedaan" style="font-size:13px;margin:0 0 8px;padding-left:18px">` +
+      o.ongedaan.map(t => `<li>${esc(t)}</li>`).join('') + '</ul>';
+  }
   if (verschil.zonderPlek.length) {
     html += `<p style="font-size:13px;margin:0 0 8px">Niet in deze snapshot, en dus zonder plek:
       ${verschil.zonderPlek.map(esc).join(', ')}.</p>`;
@@ -991,6 +996,23 @@ function snapshotBevestigHtml(verschil, opties) {
       geen punten. Alleen de plekken worden teruggezet.</p>`;
   }
   return html;
+}
+
+// v6.6.1 (stap 0, kaart L8): welke partijen maakt terugzetten ongedaan? Uit
+// de verwerkt-stempels ná het moment van de snapshot. René–Han (5 dec 2026)
+// verdween zo uit de stand zonder dat iemand het zag.
+function ongedaanPartijen(stempels) {
+  return (Array.isArray(stempels) ? stempels : [])
+    .filter(r => r && Number(r.verwerktOp) > 0)
+    .sort((a, b) => Number(a.verwerktOp) - Number(b.verwerktOp))
+    .map(r => {
+      const c = (r.changes || [])[0];
+      const wie = (c && c.winnaar && c.verliezer) ? `${c.winnaar} – ${c.verliezer}`
+        : ((r.spelerRegels || []).map(x => x && x.naam).filter(Boolean).join(' – ') || 'een partij');
+      const d = new Date(Number(r.verwerktOp));
+      const wanneer = `${d.getDate()}-${d.getMonth() + 1} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      return `${wie} (${wanneer})`;
+    });
 }
 
 let _snapshotKeuze = null;   // { snapId, ladderId, ladderNaam }
@@ -1025,12 +1047,19 @@ async function herstelSnapshot(snapId) {
     (store._usersCache || []).forEach(u => { if (u && u.uid) namen[u.uid] = u.naam; });
 
     const verschil = snapshotVerschil(data.spelers, huidig, leden, namen);
+    // v6.6.1: welke partijen gaan hierdoor ongedaan?
+    let ongedaan = [];
+    try {
+      const st = await getDocs(query(collection(db, 'ladders', ladderId, 'verwerkt'),
+        where('verwerktOp', '>', Number(data.timestamp) || 0)));
+      ongedaan = ongedaanPartijen(st.docs.map(d => d.data()));
+    } catch (e) { console.warn('verwerkt-stempels lezen mislukt:', e); }
     _snapshotKeuze = { snapId, ladderId, ladderNaam };
 
     document.getElementById('snapshot-bevestig-titel').textContent =
       `${snapshotNaam(data.label)} (${data.datum || ''})`;
     document.getElementById('snapshot-bevestig-tekst').innerHTML =
-      snapshotBevestigHtml(verschil, { ladderNaam, zonderPunten: data.bevatPunten !== true });
+      snapshotBevestigHtml(verschil, { ladderNaam, zonderPunten: data.bevatPunten !== true, ongedaan });
     document.getElementById('snapshot-terugzetten-knop').style.display = verschil.gelijk ? 'none' : '';
     document.getElementById('snapshots-list').style.display = 'none';
     document.getElementById('snapshot-bevestig').style.display = '';
