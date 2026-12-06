@@ -1534,6 +1534,58 @@ test.describe.serial('Spelvormen', () => {
   });
 
   // ============================================================
+  //  v6.8.0 (route stap 2a) — BEHEER: LEDEN EN INTEGRITEIT VIA DE SERVER
+  // ------------------------------------------------------------
+  //  Met echte klikken, op een eigen proefladder: de coördinator vinkt in
+  //  Beheer › Spelers iemand aan en iemand uit, en herstelt daarna de
+  //  integriteit. Na elke stap: de ledenlijst, de standen en het logboek.
+  // ============================================================
+  test('BEHEER-LEDEN: aanvinken, uitvinken en integriteit herstellen — via de server, met logboek', async ({ page }) => {
+    test.setTimeout(180000);
+    page.on('dialog', d => d.accept());
+    const uidVan = async naam => (await beheerDb.collection('spelers').where('naam', '==', naam).get()).docs[0].id;
+    const anna = await uidVan('Anna Speler'), bram = await uidVan('Bram Speler'), cees = await uidVan('Cees Speler');
+    const L = 'ledenproef';
+    await beheerDb.doc(`ladders/${L}`).set({ naam: 'Ledenproef', spelerIds: [anna, bram], uitslagen: [], actievePartijen: [],
+      config: { laagStijg: 4, laagZak: 2, hoogStijg: 1, hoogZak: 1 } });
+    await beheerDb.doc(`ladders/${L}/standen/${anna}`).set({ rank: 1, partijen: 3, gewonnen: 2 });
+    await beheerDb.doc(`ladders/${L}/standen/${bram}`).set({ rank: 2, partijen: 3, gewonnen: 1 });
+    const blad = async () => (await beheerDb.doc(`ladders/${L}`).get()).data() || {};
+    const stand = async () => Object.fromEntries((await beheerDb.collection(`ladders/${L}/standen`).get()).docs.map(d => [d.id, d.data().rank]));
+    const log = async () => (await beheerDb.collection(`ladders/${L}/gebeurtenissen`).get()).docs.map(d => d.data()).sort((a, b) => a.nr - b.nr).map(x => x.soort);
+    try {
+      await inloggen(page, 'coord');
+      await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+      await page.click('#nav-admin-btn');
+      await page.click('#admin-sectie-ladders .card-header');
+      const rij = page.locator('#admin-ladders-list .admin-row', { hasText: 'Ledenproef' });
+      await expect(rij).toBeVisible({ timeout: 20000 });
+      await rij.locator('button:has-text("Beheren")').click();
+      await page.click('#ladder-beheren-knoppen button:has-text("Spelers")');
+      await expect(page.locator('#modal-ladder-spelers')).toHaveClass(/open/, { timeout: 15000 });
+      await page.locator(`#ladder-spelers-lijst input[type=checkbox][value="${cees}"]`).check();
+      await page.locator(`#ladder-spelers-lijst input[type=checkbox][value="${bram}"]`).uncheck();
+      await page.click('#modal-ladder-spelers button:has-text("Opslaan")');
+      await expect.poll(async () => (await blad()).spelerIds?.slice().sort(), { timeout: 20000, message: 'leden: Anna en Cees' })
+        .toEqual([anna, cees].sort());
+      expect(await stand(), 'Bram weg, Cees onderaan, 1..2').toEqual({ [anna]: 1, [cees]: 2 });
+      expect(await log(), 'één regel "leden" in het logboek').toEqual(['leden']);
+
+      // Integriteit: een wees-stand en een lid zonder stand, dan Herstellen.
+      await beheerDb.doc(`ladders/${L}/standen/${bram}`).set({ rank: 1, partijen: 0, gewonnen: 0 });
+      await beheerDb.doc(`ladders/${L}/standen/${cees}`).delete();
+      await page.click('#admin-sectie-integriteit .card-header');
+      await page.selectOption('#integriteit-ladder-select', L);
+      await page.click('#admin-sectie-integriteit button:has-text("Herstellen")');
+      await expect(page.locator('#integriteit-resultaat')).toContainText('1 wees-stand(en) verwijderd, 1 stand(en) aangemaakt', { timeout: 20000 });
+      expect(await stand(), 'wees weg, Cees weer onderaan').toEqual({ [anna]: 1, [cees]: 2 });
+      expect(await log(), 'en een regel "herstel"').toEqual(['leden', 'herstel']);
+    } finally {
+      await beheerDb.recursiveDelete(beheerDb.doc(`ladders/${L}`));
+    }
+  });
+
+  // ============================================================
   //  v6.5.7 (punt B en C) — TERUGZETTEN: EERST ZIEN WIE ER VERSCHUIFT
   // ------------------------------------------------------------
   //  Sierk, 5 dec 2026: "wat heb ik aan snapshots als die niet werken". Hij

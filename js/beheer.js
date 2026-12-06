@@ -21,7 +21,7 @@ const _verwijderLadderFn     = httpsCallable(functions, 'verwijderLadderVolledig
 // Lokale cache van de zojuist geladen punten voor de open Spelers-modal,
 // gebruikt voor de live positie-preview terwijl je typt (geen extra reads).
 let _puntenModalScores = {}; // uid -> score
-import { getLadderData, getLadderConfig, getUsers, saveUsers, isBeheerderRol, isCoordinatorRol, toast, meldFout, laadUitdagingen, normaliseerLadderRangen, herstelLadderIntegriteit } from './auth.js';
+import { getLadderData, getLadderConfig, getUsers, saveUsers, isBeheerderRol, isCoordinatorRol, toast, meldFout, laadUitdagingen, wijzigLadderLedenOpServer, herstelLadderIntegriteit } from './auth.js';
 import { laadInviteStatus } from './auth.js';
 import { renderLadder } from './ladder.js';
 import { getFirestore, doc, collection, onSnapshot, setDoc, getDoc, getDocFromServer, updateDoc, deleteDoc, getDocs, addDoc, query, where, orderBy, limit, writeBatch } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
@@ -654,19 +654,14 @@ async function slaLadderSpelersOp() {
     const huidigeUids = new Set(ladderData.spelerIds || []);
     const nieuweUids  = geselecteerdeUids.filter(uid => !huidigeUids.has(uid));
 
-    // v4.2.0: uitvinken verwijdert een speler alleen uit de ladderlijst.
-    // Het stand-document (en de punten) blijven bestaan — vink je iemand
-    // later weer aan, dan staat hij gewoon weer op zijn oude punten/positie.
-    const batch = writeBatch(db);
-    nieuweUids.forEach((uid, i) => {
-      batch.set(doc(db, 'ladders', ladderId, 'standen', uid), { rank: 9000 + i, partijen: 0, gewonnen: 0 }, { merge: true });
-    });
-    batch.set(doc(db, 'ladders', ladderId), { spelerIds: geselecteerdeUids }, { merge: true });
-    await batch.commit();
-
-    // Rangen naar een schone permutatie 1..N voor de huidige leden (nieuwe
-    // spelers komen achteraan; wie eruit gevinkt is telt niet meer mee).
-    await normaliseerLadderRangen(ladderId);
+    // v6.8.0 (route stap 2a): via de server, in één keer met een regel in het
+    // logboek: nieuwe spelers onderaan met tellers op 0, wie is uitgevinkt eruit
+    // (stand weg, lopende partijen geannuleerd), de leden opnieuw 1..N.
+    // ⚠ Hier stond (v4.2.0) dat een opnieuw aangevinkte speler "op zijn oude
+    // positie" terugkwam. Dat klopte niet: de code zette hem onderaan met de
+    // tellers op 0. Dat gedrag blijft.
+    const eraf = [...huidigeUids].filter(uid => !geselecteerdeUids.includes(uid));
+    await wijzigLadderLedenOpServer(ladderId, { erbij: nieuweUids, eraf });
 
     // v4.2.0: handmatige puntenaanpassingen opslaan (alleen als dit scherm
     // voor de puntenbeheerder geopend was — anders is _puntenModalScores leeg).
@@ -1229,6 +1224,7 @@ async function zetBackupTerug(data) {
     // instellingen zoals ze nu zijn; de instellingen uit de reservekopie gaan
     // daarna via de server (importeerBackupExtra, met een regel in het logboek).
     const configs = {};
+    const standenKopie = {};   // v6.8.0
 
     for (const [c, docs] of Object.entries(data.collecties || {})) {
       for (const [id, docData] of Object.entries(docs)) {
@@ -1249,12 +1245,10 @@ async function zetBackupTerug(data) {
         }
         await setDoc(doc(db, c, id), kopie);
         geschreven++;
-        if (standen && typeof standen === 'object') {
-          for (const [uid, s] of Object.entries(standen)) {
-            await setDoc(doc(db, c, id, 'standen', uid), s);
-            geschreven++;
-          }
-        }
+        // v6.8.0 (route stap 2a): de standen gaan naar de server
+        // (importeerBackupExtra), per ladder in één keer met een regel in het
+        // logboek. Tot nu schreef de app ze hier zelf, één voor één.
+        if (c === 'ladders' && standen && typeof standen === 'object') standenKopie[id] = standen;
       }
     }
 
@@ -1267,15 +1261,15 @@ async function zetBackupTerug(data) {
     // punten/ en verwerkt/ staan in firestore.rules op `allow write: if false`,
     // dus geen enkele client kan daar rechtstreeks in schrijven.
     const metExtra = data.ladderExtra && Object.keys(data.ladderExtra).length;
-    if (metExtra || Object.keys(configs).length) {
-      if (status) status.textContent = 'Backup wordt teruggezet… (punten, partijen en instellingen)';
+    if (metExtra || Object.keys(configs).length || Object.keys(standenKopie).length) {   // v6.8.0: ook de standen
+      if (status) status.textContent = 'Backup wordt teruggezet… (standen, punten, partijen en instellingen)';
       try {
-        const res = await _importeerExtraFn({ isTest: IS_TEST, ladders: data.ladderExtra || {}, configs });
+        const res = await _importeerExtraFn({ isTest: IS_TEST, ladders: data.ladderExtra || {}, configs, standen: standenKopie });
         geschreven += res?.data?.geschreven || 0;
       } catch (e) {
         console.error('Extra backupdata terugzetten mislukt:', e);
-        if (status) status.textContent = 'Let op: standen zijn teruggezet, maar punten, partijen en instellingen niet — zie console.';
-        toast('Punten, partijen en instellingen konden niet worden teruggezet');
+        if (status) status.textContent = 'Let op: de ladders zijn teruggezet, maar standen, punten, partijen en instellingen niet — zie console.';
+        toast('Standen, punten, partijen en instellingen konden niet worden teruggezet');
         return;
       }
     }

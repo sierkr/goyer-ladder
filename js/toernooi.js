@@ -5972,10 +5972,33 @@ function spelersVoorDag(t, dag) {
 // de playing handicap blijft LEEG zolang hij niets bevestigde: hij moet hem
 // zelf invullen, niet een voorgevuld getal wegtikken. Staat zijn eerste score er
 // al, dan alleen de getallen en waar hij terechtkan.
+// v6.8.0 — WAT DE SPELER INTIKT, BLIJFT STAAN.
+// Verandert er iets aan een toernooi (wie dan ook), dan tekent de app de
+// toernooipagina bij iedereen opnieuw. Tot nu sprong het vakje waar de speler
+// net zijn handicap intikte dan terug naar de oude waarde, en Bevestigen
+// stuurde die oude waarde. Gemeten 6 dec 2026 (browserproef HANDICAP-INVOER;
+// zo ook de wisselvallige proef HANDICAP: "12 · door speler" i.p.v. 15,1).
+// Nu onthoudt de app wat er is ingetikt (per toernooi, dag en speler) tot het
+// is bevestigd, en zet het na elk opnieuw tekenen terug.
+let _hcpInvoer = null;   // { sleutel, exact, playing }
+function _hcpInvoerSleutel(dag, uid) { return `${toernooiData?.id || actieveToernooiId}|${dag?.dagNr}|${uid}`; }   // het toernooi dat op het scherm staat
+function onthoudHcpInvoer() {
+  const dag = actieveDag(toernooiData);
+  const mij = huidigeBruiker?.uid || null;
+  if (!dag || !mij) return;
+  _hcpInvoer = {
+    sleutel: _hcpInvoerSleutel(dag, mij),
+    exact: document.getElementById('t-hcp-exact')?.value ?? '',
+    playing: document.getElementById('t-hcp-playing')?.value ?? '',
+  };
+}
+window.onthoudHcpInvoer = onthoudHcpInvoer;
+
 function mijnHcpBlokHtml(sp, dag) {
   const live = _liveScores[sp.uid];
   const e = spelerExactHcp(sp, live);
   const p = spelerPlayingHcp(sp, dag, live);
+  const ingetikt = (_hcpInvoer && _hcpInvoer.sleutel === _hcpInvoerSleutel(dag, sp.uid)) ? _hcpInvoer : null;
   const kop = `Jouw handicap — dag ${dag.dagNr}${dag.baan ? ' · ' + esc(dag.baan) : ''}`;
   const stijl = 'margin:6px 12px;padding:8px 10px;border-radius:8px;font-size:13px;background:var(--soft-bg);border:1px solid var(--border)';
   if (!hcpWijzigbaar(dag, sp.uid, live)) {
@@ -5995,9 +6018,9 @@ function mijnHcpBlokHtml(sp, dag) {
     <strong>${kop}</strong>
     <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;margin-top:6px">
       <label style="font-size:11px;color:var(--mid)">Exact<br>
-        <input id="t-hcp-exact" type="text" inputmode="decimal" value="${escAttr(hcpTekst(e.waarde))}" style="${veld}"></label>
+        <input id="t-hcp-exact" type="text" inputmode="decimal" value="${escAttr(ingetikt ? ingetikt.exact : hcpTekst(e.waarde))}" oninput="onthoudHcpInvoer()" style="${veld}"></label>
       <label style="font-size:11px;color:var(--mid)">Playing<br>
-        <input id="t-hcp-playing" type="text" inputmode="numeric" value="${escAttr(p.door === 'exact' || p.waarde === null ? '' : String(p.waarde))}" style="${veld}"></label>
+        <input id="t-hcp-playing" type="text" inputmode="numeric" value="${escAttr(ingetikt ? ingetikt.playing : (p.door === 'exact' || p.waarde === null ? '' : String(p.waarde)))}" oninput="onthoudHcpInvoer()" style="${veld}"></label>
       <button class="btn btn-sm btn-primary" id="t-hcp-bevestig" onclick="bevestigMijnHcp()">Bevestigen</button>
     </div>
     <span id="t-mijn-hcp-status" style="display:block;margin-top:4px;font-size:11px;color:${p.door === 'speler' ? 'var(--green)' : 'var(--gold)'}">${status}</span>
@@ -6044,6 +6067,7 @@ async function bevestigMijnHcp() {
   try {
     await setDoc(doc(db, 'toernooien', actieveToernooiId, 'live', mij),
       { hcpDagen: { [dagSleutel]: invoer } }, { merge: true });
+    _hcpInvoer = null;   // v6.8.0: bevestigd — vanaf nu geldt wat er bewaard is
     toast(`Handicap bevestigd: exact ${hcpTekst(invoer.exact)} · playing ${invoer.playing} ✓`);
   } catch(e) {
     console.error('Handicap bevestigen mislukt:', e);

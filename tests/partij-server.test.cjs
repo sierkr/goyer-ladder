@@ -1,5 +1,5 @@
 // ============================================================
-//  De partij via de server — automatische tests (v6.7.0, stap 1b van de route)
+//  De partij via de server — automatische tests (v6.7.0, stap 1b; v6.8.0, stap 2a)
 // ============================================================
 //  Sinds 6.7.0 schrijft alleen de server het partijblad, de lopende lijst en
 //  de uitslagenlijst. Dit legt twee dingen vast die zonder emulator te meten
@@ -51,7 +51,12 @@ module.exports = (async () => {
   // uitslagenlijst gaan. Uitzondering: schrijfScore (invoer).
   const schrijf = /\b(setDoc|updateDoc|deleteDoc|addDoc|runTransaction)\s*\(|\b(batch|b|tx)\.(set|update|delete|create)\s*\(/;
   const verboden = /actievePartijen|'uitslagen'|uitslagen:|partijRef\(|'partijen'|UITSLAGEN_COL/;
-  const bestanden = fs.readdirSync(path.join(wortel, 'js')).filter(f => f.endsWith('.js'));
+  // toernooi2.js wordt nergens geladen (kaart §3: "het ongebruikte
+  // toernooi2.js"); weghalen uit de repo kan alleen Sierk (CLAUDE.md §5).
+  const geladen = (lees('index.html') + fs.readdirSync(path.join(wortel, 'js')).filter(f => f.endsWith('.js') && f !== 'toernooi2.js')
+    .map(f => lees('js/' + f)).join('\n'));
+  check('toernooi2.js wordt nergens geladen', /toernooi2/.test(geladen), false);
+  const bestanden = fs.readdirSync(path.join(wortel, 'js')).filter(f => f.endsWith('.js') && f !== 'toernooi2.js');
   const gevonden = [];
   for (const f of bestanden) {
     const regels = lees('js/' + f).split('\n');
@@ -68,6 +73,24 @@ module.exports = (async () => {
   const rest = gevonden.filter(g => !/verwijderOudeUitslagen|snap\.forEach\(async d => await deleteDoc\(d\.ref\)\)/.test(g));
   check('geen schrijfactie op partijbladen, lopende lijst of uitslagenlijst', rest, []);
   check('scores schrijven kan nog (schrijfScore)', /export async function schrijfScore/.test(lees('js/scores.js')), true);
+
+  console.log('\n══ v6.8.0: DE APP SCHRIJFT GEEN STAND MEER (ALLEEN HET EIGEN HCP-VELD) ══\n');
+  // Elke schrijfactie in de app die over `standen` gaat, mag alleen het veld
+  // hcp zetten, met merge. Plek en tellers schrijft alleen de server.
+  const standGevonden = [];
+  for (const f of bestanden) {
+    const regels = lees('js/' + f).split('\n');
+    regels.forEach((r, i) => {
+      if (r.trim().startsWith('//')) return;
+      if (!schrijf.test(r)) return;
+      const stuk = regels.slice(Math.max(0, i - 4), i + 3).filter(x => !x.trim().startsWith('//')).join('\n');
+      const overStanden = /'standen'|standenRef/.test(stuk);
+      if (!overStanden) return;
+      const alleenHcp = /setDoc\(standenRef, \{ hcp(: [a-zA-Z]+)? \}, \{ merge: true \}\)/.test(r);
+      if (!alleenHcp) standGevonden.push(`${f}:${i + 1}: ${r.trim().slice(0, 90)}`);
+    });
+  }
+  check('geen schrijfactie op standen behalve het eigen hcp-veld', standGevonden, []);
 
   return staat;
 })();

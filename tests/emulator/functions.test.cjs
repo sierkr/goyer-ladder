@@ -1145,6 +1145,127 @@ async function main() {
     R.check('v6.7.0 nieuw seizoen: de server maakt de lijsten leeg', [blad.uitslagen, blad.actievePartijen, blad.betaald], [[], [], undefined]);
   }
 
+  // ══ v6.8.0 (route stap 2a): leden, plek en integriteit via de server ══
+  {
+    const probeer = async fn => { try { return await fn(); } catch (e) { return { fout: e.status || e.message, bericht: e.message }; } };
+    const blad = async () => (await db.doc('ladders/mp').get()).data() || {};
+    const stand = async () => Object.fromEntries((await db.collection('ladders/mp/standen').get()).docs.map(d => [d.id, d.data().rank]));
+    const log = async () => (await db.collection('ladders/mp/gebeurtenissen').get()).docs.map(d => d.data()).sort((a, b) => a.nr - b.nr);
+    const D = 'uid_speler_d_00000000000';
+
+    await zetLadderKlaar();
+    await db.doc(`spelers/${D}`).set({ naam: 'Dirk', rol: 'speler', hcp: 10 });
+    // Een oud-lid met nog een stand op de achtergrond (zoals Beheer › uitvinken tot nu deed).
+    await db.doc(`ladders/mp/standen/${BUITEN}`).set({ rank: 2, partijen: 5, gewonnen: 1 });
+
+    // ── Erbij (coördinator) ──
+    R.check('v6.8.0 leden: speler mag niet', (await probeer(() => roepAan('wijzigLadderLeden', { ladderId: 'mp', erbij: [D] }, tokenA)))?.fout, 'PERMISSION_DENIED');
+    R.check('v6.8.0 leden: onbekende speler (geen profiel) geweigerd',
+      (await probeer(() => roepAan('wijzigLadderLeden', { ladderId: 'mp', erbij: ['uid_bestaat_niet_000000'] }, tokenBeh)))?.fout, 'FAILED_PRECONDITION');
+    await roepAan('wijzigLadderLeden', { ladderId: 'mp', erbij: [D] }, tokenBeh);
+    R.check('v6.8.0 leden: Dirk onderaan (4), de anderen 1..3, oud-lid telt niet mee',
+      [await stand().then(x => [x[SPELER_A], x[SPELER_B], x[SPELER_C], x[D]])], [[1, 2, 3, 4]]);
+    R.check('v6.8.0 leden: Dirk in de ledenlijst', (await blad()).spelerIds.includes(D), true);
+    const l1 = (await log()).slice(-1)[0];
+    R.check('v6.8.0 leden: regel in het logboek met de stand erna', [l1?.soort, l1?.erbij, l1?.stand?.map(x => x.rank)], ['leden', [D], [1, 2, 3, 4]]);
+    R.check('v6.8.0 leden: nummer = standVersie', l1?.nr, (await blad()).standVersie);
+
+    // ── Eraf: stand weg, lopende partij geannuleerd ──
+    await roepAan('startLadderPartij', { ladderId: 'mp', partij: {
+      partijId: 'p_dirk', ladderId: 'mp', baan: 'X', holes: HOLES.slice(0, 9), spelers: [{ uid: SPELER_C, naam: 'Cees' }, { uid: D, naam: 'Dirk' }],
+      matchups: [{ id: 'm1', spelerA: { uid: SPELER_C, naam: 'Cees' }, spelerB: { uid: D, naam: 'Dirk' }, hcpOntvanger: D, hcpSlagen: 0 }] } }, tokenC);
+    const af = await roepAan('wijzigLadderLeden', { ladderId: 'mp', eraf: [SPELER_B, BUITEN] }, tokenBeh);
+    R.check('v6.8.0 leden eraf: één eraf (Bas was geen lid), geen partij van Bram', [af?.eraf, af?.geannuleerd], [1, 0]);
+    R.check('v6.8.0 leden eraf: stand van Bram én de oude van Bas weg, de rest 1..3',
+      await stand(), { [SPELER_A]: 1, [SPELER_C]: 2, [D]: 3 });
+    await roepAan('wijzigLadderLeden', { ladderId: 'mp', eraf: [D] }, tokenBeh);
+    R.check('v6.8.0 leden eraf: Dirks lopende partij geannuleerd en uit de lopende lijst',
+      [(await db.doc('ladders/mp/partijen/p_dirk').get()).data()?.status, ((await blad()).actievePartijen || []).length], ['geannuleerd', 0]);
+
+    // ── Opnieuw aanvinken: onderaan, tellers 0 (zoals de code altijd deed) ──
+    await db.doc(`ladders/mp/standen/${SPELER_A}`).set({ partijen: 3, gewonnen: 2 }, { merge: true });
+    await roepAan('wijzigLadderLeden', { ladderId: 'mp', erbij: [SPELER_B] }, tokenBeh);
+    const bram = (await db.doc(`ladders/mp/standen/${SPELER_B}`).get()).data();
+    R.check('v6.8.0 leden: opnieuw aangevinkt → onderaan, tellers 0', [bram?.rank, bram?.partijen, bram?.gewonnen], [3, 0, 0]);
+    R.check('v6.8.0 leden: Anna houdt haar tellers', (await db.doc(`ladders/mp/standen/${SPELER_A}`).get()).data()?.partijen, 3);
+
+    // ── Registreren met een uitnodiging (de nieuwe speler zelf) ──
+    const tokenD = await tokenVoor(D);
+    R.check('v6.8.0 registreren: zonder uitnodiging geweigerd',
+      (await probeer(() => roepAan('wijzigLadderLeden', { ladderId: 'mp', erbij: [D], viaUitnodiging: true }, tokenD)))?.fout, 'PERMISSION_DENIED');
+    await db.doc('ladder/invite_mp').set({ verloopt: Date.now() + 3600000, gebruik: 0, maxGebruik: 5 });
+    R.check('v6.8.0 registreren: een ander toevoegen mag ook met uitnodiging niet',
+      (await probeer(() => roepAan('wijzigLadderLeden', { ladderId: 'mp', erbij: [BUITEN], viaUitnodiging: true }, tokenD)))?.fout, 'PERMISSION_DENIED');
+    await roepAan('wijzigLadderLeden', { ladderId: 'mp', erbij: [D], viaUitnodiging: true }, tokenD);
+    R.check('v6.8.0 registreren: zichzelf met uitnodiging → lid, onderaan', [(await blad()).spelerIds.includes(D), (await stand())[D]], [true, 4]);
+    await db.doc('ladder/invite_mp').set({ verloopt: Date.now() - 1000 });
+    R.check('v6.8.0 registreren: verlopen uitnodiging geweigerd',
+      (await probeer(() => roepAan('wijzigLadderLeden', { ladderId: 'mp', eraf: [], erbij: [BUITEN], viaUitnodiging: true }, tokenBui)))?.fout, 'PERMISSION_DENIED');
+
+    // ── Plek verschuiven ──
+    const voor = await stand();
+    R.check('v6.8.0 plek: speler mag niet', (await probeer(() => roepAan('verschuifLadderPlek', { ladderId: 'mp', uid: D, delta: -1 }, tokenA)))?.fout, 'PERMISSION_DENIED');
+    const pv = await roepAan('verschuifLadderPlek', { ladderId: 'mp', uid: D, delta: -1 }, tokenBeh);
+    const na = await stand();
+    R.check('v6.8.0 plek: Dirk een omhoog, de buur een omlaag', [pv?.nieuwePlek, na[D], na[SPELER_B]], [voor[D] - 1, voor[D] - 1, voor[D]]);
+    R.check('v6.8.0 plek: bovenaan kan niet hoger (niets veranderd)',
+      (await roepAan('verschuifLadderPlek', { ladderId: 'mp', uid: SPELER_A, delta: -1 }, tokenBeh))?.verschoven, false);
+    R.check('v6.8.0 plek: regel in het logboek', (await log()).slice(-1)[0]?.soort, 'plek');
+
+    // ── Integriteit herstellen ──
+    await db.doc(`ladders/mp/standen/${BUITEN}`).set({ rank: 1, partijen: 0, gewonnen: 0 });   // wees
+    await db.doc(`ladders/mp/standen/${SPELER_C}`).delete();                                  // lid zonder stand
+    await db.doc(`ladders/mp/standen/${SPELER_A}`).set({ rank: 7 }, { merge: true });          // gat
+    const h = await roepAan('herstelLadderStand', { ladderId: 'mp' }, tokenBeh);
+    R.check('v6.8.0 herstel: wees weg, ontbrekende aangemaakt', [h?.weesVerwijderd, h?.standenAangemaakt], [1, 1]);
+    const st = await stand();
+    R.check('v6.8.0 herstel: leden 1..N zonder gaten, Cees onderaan',
+      [Object.values(st).sort().join(','), st[SPELER_C], st[BUITEN]], ['1,2,3,4', 4, undefined]);
+    R.check('v6.8.0 herstel: regel in het logboek', (await log()).slice(-1)[0]?.soort, 'herstel');
+    R.check('v6.8.0 herstel: speler mag niet', (await probeer(() => roepAan('herstelLadderStand', { ladderId: 'mp' }, tokenA)))?.fout, 'PERMISSION_DENIED');
+
+    // ── Reservekopie: standen via de server ──
+    await roepAan('importeerBackupExtra', { ladders: {}, configs: {}, standen: { mp: {
+      [SPELER_A]: { rank: 2, partijen: 9, gewonnen: 4 }, [SPELER_B]: { rank: 1, partijen: 8, gewonnen: 5 },
+      [SPELER_C]: { rank: 3, partijen: 0, gewonnen: 0 }, [D]: { rank: 4, partijen: 0, gewonnen: 0 } } } }, tokenBeh);
+    const rk = (await log()).slice(-1)[0];
+    R.check('v6.8.0 reservekopie: standen teruggezet, regel in het logboek met de stand',
+      [(await stand())[SPELER_B], rk?.soort, rk?.stand?.[0]?.uid, rk?.stand?.[0]?.partijen], [1, 'reservekopie', SPELER_B, 8]);
+    R.check('v6.8.0 reservekopie: een speler mag geen standen terugzetten',
+      (await probeer(() => roepAan('importeerBackupExtra', { standen: { mp: { [SPELER_A]: { rank: 1 } } } }, tokenA)))?.fout, 'PERMISSION_DENIED');
+
+    // ── Het logboek is compleet om na te rekenen ──
+    await roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'p1', matchups: [{ spelerAUid: SPELER_A, spelerBUid: SPELER_B, winnaarUid: SPELER_A }] }, tokenA);
+    const lp = (await log()).filter(x => x.soort === 'partij').slice(-1)[0];
+    R.check('v6.8.0 logboek: een partijregel draagt de regels, de leden en de stand erna',
+      [lp?.regels?.laagStijg, lp?.regels?.zonderPartijenOnderaan, (lp?.leden || []).length, (lp?.stand || []).length,
+       JSON.stringify(Object.fromEntries((lp?.stand || []).map(x => [x.uid, x.rank]))) === JSON.stringify(await stand().then(o => Object.fromEntries(Object.entries(o).sort((a, b) => a[1] - b[1]))))],
+      [4, false, 4, 4, true]);
+    const alles = await log();
+    const zonderStand = alles.filter(x => !(x.soort === 'partij' && x.standGewijzigd === false) && !Array.isArray(x.stand)).map(x => x.soort);
+    R.check('v6.8.0 logboek: elke regel (behalve een partij zonder standwijziging) draagt de stand erna', zonderStand, []);
+    R.check('v6.8.0 logboek: nummers 1..n zonder gaten', alles.map(x => x.nr), alles.map((_, i) => i + 1));
+  }
+
+  // ══ v6.8.0: ook activiteit, snapshot, punten, toernooi en seizoen dragen de stand erna ══
+  {
+    await zetLadderKlaar();
+    await db.doc(`spelers/${BEHEERDER}`).set({ puntenBeheerder: true }, { merge: true });
+    await roepAan('pasPuntenAan', { ladderId: 'mp', uid: SPELER_C, score: 999999999 }, tokenBeh);
+    await roepAan('verwerkActiviteitNu', { ladderId: 'mp' }, tokenBeh);
+    await roepAan('verwerkToernooiStanden', { ladderId: 'mp', standen: [
+      { uid: SPELER_A, rank: 1, partijen: 2, gewonnen: 1 }, { uid: SPELER_B, rank: 2 }, { uid: SPELER_C, rank: 3 }] }, tokenBeh);
+    const sn = await roepAan('maakLadderSnapshot', { ladderId: 'mp', label: 'proef 6.8.0' }, tokenBeh);
+    await roepAan('herstelLadderSnapshot', { snapshotId: sn.snapshotId }, tokenBeh);
+    await roepAan('resetLadderSeizoen', { ladderId: 'mp', volgorde: [SPELER_B, SPELER_A, SPELER_C], naam: 'Proef' }, tokenBeh);
+    const lg = (await db.collection('ladders/mp/gebeurtenissen').get()).docs.map(d => d.data()).sort((a, b) => a.nr - b.nr);
+    R.check('v6.8.0 logboek: punten, activiteit, toernooi, snapshot, seizoen dragen elk de stand erna (3 leden)',
+      lg.map(x => `${x.soort}:${(x.stand || []).length}`), ['punten:3', 'activiteit:3', 'toernooi:3', 'snapshot:3', 'seizoen:3']);
+    R.check('v6.8.0 logboek: activiteit draagt per speler het doel', Object.keys(lg[1]?.doelen || {}).length, 3);
+    R.check('v6.8.0 logboek: toernooi draagt de tellers', lg[2]?.stand?.[0]?.partijen, 2);
+    R.check('v6.8.0 logboek: seizoen = Bram, Anna, Cees met tellers 0', lg[4]?.stand?.map(x => `${x.uid === SPELER_B ? 'B' : x.uid === SPELER_A ? 'A' : 'C'}${x.rank}:${x.partijen}`), ['B1:0', 'A2:0', 'C3:0']);
+  }
+
   return toonRapport(R);
 }
 

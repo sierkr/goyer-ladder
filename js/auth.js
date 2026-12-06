@@ -292,7 +292,9 @@ async function slaEersteLoginOp() {
         const standenRef  = doc(db, 'ladders', ladder.id, 'standen', huidigeBruiker.uid);
         const standenSnap = await getDoc(standenRef);
         if (standenSnap.exists()) {
-          await setDoc(standenRef, { ...standenSnap.data(), hcp: hcpInt });
+          // v6.8.0: alleen het handicapveld — niet de hele regel met de plek
+          // zoals dit toestel die kende terugschrijven.
+          await setDoc(standenRef, { hcp: hcpInt }, { merge: true });
         }
       } catch(e) {
         console.warn('hcp sync naar standen/', ladder.id, 'mislukt:', e.code);
@@ -2024,21 +2026,13 @@ async function registreerSpeler() {
     const ladderData = ladderSnap.exists() ? ladderSnap.data() : {};
     ladderData.spelerIds = ladderData.spelerIds || [];
 
-    // Rank = huidige aantal standen + 1
-    const standenSnap = await getDocs(collection(db, 'ladders', targetLadderId, 'standen'));
-    const newRank = standenSnap.size + 1;
-
     // Stap 4-7: ladder toewijzen — vereist actieve invite of coordinator rechten
     try {
-      // Stap 4: standen/{uid} aanmaken
-      await setDoc(doc(db, 'ladders', targetLadderId, 'standen', uid),
-        { rank: newRank, partijen: 0, gewonnen: 0 });
-
-      // Stap 5: spelerIds bijwerken via merge — nooit heel document herschrijven
-      if (!ladderData.spelerIds.includes(uid)) {
-        ladderData.spelerIds = [...ladderData.spelerIds, uid];
-      }
-      await setDoc(doc(db, 'ladders', targetLadderId), { spelerIds: ladderData.spelerIds }, { merge: true });
+      // Stap 4-5 — v6.8.0 (route stap 2a): via de server. Die controleert de
+      // uitnodiging, zet de nieuwe speler onderaan (tellers op 0) en schrijft
+      // een regel in het logboek. Tot nu schreef de app stand en ledenlijst zelf.
+      await wijzigLadderLedenOpServer(targetLadderId, { erbij: [uid], viaUitnodiging: true });
+      if (!ladderData.spelerIds.includes(uid)) ladderData.spelerIds = [...ladderData.spelerIds, uid];
     } catch(ladderErr) {
       console.warn('Ladder toewijzing mislukt, account is aangemaakt:', ladderErr.code);
     }
@@ -2450,30 +2444,21 @@ function initApp() {
 //  permutatie 1..N zijn (geen gaten, geen duplicaten, geen wees-standen).
 // ============================================================
 
-// Hercompacteer de rangen van een ladder naar 1..N op volgorde van de huidige
-// rang. Schrijft uitsluitend gewijzigde rank-velden (merge). Kan een bestaande
-// batch meekrijgen; anders wordt er zelf een batch gecommit.
-// Returnt het aantal gewijzigde standen.
-export async function normaliseerLadderRangen(ladderId, externeBatch = null) {
-  const standenSnap = await getDocs(collection(db, 'ladders', ladderId, 'standen'));
-  const rijen = standenSnap.docs.map(d => ({ uid: d.id, rank: (d.data().rank || 0) }));
-  // Sorteer op huidige rang; rang 0 / ontbrekend gaat achteraan, stabiel op uid.
-  rijen.sort((a, b) => {
-    const ra = a.rank > 0 ? a.rank : Infinity;
-    const rb = b.rank > 0 ? b.rank : Infinity;
-    return ra - rb || (a.uid < b.uid ? -1 : 1);
-  });
-  const batch = externeBatch || writeBatch(db);
-  let gewijzigd = 0;
-  rijen.forEach((r, i) => {
-    const nieuw = i + 1;
-    if (r.rank !== nieuw) {
-      batch.set(doc(db, 'ladders', ladderId, 'standen', r.uid), { rank: nieuw }, { merge: true });
-      gewijzigd++;
-    }
-  });
-  if (!externeBatch) await batch.commit();
-  return gewijzigd;
+// v6.8.0 (route stap 2a): leden, plek en integriteit gaan via de server, in
+// één transactie met een regel in het logboek (wijzigLadderLeden,
+// verschuifLadderPlek, herstelLadderStand). Hier stond normaliseerLadderRangen:
+// de app hernummerde zelf — ook met de standen van oud-leden erbij.
+const _wijzigLedenFn   = httpsCallable(functions, 'wijzigLadderLeden');
+const _verschuifPlekFn = httpsCallable(functions, 'verschuifLadderPlek');
+const _herstelStandFn  = httpsCallable(functions, 'herstelLadderStand');
+
+export async function wijzigLadderLedenOpServer(ladderId, { erbij = [], eraf = [], viaUitnodiging = false } = {}) {
+  const res = await _wijzigLedenFn({ ladderId, isTest: IS_TEST, erbij, eraf, viaUitnodiging });
+  return res?.data || {};
+}
+export async function verschuifPlekOpServer(ladderId, uid, delta) {
+  const res = await _verschuifPlekFn({ ladderId, isTest: IS_TEST, uid, delta });
+  return res?.data || {};
 }
 
 // Read-only integriteitsrapport voor één ladder.
@@ -2521,39 +2506,13 @@ export async function ladderIntegriteitsRapport(ladderId) {
   };
 }
 
-// Herstel de integriteit van één ladder atomair: verwijder wees-standen, maak
-// ontbrekende standen aan (achteraan), en normaliseer daarna de rangen.
-// Returnt een korte samenvatting van wat er is gedaan.
+// Herstel de integriteit van één ladder: standen van oud-leden weg, leden
+// zonder stand onderaan, opnieuw 1..N. v6.8.0: op de server (herstelLadderStand),
+// met een regel in het logboek. Zelfde antwoord als voorheen.
 export async function herstelLadderIntegriteit(ladderId) {
-  const ladder = alleLadders.find(l => l.id === ladderId);
-  const spelerIds = (ladder?.data?.spelerIds || ladder?.spelerIds || [])
-    .filter(id => typeof id === 'string' && id.length > 10);
-  const spelerIdSet = new Set(spelerIds);
-
-  const standenSnap = await getDocs(collection(db, 'ladders', ladderId, 'standen'));
-  const standUidSet = new Set(standenSnap.docs.map(d => d.id));
-
-  const batch = writeBatch(db);
-  let weesVerwijderd = 0, standenAangemaakt = 0;
-
-  // 1) Wees-standen verwijderen.
-  for (const d of standenSnap.docs) {
-    if (!spelerIdSet.has(d.id)) { batch.delete(doc(db, 'ladders', ladderId, 'standen', d.id)); weesVerwijderd++; }
-  }
-  // 2) Ontbrekende standen aanmaken (rang krijgen ze bij de normalisatie hieronder).
-  let volg = standenSnap.size + 1;
-  for (const uid of spelerIds) {
-    if (!standUidSet.has(uid)) {
-      batch.set(doc(db, 'ladders', ladderId, 'standen', uid), { rank: volg++, partijen: 0, gewonnen: 0 });
-      standenAangemaakt++;
-    }
-  }
-  await batch.commit();
-
-  // 3) Rangen hercompacteren naar 1..N (eigen batch).
-  const rangenGewijzigd = await normaliseerLadderRangen(ladderId);
-
-  return { weesVerwijderd, standenAangemaakt, rangenGewijzigd };
+  const res = await _herstelStandFn({ ladderId, isTest: IS_TEST });
+  const d = res?.data || {};
+  return { weesVerwijderd: d.weesVerwijderd || 0, standenAangemaakt: d.standenAangemaakt || 0, rangenGewijzigd: d.rangenGewijzigd || 0 };
 }
 
 // ============================================================

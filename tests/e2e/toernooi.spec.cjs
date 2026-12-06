@@ -587,6 +587,62 @@ test.describe('Toernooi — de hele route', () => {
   //  punten verschil in de exact handicap geeft een ⚠ tot "akkoord".
   //  Drie vensters, drie echte inlogs; met en zonder databaseregels.
   // ============================================================
+  // v6.8.0 — WAT DE SPELER INTIKT, BLIJFT STAAN.
+  // Gevonden via de wisselvallige proef HANDICAP (6 dec 2026): de
+  // wedstrijdleiding zag "12 · door speler" terwijl Anna 15,1 had ingetikt.
+  // Verandert er intussen iets aan het toernooi (wie dan ook), dan tekende de
+  // app de toernooipagina bij iedereen opnieuw — ook het vakje waar de speler
+  // net zijn handicap intikte. Zijn getal sprong terug, en Bevestigen stuurde
+  // het oude. Hier nagebootst: Anna tikt 15,1, het toernooi verandert, en pas
+  // daarna tikt ze haar playing handicap en bevestigt ze.
+  test('HANDICAP-INVOER: wat de speler intikt blijft staan als het toernooi intussen verandert', async ({ browser }) => {
+    test.setTimeout(180000);
+    const ctxCoord = await browser.newContext();
+    const ctxAnna  = await browser.newContext();
+    try {
+      const coord = await ctxCoord.newPage();
+      jaOpAlles(coord);
+      await inloggen(coord, 'coord@MPladder.stb');
+      await naarToernooi(coord);
+      await vulAanmaakformulier(coord, 'Invoerproef', 1);
+      for (const n of ['Anna Speler', 'Bram Speler', 'Cees Speler']) await kiesSpeler(coord, n);
+      await naarFlightIndeling(coord);
+      await slaOpEnStart(coord);
+      await expect(coord.locator('#toernooi-detail')).toContainText('Invoerproef', { timeout: 15000 });
+      const t = await haalToernooi('Invoerproef');
+      const anna = t.spelers.find(s => s.naam.startsWith('Anna')).uid;
+
+      const pa = await ctxAnna.newPage();
+      jaOpAlles(pa);
+      await inloggen(pa, 'anna@MPladder.stb');
+      await naarToernooi(pa);
+      await expect(pa.locator('#t-mijn-hcp')).toBeVisible({ timeout: 20000 });
+      await pa.fill('#t-hcp-exact', '15,1');
+      // Iemand anders verandert iets aan het toernooi.
+      await beheerDb.doc(`toernooien/${t._id}`).update({ proefTik: Date.now() });
+      await pa.waitForTimeout(2500);
+      if (await pa.inputValue('#t-hcp-exact') !== '15,1') {
+        console.log('[HANDICAP-INVOER] meting:', JSON.stringify(await pa.evaluate(() => ({
+          kop: document.querySelector('#t-mijn-hcp strong')?.textContent,
+          titel: document.querySelector('#toernooi-detail')?.innerText?.slice(0, 120),
+        }))));
+      }
+      expect(await pa.inputValue('#t-hcp-exact'), 'haar 15,1 staat er nog').toBe('15,1');
+      await pa.fill('#t-hcp-playing', '17');
+      await beheerDb.doc(`toernooien/${t._id}`).update({ proefTik: Date.now() });
+      await pa.waitForTimeout(2500);
+      expect(await pa.inputValue('#t-hcp-playing'), 'en haar 17 ook').toBe('17');
+      await pa.click('#t-hcp-bevestig');
+      await expect.poll(async () => (await beheerDb.doc(`toernooien/${t._id}/live/${anna}`).get()).data()?.hcpDagen?.['1']?.exact,
+        { timeout: 15000, message: 'bevestigd met wat ze intikte' }).toBe(15.1);
+    } finally {
+      await ctxCoord.close(); await ctxAnna.close();
+      // Eigen toernooi weer weg, zodat de volgende proeven het niet zien.
+      const weg = (await beheerDb.collection('toernooien').where('naam', '==', 'Invoerproef').get()).docs;
+      for (const d of weg) await beheerDb.recursiveDelete(d.ref);
+    }
+  });
+
   test('HANDICAP: speler bevestigt exact en playing, ⚠ en akkoord, slot na de eerste score', async ({ browser }) => {
     test.setTimeout(240000);
     const ctxCoord = await browser.newContext();
