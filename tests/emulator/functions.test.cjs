@@ -1329,6 +1329,81 @@ async function main() {
     R.check('v6.9.0 narekenen: een speler mag niet', (await probeer(() => roepAan('narekenenNu', { ladderId: 'mp' }, tokenA)))?.fout, 'PERMISSION_DENIED');
   }
 
+  // ══ v6.10.0 (route stap 4a): ladderbeheer via de server ══
+  {
+    const probeer = async fn => { try { return await fn(); } catch (e) { return { fout: e.status || e.message, bericht: e.message }; } };
+    const standRijen = async () => (await db.collection('ladders/mp/standen').get()).docs
+      .map(d => ({ uid: d.id, rank: d.data().rank || 0, partijen: d.data().partijen || 0, gewonnen: d.data().gewonnen || 0 }))
+      .sort((a, b) => (a.rank || 999) - (b.rank || 999));
+    await zetLadderKlaar();
+    await db.doc(`ladders/mp/standen/${SPELER_A}`).set({ partijen: 5, gewonnen: 3 }, { merge: true });
+    await db.doc('ladder/archief').set({ seizoenen: [{ naam: 'Oud', ladderId: 'mp', timestamp: 1 }], toernooien: [{ naam: 'T' }] });
+    await db.doc('uitslagen/kaart_mp').set({ ladderId: 'mp', timestamp: 1 });
+    await db.doc('uitslagen/kaart_ander').set({ ladderId: 'heren', timestamp: 1 });
+    await db.collection('snapshots').add({ ladderId: 'mp', label: 'Vóór partij: x', timestamp: 1, spelers: [] });
+
+    // ── Nieuw seizoen ──
+    const getoond = await standRijen();
+    R.check('v6.10.0 seizoen: een speler mag niet', (await probeer(() => roepAan('startNieuwSeizoen', { ladderId: 'mp', naam: 'S', volgorde: [SPELER_A], stand: getoond }, tokenA)))?.fout, 'PERMISSION_DENIED');
+    const oudVenster = getoond.map(r => r.uid === SPELER_B ? { ...r, partijen: r.partijen + 1 } : r);
+    const stale = await probeer(() => roepAan('startNieuwSeizoen', { ladderId: 'mp', naam: 'Seizoen 2028', volgorde: [SPELER_B, SPELER_A, SPELER_C], stand: oudVenster }, tokenBeh));
+    R.check('v6.10.0 seizoen: de stand is intussen veranderd → geweigerd', [stale?.fout, /intussen veranderd/.test(stale?.bericht || '')], ['FAILED_PRECONDITION', true]);
+    R.check('v6.10.0 seizoen: en er is niets veranderd (archief, stand)',
+      [((await db.doc('ladder/archief').get()).data().seizoenen || []).length, JSON.stringify(await standRijen())], [1, JSON.stringify(getoond)]);
+    const sz = await roepAan('startNieuwSeizoen', { ladderId: 'mp', naam: 'Seizoen 2028', volgorde: [SPELER_B, SPELER_A, SPELER_C], stand: getoond }, tokenBeh);
+    R.check('v6.10.0 seizoen: gelukt, met snapshot Beginstand', [sz?.success, sz?.beginGelukt], [true, true]);
+    const arch = (await db.doc('ladder/archief').get()).data() || {};
+    R.check('v6.10.0 seizoen: eindstand vooraan in het archief, de oude erachter, toernooien ongemoeid',
+      [arch.seizoenen?.[0]?.naam, arch.seizoenen?.[0]?.eindstand?.[0]?.naam, arch.seizoenen?.[0]?.eindstand?.[0]?.partijen, arch.seizoenen?.[1]?.naam, (arch.toernooien || []).length],
+      ['Seizoen 2028', 'Anna', 5, 'Oud', 1]);
+    R.check('v6.10.0 seizoen: de nieuwe beginstand (Bram, Anna, Cees; tellers 0)',
+      (await standRijen()).map(r => `${r.uid === SPELER_B ? 'B' : r.uid === SPELER_A ? 'A' : 'C'}${r.rank}:${r.partijen}`), ['B1:0', 'A2:0', 'C3:0']);
+    const snaps = (await db.collection('snapshots').where('ladderId', '==', 'mp').get()).docs.map(d => d.data().label).sort();
+    R.check('v6.10.0 seizoen: van de snapshots alleen Eindstand en Beginstand over', snaps, ['Beginstand Seizoen 2028', 'Eindstand Seizoen 2028']);
+    R.check('v6.10.0 seizoen: scorekaarten van deze ladder weg, van een andere niet',
+      [(await db.doc('uitslagen/kaart_mp').get()).exists, (await db.doc('uitslagen/kaart_ander').get()).exists], [false, true]);
+
+    // ── Archief: één seizoen weg ──
+    const eerste = arch.seizoenen[0];
+    R.check('v6.10.0 archief: een speler mag niet', (await probeer(() => roepAan('verwijderArchiefSeizoen', { ladderId: 'mp', timestamp: eerste.timestamp, naam: eerste.naam }, tokenA)))?.fout, 'PERMISSION_DENIED');
+    R.check('v6.10.0 archief: de beheerder haalt precies dat seizoen weg',
+      (await roepAan('verwijderArchiefSeizoen', { ladderId: 'mp', timestamp: eerste.timestamp, naam: eerste.naam }, tokenBeh))?.gevonden, true);
+    R.check('v6.10.0 archief: Oud blijft, toernooien ook',
+      [((await db.doc('ladder/archief').get()).data().seizoenen || []).map(x => x.naam), ((await db.doc('ladder/archief').get()).data().toernooien || []).length], [['Oud'], 1]);
+
+    // ── Ladder maken, volgorde, betaald ──
+    R.check('v6.10.0 ladder: een speler mag niet', (await probeer(() => roepAan('maakLadder', { id: 'heren_1', naam: 'Heren', type: 'ranking' }, tokenA)))?.fout, 'PERMISSION_DENIED');
+    await roepAan('maakLadder', { id: 'heren_1', naam: 'Heren', type: 'ranking' }, tokenBeh);
+    const heren = (await db.doc('ladders/heren_1').get()).data() || {};
+    R.check('v6.10.0 ladder: met de standaardinstellingen en lege lijsten',
+      [heren.naam, heren.type, heren.spelerIds, heren.config?.laagStijg, heren.actievePartijen], ['Heren', 'ranking', [], 4, []]);
+    R.check('v6.10.0 ladder: dezelfde naam nog eens geweigerd', (await probeer(() => roepAan('maakLadder', { id: 'heren_1', naam: 'Heren', type: 'ranking' }, tokenBeh)))?.fout, 'ALREADY_EXISTS');
+    await roepAan('zetLadderVolgorde', { volgorde: ['heren_1', 'mp'] }, tokenBeh);
+    R.check('v6.10.0 volgorde: bewaard', (await db.doc('ladder/ladderVolgorde').get()).data()?.volgorde, ['heren_1', 'mp']);
+    R.check('v6.10.0 volgorde: onbekende ladder geweigerd', (await probeer(() => roepAan('zetLadderVolgorde', { volgorde: ['bestaat_niet'] }, tokenBeh)))?.fout, 'INVALID_ARGUMENT');
+    await roepAan('zetBetaald', { ladderId: 'mp', uid: SPELER_A, aan: true }, tokenBeh);
+    R.check('v6.10.0 betaald: aan', (await db.doc('ladders/mp').get()).data()?.betaald, { [SPELER_A]: true });
+    await roepAan('zetBetaald', { ladderId: 'mp', uid: SPELER_A, aan: false }, tokenBeh);
+    R.check('v6.10.0 betaald: weer uit', (await db.doc('ladders/mp').get()).data()?.betaald, {});
+    R.check('v6.10.0 betaald: een speler mag niet', (await probeer(() => roepAan('zetBetaald', { ladderId: 'mp', uid: SPELER_A, aan: true }, tokenA)))?.fout, 'PERMISSION_DENIED');
+
+    // ── Reservekopie ──
+    await db.doc('ladders/mp').update({ standVersie: 42, config: { laagStijg: 4 } });
+    await roepAan('zetReservekopieTerug', { collectie: 'ladders', docs: { mp: { naam: 'MP uit kopie', spelerIds: [SPELER_A], standVersie: 3, config: { laagStijg: 9 }, _standen: { x: 1 } } } }, tokenBeh);
+    const mpNa = (await db.doc('ladders/mp').get()).data() || {};
+    R.check('v6.10.0 reservekopie: ladderblad terug, maar instellingen en volgnummer blijven zoals ze nu zijn',
+      [mpNa.naam, mpNa.standVersie, mpNa.config?.laagStijg, mpNa._standen], ['MP uit kopie', 42, 4, undefined]);
+    await roepAan('zetReservekopieTerug', { documenten: { banen: { lijst: [{ naam: 'Kopiebaan' }] } } }, tokenBeh);
+    R.check('v6.10.0 reservekopie: ladder/-documenten', (await db.doc('ladder/banen').get()).data()?.lijst?.[0]?.naam, 'Kopiebaan');
+    R.check('v6.10.0 reservekopie: onbekende collectie geweigerd', (await probeer(() => roepAan('zetReservekopieTerug', { collectie: 'geheimen', docs: { a: {} } }, tokenBeh)))?.fout, 'INVALID_ARGUMENT');
+    R.check('v6.10.0 reservekopie: een speler mag niet', (await probeer(() => roepAan('zetReservekopieTerug', { collectie: 'spelers', docs: { x: { rol: 'beheerder' } } }, tokenA)))?.fout, 'PERMISSION_DENIED');
+
+    // ── Ladder verwijderen ruimt ook het narekenen op ──
+    await db.doc('ladders/heren_1/narekenen/2026-12-07').set({ aantalVerschillen: 0 });
+    await roepAan('verwijderLadderVolledig', { ladderId: 'heren_1' }, tokenBeh);
+    R.check('v6.10.0 ladder weg: blad en narekenen', [(await db.doc('ladders/heren_1').get()).exists, (await db.doc('ladders/heren_1/narekenen/2026-12-07').get()).exists], [false, false]);
+  }
+
   return toonRapport(R);
 }
 

@@ -3353,25 +3353,30 @@ exports.maakLadderSnapshot = onCall(
     const fs = fsVoor(isTest);
     await _eisCoordinator(fs, auth.uid);
 
-    const ladderSnap = await fs.collection('ladders').doc(ladderId).get();
-    if (!ladderSnap.exists) throw new HttpsError('not-found', 'Ladder niet gevonden.');
-
-    const { spelers } = await _leesLadderStaat(fs, ladderId);
-    const doc = await fs.collection('snapshots').add({
-      label,
-      ladderId,
-      ladderNaam: (ladderSnap.data() || {}).naam || ladderId,
-      timestamp: Date.now(),
-      datum: new Date().toLocaleString('nl-NL', { timeZone: 'Europe/Amsterdam' }),
-      spelers,
-      // Vlag zodat het herstel weet dat er punten in zitten. Snapshots van
-      // vóór v5.2.0 hebben die niet en worden anders behandeld.
-      bevatPunten: true,
-      gemaaktDoor: auth.uid,
-    });
-    return { success: true, snapshotId: doc.id, aantal: spelers.length };
+    const r = await _maakSnapshotIntern(fs, ladderId, label, auth.uid);   // v6.10.0
+    return { success: true, snapshotId: r.snapshotId, aantal: r.aantal };
   }
 );
+
+// v6.10.0: de snapshot zelf, ook gebruikt door startNieuwSeizoen.
+async function _maakSnapshotIntern(fs, ladderId, label, door) {
+  const ladderSnap = await fs.collection('ladders').doc(ladderId).get();
+  if (!ladderSnap.exists) throw new HttpsError('not-found', 'Ladder niet gevonden.');
+  const { spelers } = await _leesLadderStaat(fs, ladderId);
+  const doc = await fs.collection('snapshots').add({
+    label,
+    ladderId,
+    ladderNaam: (ladderSnap.data() || {}).naam || ladderId,
+    timestamp: Date.now(),
+    datum: new Date().toLocaleString('nl-NL', { timeZone: 'Europe/Amsterdam' }),
+    spelers,
+    // Vlag zodat het herstel weet dat er punten in zitten. Snapshots van
+    // vóór v5.2.0 hebben die niet en worden anders behandeld.
+    bevatPunten: true,
+    gemaaktDoor: door,
+  });
+  return { snapshotId: doc.id, aantal: spelers.length };
+}
 
 /**
  * Zet een snapshot terug — standen én punten.
@@ -3886,6 +3891,242 @@ exports.verwerkToernooiStanden = onCall(
   }
 );
 
+// ============================================================
+//  v6.10.0 (route stap 4a) — LADDERBEHEER VIA DE SERVER
+// ------------------------------------------------------------
+//  Tot nu deed de app dit zelf: nieuw seizoen in zeven losse stappen (met de
+//  hele archieflijst terugschrijven), een seizoen uit het archief halen, een
+//  ladder maken, de volgorde van de ladders, het betaald-vinkje en een
+//  reservekopie terugzetten. Nu elk één opdracht; alles controleert de server.
+// ============================================================
+async function _eisBeheerder(fs, uid) {
+  const snap = await fs.collection('spelers').doc(uid).get();
+  if (!snap.exists || snap.data().rol !== 'beheerder') {
+    throw new HttpsError('permission-denied', 'Alleen de beheerder mag dit doen.');
+  }
+}
+const _sleutelVanStand = (lijst) => JSON.stringify((lijst || []).map(r => [r.uid, r.rank || 0, r.partijen || 0, r.gewonnen || 0]));
+
+/**
+ * startNieuwSeizoen — v6.10.0. Input: { ladderId, isTest, naam, volgorde: [uid], stand: [{uid, rank, partijen, gewonnen}] }
+ * `stand` is de stand die het venster liet zien; is die intussen veranderd,
+ * dan gebeurt er niets. Volgorde: (1) controle, (2) snapshot "Eindstand",
+ * (3) de eindstand vooraan in het archief, (4) de nieuwe beginstand,
+ * (5) scorekaarten en snapshots van de ladder opruimen (behalve Eindstand),
+ * (6) snapshot "Beginstand". Mislukt 1–3, dan is er niets veranderd.
+ */
+exports.startNieuwSeizoen = onCall(
+  { region: 'europe-west1', timeoutSeconds: 300 },
+  async (request) => {
+    const { auth, data, ladderId, fs, ladderRef } = await _partijContext(request);
+    await _eisCoordinator(fs, auth.uid);
+    const naam = String(data?.naam || '').trim().slice(0, 100);
+    if (!naam) throw new HttpsError('invalid-argument', 'Geef het seizoen een naam.');
+    const volgorde = _uidLijst(data?.volgorde);
+    if (!volgorde.length) throw new HttpsError('invalid-argument', 'De nieuwe beginstand is leeg.');
+
+    // 1) Is de stand nog wat het venster liet zien?
+    const [lSnap, sSnap] = await Promise.all([ladderRef.get(), ladderRef.collection('standen').get()]);
+    if (!lSnap.exists) throw new HttpsError('not-found', 'Ladder niet gevonden.');
+    const ladder = lSnap.data() || {};
+    const leden = (ladder.spelerIds || []).filter(id => typeof id === 'string');
+    if (volgorde.some(u => !leden.includes(u))) throw new HttpsError('invalid-argument', 'De beginstand bevat iemand die niet in de ladder zit.');
+    const profielen = {};
+    await Promise.all(leden.map(async u => { const d = await fs.collection('spelers').doc(u).get(); if (d.exists) profielen[u] = d.data() || {}; }));
+    const huidig = sSnap.docs.filter(d => leden.includes(d.id)).map(d => {
+      const st = d.data() || {}, pr = profielen[d.id] || {};
+      return { uid: d.id, naam: pr.naam || d.id, hcp: (typeof pr.hcp === 'number' && Number.isFinite(pr.hcp)) ? pr.hcp : null,
+        rank: st.rank || 0, partijen: st.partijen || 0, gewonnen: st.gewonnen || 0 };
+    }).sort((a, b) => (a.rank || 999) - (b.rank || 999));
+    if (Array.isArray(data?.stand) && _sleutelVanStand(data.stand) !== _sleutelVanStand(huidig)) {
+      throw new HttpsError('failed-precondition', 'De stand is intussen veranderd — er is niets veranderd. Open het venster opnieuw.');
+    }
+
+    // 2) Terugzetpunt.
+    const eindLabel = `Eindstand ${naam}`;
+    await _maakSnapshotIntern(fs, ladderId, eindLabel, auth.uid);
+
+    // 3) De eindstand vooraan in het archief — alleen die ene regel erbij.
+    const nu = Date.now();
+    const archiefRef = fs.collection('ladder').doc('archief');
+    await fs.runTransaction(async (tx) => {
+      const a = await tx.get(archiefRef);
+      const lijst = a.exists && Array.isArray((a.data() || {}).seizoenen) ? a.data().seizoenen : [];
+      tx.set(archiefRef, { seizoenen: [{
+        naam, ladderId, ladderNaam: ladder.naam || ladderId,
+        datum: new Date(nu).toLocaleDateString('nl-NL', { timeZone: 'Europe/Amsterdam' }),
+        timestamp: nu,
+        eindstand: huidig.map(x => ({ rank: x.rank, naam: x.naam, partijen: x.partijen, gewonnen: x.gewonnen, hcp: Math.round(x.hcp ?? 0) })),
+      }, ...lijst] }, { merge: true });
+    });
+
+    // 4) De nieuwe beginstand.
+    const r = await _resetSeizoenIntern(fs, ladderRef, volgorde, naam, auth.uid);
+
+    // 5) Scorekaarten en snapshots van deze ladder opruimen (behalve het
+    //    terugzetpunt), en de oude zonder ladder.
+    let opgeruimd = 0;
+    const weg = async (q, houd = () => false) => {
+      const snap = await q.get();
+      for (const d of snap.docs) { if (!houd(d.data() || {})) { await d.ref.delete(); opgeruimd++; } }
+    };
+    await weg(fs.collection('uitslagen').where('ladderId', '==', ladderId));
+    await weg(fs.collection('snapshots').where('ladderId', '==', ladderId), x => x.label === eindLabel);
+    try {
+      for (const c of ['uitslagen', 'snapshots']) {
+        const snap = await fs.collection(c).get();
+        for (const d of snap.docs) { if (!(d.data() || {}).ladderId) { await d.ref.delete(); opgeruimd++; } }
+      }
+    } catch (e) { console.warn('oude documenten zonder ladder opruimen mislukt:', e?.message); }
+
+    // 6) Snapshot van de nieuwe beginstand. Lukt die niet, dan is het seizoen
+    //    toch gestart; dat staat in het antwoord.
+    let beginGelukt = true;
+    try { await _maakSnapshotIntern(fs, ladderId, `Beginstand ${naam}`, auth.uid); }
+    catch (e) { beginGelukt = false; console.warn('snapshot Beginstand mislukt:', e?.message); }
+
+    return { success: true, spelers: r.spelers, opgeruimd: r.opgeruimd + opgeruimd, beginGelukt };
+  }
+);
+
+/**
+ * verwijderArchiefSeizoen — v6.10.0. Input: { isTest, ladderId, timestamp, naam }
+ * Haalt alleen die ene regel uit het archief (beheerder). Tot nu schreef de
+ * app de hele lijst terug zoals het toestel hem kende.
+ */
+exports.verwijderArchiefSeizoen = onCall(
+  { region: 'europe-west1' },
+  async (request) => {
+    weigerPinSessie(request); weigerRondeSessie(request);
+    const { auth, data } = request;
+    if (!auth?.uid) throw new HttpsError('unauthenticated', 'Je moet ingelogd zijn.');
+    const fs = fsVoor(data?.isTest === true);
+    await _eisBeheerder(fs, auth.uid);
+    const archiefRef = fs.collection('ladder').doc('archief');
+    const res = await fs.runTransaction(async (tx) => {
+      const a = await tx.get(archiefRef);
+      const lijst = a.exists && Array.isArray((a.data() || {}).seizoenen) ? a.data().seizoenen : [];
+      const rest = lijst.filter(x => !(x && x.timestamp === data?.timestamp && (x.ladderId || null) === (data?.ladderId || null) && x.naam === data?.naam));
+      if (rest.length === lijst.length) return { gevonden: false };
+      tx.set(archiefRef, { seizoenen: rest }, { merge: true });
+      return { gevonden: true };
+    });
+    return { success: true, ...res };
+  }
+);
+
+/**
+ * maakLadder — v6.10.0. Input: { isTest, id, naam, type }
+ * Een nieuwe ladder met de standaardinstellingen (coördinator).
+ */
+exports.maakLadder = onCall(
+  { region: 'europe-west1' },
+  async (request) => {
+    weigerPinSessie(request); weigerRondeSessie(request);
+    const { auth, data } = request;
+    if (!auth?.uid) throw new HttpsError('unauthenticated', 'Je moet ingelogd zijn.');
+    const fs = fsVoor(data?.isTest === true);
+    await _eisCoordinator(fs, auth.uid);
+    const id = String(data?.id || '');
+    const naam = String(data?.naam || '').trim().slice(0, 100);
+    const type = ['ranking', 'knockout'].includes(data?.type) ? data.type : 'ranking';
+    if (!/^[a-z0-9_]{3,140}$/.test(id)) throw new HttpsError('invalid-argument', 'Ongeldige ladder-naam.');
+    if (!naam) throw new HttpsError('invalid-argument', 'Geef de ladder een naam.');
+    const ref = fs.collection('ladders').doc(id);
+    await fs.runTransaction(async (tx) => {
+      const b = await tx.get(ref);
+      if (b.exists) throw new HttpsError('already-exists', 'Er bestaat al een ladder met die naam.');
+      tx.set(ref, { naam, type, spelerIds: [], config: { ...DEFAULT_LADDER_CONFIG }, actievePartijen: [], uitslagen: [] });
+    });
+    return { success: true, id };
+  }
+);
+
+/**
+ * zetLadderVolgorde — v6.10.0. Input: { isTest, volgorde: [ladderId] } (coördinator)
+ */
+exports.zetLadderVolgorde = onCall(
+  { region: 'europe-west1' },
+  async (request) => {
+    weigerPinSessie(request); weigerRondeSessie(request);
+    const { auth, data } = request;
+    if (!auth?.uid) throw new HttpsError('unauthenticated', 'Je moet ingelogd zijn.');
+    const fs = fsVoor(data?.isTest === true);
+    await _eisCoordinator(fs, auth.uid);
+    // Ladder-namen kunnen kort zijn ('mp'); daarom niet _uidLijst (die is voor speler-nummers).
+    const volgorde = Array.isArray(data?.volgorde)
+      ? [...new Set(data.volgorde.filter(x => typeof x === 'string' && x.length >= 1 && x.length <= 200))] : [];
+    const bestaand = (await fs.collection('ladders').get()).docs.map(d => d.id);
+    if (volgorde.some(id => !bestaand.includes(id))) throw new HttpsError('invalid-argument', 'Onbekende ladder in de volgorde.');
+    await fs.collection('ladder').doc('ladderVolgorde').set({ volgorde });
+    return { success: true };
+  }
+);
+
+/**
+ * zetBetaald — v6.10.0. Input: { isTest, ladderId, uid, aan } (coördinator)
+ * Alleen het ene vinkje.
+ */
+exports.zetBetaald = onCall(
+  { region: 'europe-west1' },
+  async (request) => {
+    const { auth, data, fs, ladderRef } = await _partijContext(request);
+    await _eisCoordinator(fs, auth.uid);
+    const uid = data?.uid;
+    if (typeof uid !== 'string' || uid.length < 3 || uid.length > 200 || uid.includes('.')) throw new HttpsError('invalid-argument', 'Ongeldige speler.');
+    if (!(await ladderRef.get()).exists) throw new HttpsError('not-found', 'Ladder niet gevonden.');
+    await ladderRef.update({ ['betaald.' + uid]: data?.aan === true ? true : FieldValue.delete() });
+    return { success: true };
+  }
+);
+
+/**
+ * zetReservekopieTerug — v6.10.0. Input: { isTest, collectie, docs: { id: data } }
+ *   of { isTest, documenten: { id: data } } voor ladder/{id}.
+ * Beheerder. Per stuk aangeroepen door de app (Beheer › reservekopie
+ * terugzetten). Bij ladderbladen blijven de instellingen, het volgnummer van
+ * de stand en het tijdstip van de laatste puntenaanpassing zoals ze nu zijn
+ * (de instellingen gaan apart, met logboek, via importeerBackupExtra); de
+ * standen gaan apart via importeerBackupExtra (met logboek).
+ */
+const RESERVEKOPIE_COLLECTIES = ['ladders', 'spelers', 'toernooien', 'uitslagen', 'snapshots'];
+exports.zetReservekopieTerug = onCall(
+  { region: 'europe-west1', timeoutSeconds: 300 },
+  async (request) => {
+    weigerPinSessie(request); weigerRondeSessie(request);
+    const { auth, data } = request;
+    if (!auth?.uid) throw new HttpsError('unauthenticated', 'Je moet ingelogd zijn.');
+    const fs = fsVoor(data?.isTest === true);
+    await _eisBeheerder(fs, auth.uid);
+    const naamGoed = (id) => typeof id === 'string' && /^[A-Za-z0-9_.-]{1,200}$/.test(id) && id !== '.' && id !== '..';
+    let geschreven = 0;
+    if (data?.documenten && typeof data.documenten === 'object') {
+      for (const [id, d] of Object.entries(data.documenten)) {
+        if (!naamGoed(id) || !d || typeof d !== 'object') continue;
+        await fs.collection('ladder').doc(id).set(d); geschreven++;
+      }
+      return { success: true, geschreven };
+    }
+    const c = data?.collectie;
+    if (!RESERVEKOPIE_COLLECTIES.includes(c)) throw new HttpsError('invalid-argument', 'Onbekende collectie.');
+    for (const [id, d] of Object.entries(data?.docs || {})) {
+      if (!naamGoed(id) || !d || typeof d !== 'object') continue;
+      const kopie = { ...d };
+      delete kopie._standen;
+      if (c === 'ladders') {
+        const nu = await fs.collection('ladders').doc(id).get();
+        delete kopie.config;
+        for (const veld of ['config', 'standVersie', 'laatstePuntenAanpassing']) {
+          if (nu.exists && nu.data()[veld] !== undefined) kopie[veld] = nu.data()[veld];
+          else delete kopie[veld];
+        }
+      }
+      await fs.collection(c).doc(id).set(kopie); geschreven++;
+    }
+    return { success: true, geschreven };
+  }
+);
+
 /**
  * v5.2.1 — Reset een ladder voor een nieuw seizoen.
  * Zet standen terug op de meegegeven volgorde en ruimt alles op wat bij het
@@ -3912,6 +4153,15 @@ exports.resetLadderSeizoen = onCall(
 
     const ladderRef = fs.collection('ladders').doc(ladderId);
     if (!(await ladderRef.get()).exists) throw new HttpsError('not-found', 'Ladder niet gevonden.');
+    const naam = String(data?.naam || '').trim().slice(0, 100) || null;
+    const r = await _resetSeizoenIntern(fs, ladderRef, volgorde, naam, auth.uid);   // v6.10.0
+    return { success: true, ...r };
+  }
+);
+
+// v6.10.0: de beginstand van een nieuw seizoen zetten, ook gebruikt door
+// startNieuwSeizoen. Geeft { spelers, opgeruimd }.
+async function _resetSeizoenIntern(fs, ladderRef, volgorde, naam, door) {
     // v6.6.2: sinds de standen van wie niet in de volgorde staat worden
     // opgeruimd, zou een lege volgorde álle standen wissen. De app stuurt dat
     // nooit; de server weigert het ook.
@@ -3928,7 +4178,6 @@ exports.resetLadderSeizoen = onCall(
     // (oud-leden) weg — die bleven tot nu met hun oude plek op de achtergrond
     // staan (kaart L11/G).
     // v6.6.3: dit deel in één transactie op het ladderblad (standVersie).
-    const naam = String(data?.naam || '').trim().slice(0, 100) || null;
     const oudLeden = await fs.runTransaction(async (tx) => {
     const [bestaandeStanden, _lT] = await Promise.all([
       tx.get(ladderRef.collection('standen')), tx.get(ladderRef)]);   // v6.7.0: ladderblad voor het logboek
@@ -3944,7 +4193,7 @@ exports.resetLadderSeizoen = onCall(
     // v6.6.2: het seizoen wordt een vast begrip op het ladderblad. Alles wat
     // per seizoen telt (activiteit, toernooien) telt vanaf deze start.
     // v6.7.0: logboek.
-    _logGebeurtenis(tx, ladderRef, _lT.data(), { soort: 'seizoen', door: auth.uid, naam, volgorde,
+    _logGebeurtenis(tx, ladderRef, _lT.data(), { soort: 'seizoen', door, naam, volgorde,
       stand: _standRegels(volgorde, {}, volgorde) });   // v6.8.0
     // v6.7.0 (route stap 1b): ook de uitslagenlijst, de lopende partijen en
     // de betaald-vinkjes leeg — dat deed de app tot nu zelf, vlak hiervoor.
@@ -3954,9 +4203,8 @@ exports.resetLadderSeizoen = onCall(
     return oudLeden;
     });
 
-    return { success: true, spelers: volgorde.length, opgeruimd: opgeruimd + oudLeden };
-  }
-);
+    return { spelers: volgorde.length, opgeruimd: opgeruimd + oudLeden };
+}
 
 /**
  * v5.2.1 — Verwijder een ladder inclusief al zijn subcollecties.
@@ -3988,6 +4236,7 @@ exports.verwijderLadderVolledig = onCall(
     opgeruimd += await _wisCollectie(ladderRef.collection('verwerkt'));
     opgeruimd += await _wisCollectie(ladderRef.collection('teruggedraaid'));
     opgeruimd += await _wisCollectie(ladderRef.collection('gebeurtenissen'));   // v6.7.0
+    opgeruimd += await _wisCollectie(ladderRef.collection('narekenen'));        // v6.10.0
     await ladderRef.delete();
 
     return { success: true, opgeruimd };

@@ -15,7 +15,7 @@
 //   - lukt de server niet, dan telt de terugval-snapshot (zonder punten);
 //   - lukt geen van beide, dan wordt er NIETS verwerkt (BOUWNORMEN F5).
 //
-//  draaiActiviteitNu(), slaSnapshotOp() en _slaSnapshotClientOp() zijn ECHT
+//  draaiActiviteitNu() en slaSnapshotOp() zijn ECHT
 //  uit js/beheer.js geknipt (laadSnapshotKern in harnas.cjs).
 // ============================================================
 const { laadSnapshotKern, maakChecker } = require('./harnas.cjs');
@@ -45,8 +45,10 @@ module.exports = (async () => {
     const K = laadSnapshotKern();
     K._zetServerSnapshotFout(true);
     await K.draaiActiviteitNu();
-    check('de terugval-snapshot wordt gemaakt en daarna pas de correctie',
-      K._log, ['vraag', 'snapshot-client:Vóór activiteitscorrectie (zonder punten):mp', 'activiteit:mp', 'tekenen']);
+    // v6.10.0 (route stap 4a): de app maakt geen eigen snapshot meer als de
+    // server wegvalt. Dan geen snapshot, en dus ook geen correctie.
+    check('geen terugval-snapshot meer: zonder server niets verwerkt', K._log, ['vraag']);
+    check('en dat wordt gezegd', K._meldingen, ['Snapshot maken mislukt — er is niets verwerkt']);
   }
 
   console.log('\n══ GEEN SNAPSHOT MOGELIJK ══\n');
@@ -65,9 +67,7 @@ module.exports = (async () => {
     const K = laadSnapshotKern();
     check('server gelukt → true', await K.slaSnapshotOp('x', 'mp'), true);
     K._zetServerSnapshotFout(true);
-    check('server mislukt, terugval gelukt → true', await K.slaSnapshotOp('x', 'mp'), true);
-    K._zetClientSnapshotFout(true);
-    check('beide mislukt → false', await K.slaSnapshotOp('x', 'mp'), false);
+    check('v6.10.0: server mislukt → false (geen terugval meer)', await K.slaSnapshotOp('x', 'mp'), false);
     const L = laadSnapshotKern();
     L._zetLadders(null, null);
     check('geen ladder → false', await L.slaSnapshotOp('x', null), false);
