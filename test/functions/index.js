@@ -1724,7 +1724,7 @@ exports.verwerkPartijUitslag = onCall(
     };
     const _paar = (x, y) => [x, y].sort().join('|');
 
-    function sluitAf({ teltMee, standGewijzigd }) {
+    function sluitAf({ teltMee, standGewijzigd, stand = null }) {
       const nu = Date.now();
       const datum = new Date(nu).toLocaleDateString('nl-NL', { timeZone: 'Europe/Amsterdam' });
       const spelersP = (partijT.spelers || []).filter(sp => sp && sp.uid);
@@ -1838,6 +1838,15 @@ exports.verwerkPartijUitslag = onCall(
       _logGebeurtenis(tx, ladderRef, ladderT, {
         soort: 'partij', door: auth.uid, partijId, speltype, teltMee, standGewijzigd,
         matchupUids: uitslag.matchupUids, ...(eindstand ? { eindstand: uitslag.eindstand } : {}),
+        // v6.8.0: alles om deze partij later na te rekenen — de regels en de
+        // leden van dit moment, en de stand erna (als controlepunt).
+        regels: {
+          laagStijg: cfg.laagStijg, laagZak: cfg.laagZak, hoogStijg: cfg.hoogStijg, hoogZak: cfg.hoogZak,
+          verliezerNaarWinnaar: cfg.verliezerNaarWinnaar === true, drempel: cfg.drempel ?? null,
+          zonderPartijenOnderaan: !!cfg.zonderPartijenOnderaan,   // (een schakelaar: altijd true of false)
+        },
+        leden: (ladderT.spelerIds || []).filter(id => typeof id === 'string'),
+        ...(stand ? { stand } : {}),
       });
       tx.update(ladderRef, upd);
       return uitslag;
@@ -2135,7 +2144,9 @@ exports.verwerkPartijUitslag = onCall(
 
     // v6.7.0: afsluiten (uitslag, scorekaart, partijblad, lopende lijst,
     // logboek) en standVersie (6.6.3) — in dezelfde transactie.
-    sluitAf({ teltMee: true, standGewijzigd: true });
+    sluitAf({ teltMee: true, standGewijzigd: true,
+      stand: [...werklijst].sort((a, b) => a.rank - b.rank)
+        .map(x => ({ uid: x.uid, rank: x.rank, partijen: x.partijen, gewonnen: x.gewonnen })) });
     return { changes, spelerRegels };
       });
     } catch (e) {
@@ -2433,6 +2444,187 @@ exports.annuleerLadderPartij = onCall(
 );
 
 // ============================================================
+//  v6.8.0 (route stap 2a) — LEDEN, PLEK EN INTEGRITEIT VIA DE SERVER
+// ------------------------------------------------------------
+//  Tot nu wijzigden acht handelingen in de app zelf de stand (speler
+//  registreren, toevoegen, verwijderen, Beheer › spelers van een ladder, plek
+//  verschuiven, integriteit herstellen, rangen hernummeren). Buiten het
+//  logboek om — dan kan stap 2 de stand niet narekenen. Nu gaan ze hierlangs,
+//  elk in één transactie op het ladderblad (standVersie) met een logboekregel.
+//
+//  Nummering: alleen LEDEN (spelerIds) krijgen een plek 1..N, op volgorde van
+//  hun huidige plek; zonder plek achteraan, op uid. Tot nu telde het
+//  hernummeren in de app ook de standen van oud-leden mee.
+// ============================================================
+function _sorteerOpRang(uids, standen) {
+  return [...uids].sort((a, b) => {
+    const ra = (standen[a] && standen[a].rank > 0) ? standen[a].rank : Infinity;
+    const rb = (standen[b] && standen[b].rank > 0) ? standen[b].rank : Infinity;
+    return ra - rb || (a < b ? -1 : 1);
+  });
+}
+// De stand na een handeling, zoals hij in het logboek komt: per lid plek en
+// tellers. Wie in `nul` staat, begint met tellers op 0.
+function _standRegels(volgorde, standen, nul = []) {
+  return volgorde.map((uid, i) => ({
+    uid, rank: i + 1,
+    partijen: nul.includes(uid) ? 0 : ((standen[uid] || {}).partijen || 0),
+    gewonnen: nul.includes(uid) ? 0 : ((standen[uid] || {}).gewonnen || 0),
+  }));
+}
+function _uidLijst(v) {
+  return Array.isArray(v)
+    ? [...new Set(v.filter(u => typeof u === 'string' && u.length >= 3 && u.length <= 200))]
+    : [];
+}
+
+/**
+ * wijzigLadderLeden — v6.8.0. Input: { ladderId, isTest, erbij: [uid], eraf: [uid], viaUitnodiging }
+ * Nieuwe leden onderaan met tellers op 0; van vertrekkers de stand weg en hun
+ * lopende partijen geannuleerd (blad bewaard); de leden opnieuw 1..N.
+ * Mag: de coördinator, of een nieuw lid dat ZICHZELF toevoegt met een geldige
+ * uitnodiging (registreren).
+ */
+exports.wijzigLadderLeden = onCall(
+  { region: 'europe-west1' },
+  async (request) => {
+    const { auth, data, ladderId, fs, isCoord, ladderRef } = await _partijContext(request);
+    const erbij = _uidLijst(data?.erbij), eraf = _uidLijst(data?.eraf);
+    if (!erbij.length && !eraf.length) return { success: true, erbij: 0, eraf: 0 };
+    if (erbij.some(u => eraf.includes(u))) throw new HttpsError('invalid-argument', 'Een speler kan niet tegelijk erbij en eraf.');
+    if (!isCoord) {
+      const zelf = data?.viaUitnodiging === true && eraf.length === 0 && erbij.length === 1 && erbij[0] === auth.uid;
+      if (!zelf) throw new HttpsError('permission-denied', 'Alleen een coördinator of beheerder mag dit doen.');
+      const inv = await fs.collection('ladder').doc('invite_' + ladderId).get();
+      const d = inv.exists ? (inv.data() || {}) : null;
+      const geldig = d && Number(d.verloopt) > Date.now() && (d.maxGebruik == null || (Number(d.gebruik) || 0) < Number(d.maxGebruik));
+      if (!geldig) throw new HttpsError('permission-denied', 'De uitnodiging is verlopen of opgebruikt.');
+    }
+    // Alleen bestaande spelers (een profiel) kunnen erbij.
+    const profielen = await Promise.all(erbij.map(u => fs.collection('spelers').doc(u).get()));
+    if (profielen.some(x => !x.exists)) throw new HttpsError('failed-precondition', 'Onbekende speler: er is geen profiel.');
+
+    const res = await fs.runTransaction(async (tx) => {
+      const [lSnap, sSnap] = await Promise.all([tx.get(ladderRef), tx.get(ladderRef.collection('standen'))]);
+      if (!lSnap.exists) throw new HttpsError('not-found', 'Ladder niet gevonden.');
+      const ladderT = lSnap.data() || {};
+      const oud = (ladderT.spelerIds || []).filter(id => typeof id === 'string');
+      const echtErbij = erbij.filter(u => !oud.includes(u));
+      const echtEraf  = eraf.filter(u => oud.includes(u));
+      const standen = {}; sSnap.forEach(d => { standen[d.id] = d.data() || {}; });
+      const lopend = Array.isArray(ladderT.actievePartijen) ? ladderT.actievePartijen : [];
+      const teAnnuleren = lopend.filter(x => x && x.partijId && (x.spelers || []).some(sp => sp && eraf.includes(sp.uid)));
+      const bladen = await Promise.all(teAnnuleren.map(x => tx.get(ladderRef.collection('partijen').doc(x.partijId))));
+      if (!echtErbij.length && !echtEraf.length && !teAnnuleren.length) return { erbij: 0, eraf: 0, geannuleerd: 0 };
+
+      const blijvers = oud.filter(u => !eraf.includes(u));
+      const volgorde = _sorteerOpRang(blijvers, standen).concat(echtErbij);
+      const nu = Date.now();
+      // Vertrekkers: stand weg (ook een oude stand van een niet-lid).
+      eraf.forEach(u => { if (standen[u]) tx.delete(ladderRef.collection('standen').doc(u)); });
+      volgorde.forEach((u, i) => {
+        const ref = ladderRef.collection('standen').doc(u);
+        if (echtErbij.includes(u)) tx.set(ref, { rank: i + 1, partijen: 0, gewonnen: 0, prevRank: null }, { merge: true });
+        else if ((standen[u] || {}).rank !== i + 1) tx.set(ref, { rank: i + 1 }, { merge: true });
+      });
+      teAnnuleren.forEach((x, i) => {
+        const b = bladen[i];
+        if (b.exists && !partijLoopt(b.data())) return;
+        const { scores: _w, ...meta } = x;
+        tx.set(ladderRef.collection('partijen').doc(x.partijId), {
+          ...(b.exists ? {} : { ...meta, ladderId }),
+          status: 'geannuleerd', geannuleerdOp: nu, geannuleerdDoor: auth.uid, reden: 'speler uit de ladder',
+        }, { merge: true });
+      });
+      _logGebeurtenis(tx, ladderRef, ladderT, {
+        soort: 'leden', door: auth.uid, erbij: echtErbij, eraf: echtEraf,
+        geannuleerd: teAnnuleren.map(x => x.partijId), stand: _standRegels(volgorde, standen, echtErbij),
+      });
+      tx.update(ladderRef, {
+        spelerIds: [...blijvers, ...echtErbij],
+        ...(teAnnuleren.length ? { actievePartijen: lopend.filter(x => !teAnnuleren.includes(x)) } : {}),
+        standVersie: FieldValue.increment(1),
+      });
+      return { erbij: echtErbij.length, eraf: echtEraf.length, geannuleerd: teAnnuleren.length };
+    });
+    return { success: true, ...res };
+  }
+);
+
+/**
+ * verschuifLadderPlek — v6.8.0. Input: { ladderId, isTest, uid, delta: -1 | 1 }
+ * Beheer › plek omhoog of omlaag: ruilt met de buur. Alleen de coördinator.
+ */
+exports.verschuifLadderPlek = onCall(
+  { region: 'europe-west1' },
+  async (request) => {
+    const { auth, data, fs, isCoord, ladderRef } = await _partijContext(request);
+    if (!isCoord) throw new HttpsError('permission-denied', 'Alleen een coördinator of beheerder mag dit doen.');
+    const uid = data?.uid, delta = Number(data?.delta);
+    if (typeof uid !== 'string' || !(delta === 1 || delta === -1)) throw new HttpsError('invalid-argument', 'uid en delta (1 of -1) zijn verplicht.');
+    const res = await fs.runTransaction(async (tx) => {
+      const [lSnap, sSnap] = await Promise.all([tx.get(ladderRef), tx.get(ladderRef.collection('standen'))]);
+      if (!lSnap.exists) throw new HttpsError('not-found', 'Ladder niet gevonden.');
+      const ladderT = lSnap.data() || {};
+      const standen = {}; sSnap.forEach(d => { standen[d.id] = d.data() || {}; });
+      const volgorde = _sorteerOpRang((ladderT.spelerIds || []).filter(id => typeof id === 'string'), standen);
+      const i = volgorde.indexOf(uid), j = i + delta;
+      if (i < 0) throw new HttpsError('failed-precondition', 'Speler zit niet in deze ladder.');
+      if (j < 0 || j >= volgorde.length) return { verschoven: false };
+      [volgorde[i], volgorde[j]] = [volgorde[j], volgorde[i]];
+      volgorde.forEach((u, k) => {
+        if ((standen[u] || {}).rank !== k + 1) {
+          tx.set(ladderRef.collection('standen').doc(u), { rank: k + 1, prevRank: (standen[u] || {}).rank ?? null }, { merge: true });
+        }
+      });
+      _logGebeurtenis(tx, ladderRef, ladderT, { soort: 'plek', door: auth.uid, uid, delta, stand: _standRegels(volgorde, standen) });
+      tx.update(ladderRef, { standVersie: FieldValue.increment(1) });
+      return { verschoven: true, nieuwePlek: j + 1 };
+    });
+    return { success: true, ...res };
+  }
+);
+
+/**
+ * herstelLadderStand — v6.8.0. Input: { ladderId, isTest }
+ * Beheer › integriteit herstellen: standen van wie geen lid is weg, leden
+ * zonder stand onderaan, alle leden opnieuw 1..N. Alleen de coördinator.
+ * Antwoord zoals de app het al toonde: weesVerwijderd, standenAangemaakt,
+ * rangenGewijzigd.
+ */
+exports.herstelLadderStand = onCall(
+  { region: 'europe-west1' },
+  async (request) => {
+    const { auth, fs, isCoord, ladderRef } = await _partijContext(request);
+    if (!isCoord) throw new HttpsError('permission-denied', 'Alleen een coördinator of beheerder mag dit doen.');
+    const res = await fs.runTransaction(async (tx) => {
+      const [lSnap, sSnap] = await Promise.all([tx.get(ladderRef), tx.get(ladderRef.collection('standen'))]);
+      if (!lSnap.exists) throw new HttpsError('not-found', 'Ladder niet gevonden.');
+      const ladderT = lSnap.data() || {};
+      const leden = (ladderT.spelerIds || []).filter(id => typeof id === 'string' && id.length > 10);
+      const standen = {}; sSnap.forEach(d => { standen[d.id] = d.data() || {}; });
+      const wees = Object.keys(standen).filter(u => !leden.includes(u));
+      const zonder = leden.filter(u => !standen[u]);
+      const volgorde = _sorteerOpRang(leden.filter(u => standen[u]), standen).concat(zonder);
+      let rangenGewijzigd = 0;
+      wees.forEach(u => tx.delete(ladderRef.collection('standen').doc(u)));
+      volgorde.forEach((u, i) => {
+        const ref = ladderRef.collection('standen').doc(u);
+        if (zonder.includes(u)) tx.set(ref, { rank: i + 1, partijen: 0, gewonnen: 0 });
+        else if (standen[u].rank !== i + 1) { tx.set(ref, { rank: i + 1 }, { merge: true }); rangenGewijzigd++; }
+      });
+      if (!wees.length && !zonder.length && !rangenGewijzigd) return { weesVerwijderd: 0, standenAangemaakt: 0, rangenGewijzigd: 0 };
+      _logGebeurtenis(tx, ladderRef, ladderT, {
+        soort: 'herstel', door: auth.uid, weesVerwijderd: wees, aangemaakt: zonder, stand: _standRegels(volgorde, standen, zonder),
+      });
+      tx.update(ladderRef, { standVersie: FieldValue.increment(1) });
+      return { weesVerwijderd: wees.length, standenAangemaakt: zonder.length, rangenGewijzigd };
+    });
+    return { success: true, ...res };
+  }
+);
+
+// ============================================================
 //  draaiPartijTerug — v5.0.0 (punt 2)
 //  Zet standen en punten terug naar de momentopname van vóór het verwerken
 //  van een partij. Alleen voor coordinator/beheerder.
@@ -2502,15 +2694,16 @@ exports.draaiPartijTerug = onCall(
     // eerst alles en schrijft dan) — nodig voor de uitslag in de lijst, het
     // partijblad en het logboek hieronder.
     const partijRef = ladderRef.collection('partijen').doc(partijId);
-    let ladderSnapT, partijSnapT;
+    let ladderSnapT, partijSnapT, standenSnapT;
     {
       const sinds = Number(rec.verwerktOp) || 0;
       let latereSnap, snapsSnap;
-      [latereSnap, ladderSnapT, snapsSnap, partijSnapT] = await Promise.all([
+      [latereSnap, ladderSnapT, snapsSnap, partijSnapT, standenSnapT] = await Promise.all([
         tx.get(ladderRef.collection('verwerkt').where('verwerktOp', '>', sinds)),
         tx.get(ladderRef),
         tx.get(fs.collection('snapshots').where('ladderId', '==', ladderId)),
         tx.get(partijRef),
+        tx.get(ladderRef.collection('standen')),   // v6.8.0: voor de stand erna in het logboek
       ]);
       const redenen = [];
       const latere = latereSnap.docs.filter(d => d.id !== partijId).map(d => d.data() || {});
@@ -2591,7 +2784,17 @@ exports.draaiPartijTerug = onCall(
     if (partijSnapT.exists) {
       tx.update(partijRef, { status: 'teruggedraaid', teruggedraaidOp: Date.now(), teruggedraaidDoor: auth.uid });
     }
-    _logGebeurtenis(tx, ladderRef, ladderT, { soort: 'terugdraaien', door: auth.uid, partijId });
+    // v6.8.0: de stand erna (de stand van vóór de partij) in het logboek.
+    const naTerug = {}; standenSnapT.forEach(d => { naTerug[d.id] = { ...(d.data() || {}) }; });
+    for (const [uid, st] of Object.entries(rec.voorStanden || {})) {
+      naTerug[uid] = { ...(naTerug[uid] || {}),
+        ...(st.rank != null ? { rank: st.rank } : {}), ...(st.partijen != null ? { partijen: st.partijen } : {}),
+        ...(st.gewonnen != null ? { gewonnen: st.gewonnen } : {}) };
+    }
+    const ledenT = (ladderT.spelerIds || []).filter(id => typeof id === 'string');
+    _logGebeurtenis(tx, ladderRef, ladderT, { soort: 'terugdraaien', door: auth.uid, partijId,
+      stand: _sorteerOpRang(ledenT, naTerug).map(u => ({ uid: u, rank: naTerug[u]?.rank ?? null,
+        partijen: naTerug[u]?.partijen || 0, gewonnen: naTerug[u]?.gewonnen || 0 })) });
     tx.update(ladderRef, {
       standVersie: FieldValue.increment(1),   // v6.6.3
       ...(uitslagGewijzigd ? { uitslagen: uitslagenNa } : {}),
@@ -2681,8 +2884,10 @@ exports.pasPuntenAan = onCall(
       tx.set(puntenCol.doc(uid), payload, { merge: true });
     });
     // v6.7.0: logboek.
+    const _stP = {}; standenSnap.forEach(d => { _stP[d.id] = d.data() || {}; });
     _logGebeurtenis(tx, ladderRef, ladderSnapT.data(), {
       soort: 'punten', door: auth.uid, uid: targetUid, score: nieuweScore, volgorde: volg,
+      stand: _standRegels(volg, _stP),   // v6.8.0
     });
     // v6.6.3: standVersie (één tegelijk) en het tijdstip, zodat Terugdraaien
     // weet dat er na een partij nog met de hand aan de punten is gezeten.
@@ -2863,6 +3068,9 @@ async function _verwerkActiviteitEenLadder(fs, ladderDoc, nu, door = 'systeem') 
   _logGebeurtenis(tx, ladderRef, _lT.data(), {
     soort: 'activiteit', door,
     verschoven: verschoven.map(v => ({ uid: v.uid, van: v.van, naar: v.naar })),
+    // v6.8.0: de stand erna, en per speler het doel van de activiteitsboekhouding.
+    stand: _standRegels(nieuweVolgorde.map(r => r.uid), standenMap),
+    doelen: Object.fromEntries(nieuweVolgorde.map(r => [r.uid, r.doel])),
   });
   batch.set(ladderRef, { laatsteActiviteitRun: nu, standVersie: FieldValue.increment(1) }, { merge: true });   // v6.6.3
 
@@ -3079,6 +3287,7 @@ exports.herstelLadderSnapshot = onCall(
     // v6.7.0: logboek.
     _logGebeurtenis(tx, ladderRef, _lT.data(), {
       soort: 'snapshot', door: auth.uid, snapshotId, label: snap.label || null,
+      stand: volgorde.map((x, i) => ({ uid: x.uid, rank: i + 1, partijen: x.partijen ?? 0, gewonnen: x.gewonnen ?? 0 })),   // v6.8.0
     });
     tx.update(ladderRef, { standVersie: FieldValue.increment(1) });   // v6.6.3
     });
@@ -3350,6 +3559,31 @@ exports.importeerBackupExtra = onCall(
       }
     }
     await commitAlsNodig(true);
+
+    // v6.8.0 (route stap 2a): de standen uit de reservekopie. Tot nu schreef de
+    // app ze zelf, buiten het logboek. Nu per ladder in één transactie op het
+    // ladderblad (standVersie), met een regel "reservekopie" in het logboek.
+    // Input: standen: { ladderId: { uid: { rank, partijen, gewonnen, ... } } }
+    const standenKopie = (data?.standen && typeof data.standen === 'object') ? data.standen : {};
+    for (const [ladderId, rijen] of Object.entries(standenKopie)) {
+      if (!rijen || typeof rijen !== 'object' || Array.isArray(rijen)) continue;
+      const ref = fs.collection('ladders').doc(ladderId);
+      const uids = Object.keys(rijen).filter(u => rijen[u] && typeof rijen[u] === 'object');
+      if (!uids.length) continue;
+      await fs.runTransaction(async (tx) => {
+        const lSnap = await tx.get(ref);
+        if (!lSnap.exists) return;
+        uids.forEach(u => tx.set(ref.collection('standen').doc(u), rijen[u]));
+        const volgorde = _sorteerOpRang(uids, rijen);
+        _logGebeurtenis(tx, ref, lSnap.data(), {
+          // Precies zoals teruggezet (ook als de kopie gaten in de nummering had).
+          soort: 'reservekopie', door: auth.uid, stand: volgorde.map(u => ({
+            uid: u, rank: rijen[u].rank ?? null, partijen: rijen[u].partijen || 0, gewonnen: rijen[u].gewonnen || 0 })),
+        });
+        tx.update(ref, { standVersie: FieldValue.increment(1) });
+      });
+      geschreven += uids.length;
+    }
     return { success: true, geschreven };
   }
 );
@@ -3464,6 +3698,7 @@ exports.verwerkToernooiStanden = onCall(
       _logGebeurtenis(tx, ladderRef, ladderSnap.data(), {
         soort: 'toernooi', door: auth.uid, toernooiId: typeof data?.toernooiId === 'string' ? data.toernooiId : null,
         volgorde: volgorde.map((r, i) => ({ uid: r.uid, rank: i + 1, partijen: r.partijen ?? 0, gewonnen: r.gewonnen ?? 0 })),
+        stand: volgorde.map((r, i) => ({ uid: r.uid, rank: i + 1, partijen: r.partijen ?? 0, gewonnen: r.gewonnen ?? 0 })),   // v6.8.0
       });
       tx.update(ladderRef, { standVersie: FieldValue.increment(1) });   // v6.6.3
     }
@@ -3531,7 +3766,8 @@ exports.resetLadderSeizoen = onCall(
     // v6.6.2: het seizoen wordt een vast begrip op het ladderblad. Alles wat
     // per seizoen telt (activiteit, toernooien) telt vanaf deze start.
     // v6.7.0: logboek.
-    _logGebeurtenis(tx, ladderRef, _lT.data(), { soort: 'seizoen', door: auth.uid, naam, volgorde });
+    _logGebeurtenis(tx, ladderRef, _lT.data(), { soort: 'seizoen', door: auth.uid, naam, volgorde,
+      stand: _standRegels(volgorde, {}, volgorde) });   // v6.8.0
     // v6.7.0 (route stap 1b): ook de uitslagenlijst, de lopende partijen en
     // de betaald-vinkjes leeg — dat deed de app tot nu zelf, vlak hiervoor.
     batch.set(ladderRef, { seizoen: { naam, start: Date.now() },

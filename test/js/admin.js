@@ -29,7 +29,7 @@ import { store, alleLadders, activeLadderId,
   huidigeBruiker, isGastProfiel } from './store.js';
 import { getLadderData, getLadderConfig, getUsers, saveUsers,
   isBeheerderRol, isCoordinatorRol, toast, meldFout, laadUitdagingen,
-  normaliseerLadderRangen, ladderIntegriteitsRapport, herstelLadderIntegriteit,
+  wijzigLadderLedenOpServer, verschuifPlekOpServer, ladderIntegriteitsRapport, herstelLadderIntegriteit,
   herstelVerbinding, leesHerstelSpoor, leesOpstartSpoor, opstartTekst } from './auth.js';
 
 // v3.0.0-11.103: gebruikersbeheer (aanmaken/verwijderen/wachtwoord-reset) loopt
@@ -353,14 +353,11 @@ async function voegSpelerToeAanLadders(ladderIds, speler, uid) {
 
       if (spelerIds.includes(uid)) continue; // al lid
 
-      // v3.0.0-11.105: spelerIds + standen in één atomaire batch, daarna normaliseren.
+      // v6.8.0 (route stap 2a): via de server — onderaan, tellers op 0, met
+      // een regel in het logboek. Tot nu schreef de app ledenlijst en stand zelf
+      // en hernummerde daarna.
+      await wijzigLadderLedenOpServer(ladderId, { erbij: [uid] });
       spelerIds.push(uid);
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'ladders', ladderId), { spelerIds }, { merge: true });
-      batch.set(doc(db, 'ladders', ladderId, 'standen', uid),
-        { rank: 9000, partijen: 0, gewonnen: 0 }); // voorlopige rang; normalisatie zet 'm achteraan
-      await batch.commit();
-      await normaliseerLadderRangen(ladderId);
 
       const idx = alleLadders.findIndex(l => l.id === ladderId);
       if (idx >= 0) {
@@ -680,7 +677,7 @@ async function saveEditPlayer() {
         const standenRef  = doc(db, 'ladders', ladder.id, 'standen', uid);
         const standenSnap = await getDoc(standenRef);
         if (standenSnap.exists()) {
-          await setDoc(standenRef, { ...standenSnap.data(), hcp });
+          await setDoc(standenRef, { hcp }, { merge: true });   // v6.8.0: alleen het veld, niet de hele regel
         }
       } catch(e) { console.warn('hcp sync standen/', ladder.id, 'mislukt:', e.code); }
     }
@@ -718,22 +715,9 @@ async function removePlayer(uid) {
       if (!(data.spelerIds || []).includes(uid)) continue;
 
       const nieuweSpelerIds    = (data.spelerIds       || []).filter(id => id !== uid);
-      // v6.7.0 (route stap 1b): zijn lopende partijen gaan via de server op
-      // "geannuleerd" (blad bewaard, regel uit de lopende lijst). Tot nu
-      // schreef dit de lopende lijst zelf.
-      for (const lp of (data.actievePartijen || [])) {
-        if (lp && lp.partijId && (lp.spelers || []).some(s => s && s.uid === uid)) {
-          await annuleerPartijOpServer(ladder.id, lp.partijId);
-        }
-      }
-      // v3.0.0-11.105: spelerIds-update + standen-delete in één atomaire batch.
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'ladders', ladder.id), {
-        spelerIds: nieuweSpelerIds,
-      }, { merge: true });
-      batch.delete(doc(db, 'ladders', ladder.id, 'standen', uid));
-      await batch.commit();
-      await normaliseerLadderRangen(ladder.id);
+      // v6.8.0 (route stap 2a): via de server — ledenlijst, stand weg, lopende
+      // partijen geannuleerd en opnieuw nummeren in één keer, met logboek.
+      await wijzigLadderLedenOpServer(ladder.id, { eraf: [uid] });
 
       ladder.spelerIds = nieuweSpelerIds;
     }
@@ -852,7 +836,7 @@ async function slaProfielHcpOp() {
         const standenRef  = doc(db, 'ladders', ladder.id, 'standen', huidigeBruiker.uid);
         const standenSnap = await getDoc(standenRef);
         if (standenSnap.exists()) {
-          await setDoc(standenRef, { ...standenSnap.data(), hcp: val });
+          await setDoc(standenRef, { hcp: val }, { merge: true });   // v6.8.0: alleen het veld
         }
       } catch(e) { console.warn('hcp sync standen/', ladder.id, 'mislukt:', e.code); }
     }
@@ -1002,12 +986,8 @@ async function removeUser(uid) {
     for (const ladder of alleLadders) {
       if (!(ladder.spelerIds || []).includes(uid)) continue;
       const nieuweSpelerIds = (ladder.spelerIds || []).filter(id => id !== uid);
-      // v3.0.0-11.105: spelerIds-update + standen-delete atomair, daarna normaliseren.
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'ladders', ladder.id), { spelerIds: nieuweSpelerIds }, { merge: true });
-      batch.delete(doc(db, 'ladders', ladder.id, 'standen', uid));
-      await batch.commit();
-      await normaliseerLadderRangen(ladder.id);
+      // v6.8.0 (route stap 2a): via de server, met logboek (zie removePlayer).
+      await wijzigLadderLedenOpServer(ladder.id, { eraf: [uid] });
       ladder.spelerIds = nieuweSpelerIds;
     }
 
@@ -1024,27 +1004,15 @@ async function removeUser(uid) {
 async function verschuifRank(uid, delta) {
   try {
     if (!activeLadderId) return;
-    // Lees huidige standen uit standen/{uid}
-    const standenSnap = await getDocs(collection(db, 'ladders', activeLadderId, 'standen'));
-    const standen = standenSnap.docs.map(d => ({ uid: d.id, ...d.data() }))
-      .sort((a, b) => (a.rank || 0) - (b.rank || 0));
-
-    const idx = standen.findIndex(s => s.uid === uid);
-    if (idx === -1) return;
-    const nieuwIdx = idx + delta;
-    if (nieuwIdx < 0 || nieuwIdx >= standen.length) return;
-
-    // Wissel de twee ranks
-    const oudeRank  = standen[idx].rank;
-    const nieuweRank = standen[nieuwIdx].rank;
-    await Promise.all([
-      setDoc(doc(db, 'ladders', activeLadderId, 'standen', standen[idx].uid),
-        { ...standen[idx], rank: nieuweRank }),
-      setDoc(doc(db, 'ladders', activeLadderId, 'standen', standen[nieuwIdx].uid),
-        { ...standen[nieuwIdx], rank: oudeRank }),
-    ]);
+    // v6.8.0 (route stap 2a): via de server — ruilt met de buur, nummert de
+    // leden opnieuw en schrijft een regel in het logboek. Tot nu ruilde de app
+    // de twee plekken zelf (en schreef daarbij de hele standregel terug).
+    await verschuifPlekOpServer(activeLadderId, uid, delta);
     renderAdmin();
-  } catch(e) { console.error('verschuifRank mislukt:', e); }
+  } catch(e) {
+    console.error('verschuifRank mislukt:', e);
+    toast('Plek verschuiven mislukt: ' + (e?.message || 'controleer je verbinding'), 7000);
+  }
 }
 
 function resetData() { toast('Reset is momenteel uitgeschakeld'); }
