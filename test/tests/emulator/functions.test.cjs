@@ -938,6 +938,71 @@ async function main() {
     await db.doc('toernooien/t_heren').delete(); await db.doc('toernooien/t_oud').delete();
   }
 
+  // ══ v6.6.3: twee partijen tegelijk — geen van beide mag verloren gaan ══
+  // Gemeten 6 dec 2026 op 6.6.2: in 8 van 8 rondes wiste de laatste schrijver
+  // het effect van de andere partij (beide spelers weer op 0 gespeeld).
+  {
+    const D = 'uid_speler_d_00000000000';
+    let goed = 0;
+    for (let ronde = 1; ronde <= 4; ronde++) {
+      await zetLadderKlaar();
+      await db.doc(`spelers/${D}`).set({ naam: 'Dirk', rol: 'speler', hcp: 10 });
+      await db.doc('ladders/mp').update({ spelerIds: [SPELER_A, SPELER_B, SPELER_C, D] });
+      await db.doc(`ladders/mp/standen/${D}`).set({ rank: 4, partijen: 0, gewonnen: 0 });
+      await db.doc('ladders/mp/partijen/p2').set({ partijId: 'p2', ladderId: 'mp', holes: HOLES, status: 'actief',
+        spelers: [{ uid: SPELER_C, naam: 'Cees', hcp: 10, partijHcp: 10 }, { uid: D, naam: 'Dirk', hcp: 10, partijHcp: 10 }],
+        matchups: [{ id: 'm1', spelerA: { uid: SPELER_C, naam: 'Cees' }, spelerB: { uid: D, naam: 'Dirk' }, hcpOntvanger: D, hcpSlagen: 0 }] });
+      const uit = await Promise.allSettled([
+        roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'p1', matchups: [{ spelerAUid: SPELER_A, spelerBUid: SPELER_B, winnaarUid: SPELER_B }] }, tokenA),
+        roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'p2', matchups: [{ spelerAUid: SPELER_C, spelerBUid: D, winnaarUid: D }] }, tokenC),
+      ]);
+      const tel = async u => (await db.doc(`ladders/mp/standen/${u}`).get()).data()?.partijen || 0;
+      const t = [await tel(SPELER_A), await tel(SPELER_B), await tel(SPELER_C), await tel(D)];
+      const plekken = [await rang(SPELER_A), await rang(SPELER_B), await rang(SPELER_C), await rang(D)].sort().join(',');
+      if (uit.every(x => x.status === 'fulfilled') && t.every(x => x === 1) && plekken === '1,2,3,4') goed++;
+    }
+    R.check('v6.6.3: twee partijen tegelijk — beide geteld, plekken 1..4 (4 rondes)', goed, 4);
+  }
+
+  // ══ v6.6.3: elke functie die de stand schrijft, gaat via standVersie ══
+  // Alleen dan botsen ze onderling en met partijen (en gaan ze één voor één).
+  {
+    await zetLadderKlaar();
+    await db.doc(`spelers/${BEHEERDER}`).set({ puntenBeheerder: true }, { merge: true });
+    const versie = async () => (await db.doc('ladders/mp').get()).data()?.standVersie ?? null;
+    const stappen = [];
+    const meet = async (naam, fn) => { const v0 = await versie(); await fn(); stappen.push(`${naam}:${(await versie() ?? 0) - (v0 ?? 0)}`); };
+    await meet('partij', () => roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'p1', matchups: matchup }, tokenA));
+    await meet('terugdraaien', () => roepAan('draaiPartijTerug', { ladderId: 'mp', partijId: 'p1' }, tokenBeh));
+    await meet('punten', () => roepAan('pasPuntenAan', { ladderId: 'mp', uid: SPELER_C, score: 999999999 }, tokenBeh));
+    await meet('activiteit', () => roepAan('verwerkActiviteitNu', { ladderId: 'mp' }, tokenBeh));
+    await meet('toernooi', () => roepAan('verwerkToernooiStanden', { ladderId: 'mp', standen: [
+      { uid: SPELER_A, rank: 1, partijen: 0, gewonnen: 0 }, { uid: SPELER_B, rank: 2, partijen: 0, gewonnen: 0 },
+      { uid: SPELER_C, rank: 3, partijen: 0, gewonnen: 0 }] }, tokenBeh));
+    const sn = await roepAan('maakLadderSnapshot', { ladderId: 'mp', label: 'proef 6.6.3' }, tokenBeh);
+    await meet('snapshot', () => roepAan('herstelLadderSnapshot', { snapshotId: sn.snapshotId }, tokenBeh));
+    await meet('seizoen', () => roepAan('resetLadderSeizoen', { ladderId: 'mp', volgorde: [SPELER_A, SPELER_B, SPELER_C] }, tokenBeh));
+    R.check('v6.6.3: elke standwijziging verhoogt standVersie met precies 1', stappen,
+      ['partij:1', 'terugdraaien:1', 'punten:1', 'activiteit:1', 'toernooi:1', 'snapshot:1', 'seizoen:1']);
+  }
+
+  // ══ v6.6.3: niet terugdraaien na punten die met de hand zijn aangepast ══
+  // Terugdraaien zet van iedereen de stand van vóór de partij terug; een
+  // handmatige aanpassing daarna zou stil verdwijnen.
+  {
+    await zetLadderKlaar();
+    await db.doc(`spelers/${BEHEERDER}`).set({ puntenBeheerder: true }, { merge: true });
+    await roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'p1', matchups: matchup }, tokenA);
+    await new Promise(r => setTimeout(r, 20));
+    await roepAan('pasPuntenAan', { ladderId: 'mp', uid: SPELER_C, score: 999999999 }, tokenBeh);
+    const voor = [await rang(SPELER_A), await rang(SPELER_B), await rang(SPELER_C)].join(',');
+    let fout = null;
+    try { await roepAan('draaiPartijTerug', { ladderId: 'mp', partijId: 'p1' }, tokenBeh); } catch (e) { fout = e; }
+    R.check('v6.6.3: terugdraaien na een handmatige puntenaanpassing wordt geweigerd', fout?.status, 'FAILED_PRECONDITION');
+    R.check('v6.6.3: de reden noemt de handmatige aanpassing', /met de hand/.test(fout?.message || ''), true);
+    R.check('v6.6.3: en de stand is niet veranderd', [await rang(SPELER_A), await rang(SPELER_B), await rang(SPELER_C)].join(','), voor);
+  }
+
   return toonRapport(R);
 }
 
