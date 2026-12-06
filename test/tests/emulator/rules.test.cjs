@@ -99,6 +99,7 @@ async function main() {
     await db.doc('ladders/mp/partijen/p_loopt').set({ partijId: 'p_loopt', status: 'actief', spelers: [{ uid: SPELER }] });
     await db.doc(`ladders/mp/partijen/p_loopt/scores/${SPELER}`).set({ holes: { '0': 4 } });
     await db.doc('ladders/mp/gebeurtenissen/g1').set({ nr: 1, soort: 'partij', op: 1 });
+    await db.doc('ladders/mp/narekenen/2026-12-07').set({ aantalVerschillen: 0, op: 1 });   // v6.9.0
   });
 
   const anon    = testEnv.unauthenticatedContext().firestore();
@@ -613,6 +614,14 @@ async function main() {
     () => speler.doc('ladders/mp/gebeurtenissen/g1').get());
   await R.magNiet('v6.7.0: logboek schrijven: niemand, ook de beheerder niet',
     () => beheer.doc('ladders/mp/gebeurtenissen/g2').set({ nr: 2 }));
+
+  // ══ v6.9.0: verslagen van het narekenen ══
+  await R.magWel('v6.9.0: narekenen lezen: de coördinator',
+    () => coord.doc('ladders/mp/narekenen/2026-12-07').get());
+  await R.magNiet('v6.9.0: narekenen lezen: een speler NIET',
+    () => speler.doc('ladders/mp/narekenen/2026-12-07').get());
+  await R.magNiet('v6.9.0: narekenen schrijven: niemand, ook de beheerder niet',
+    () => beheer.doc('ladders/mp/narekenen/2026-12-08').set({ aantalVerschillen: 0 }));
 
   await R.magNiet('onbekende collectie is dicht',
     () => speler.doc('geheimen/x').get());

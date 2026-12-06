@@ -383,6 +383,12 @@ service cloud.firestore {
         allow read:  if isCoordinator();
         allow write: if false;
       }
+      // v6.9.0: de verslagen van het narekenen (één per dag). Alleen de server
+      // schrijft; lezen de coördinator en de beheerder.
+      match /narekenen/{datum} {
+        allow read:  if isCoordinator();
+        allow write: if false;
+      }
 
       // v5.0.0 (punt 2): verwerkings-stempel per partij. Dit is de
       // idempotency-sleutel van verwerkPartijUitslag en tegelijk de

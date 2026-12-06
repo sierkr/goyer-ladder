@@ -2744,6 +2744,8 @@
 
 <!-- ==================== ADMIN ==================== -->
 <div id="page-admin" class="page">
+  <!-- v6.9.0: alleen zichtbaar als het narekenen van de stand een verschil vond. -->
+  <div id="narekenen-melding" style="display:none;margin:0 0 12px;padding:10px 12px;border-radius:8px;background:#fdecea;color:#c0392b;font-size:13px;font-weight:600"></div>
   <!-- v5.47.0: "Bekijk als gewone speler" — wens Sierk, zelfde opzet als
        MatchCheck v3.21.0. Alleen voor de beheerder (renderAdmin in js/admin.js). -->
   <div class="card" id="admin-sectie-kijkalsspeler" style="display:none">
@@ -2908,6 +2910,24 @@
           <select id="matrix-ladder-select"></select>
         </div>
         <button class="btn btn-primary btn-block" onclick="openSpelermatrix(document.getElementById('matrix-ladder-select').value)">📊 Matrix openen</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- v6.9.0 (route stap 2b): de stand narekenen uit het logboek -->
+  <div class="card" id="admin-sectie-narekenen">
+    <div class="card-header inklapbaar ingeklapt" onclick="toggleAdminKaart(this); if(window.toonNarekenen) window.toonNarekenen()">
+      <h2>Narekenen</h2>
+    </div>
+    <div class="card-collapse ingeklapt">
+      <div class="card-body">
+        <p style="font-size:13px;color:var(--mid);margin-bottom:14px">
+          Elke nacht rekent de server de stand na uit het logboek en vergelijkt
+          die met de echte stand. Een verschil betekent dat er iets buiten het
+          logboek om veranderde, of dat een partij nu anders rekent dan toen.
+        </p>
+        <div id="narekenen-resultaat" style="font-size:13px;margin-bottom:10px"></div>
+        <button class="btn btn-secondary btn-block" onclick="narekenenNuUI()">Nu narekenen</button>
       </div>
     </div>
   </div>

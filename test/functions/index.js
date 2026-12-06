@@ -1391,6 +1391,174 @@ exports.voltooiEersteLogin = onCall(
 );
 
 // ============================================================
+//  v6.9.0 (route stap 2b) — DE REKENREGELS VAN ÉÉN PARTIJ
+// ------------------------------------------------------------
+//  Letterlijk uit verwerkPartijUitslag gehaald, zodat het verwerken van een
+//  partij en het narekenen uit het logboek (narekenenLadder) dezelfde regels
+//  gebruiken en nooit uit elkaar kunnen lopen. Rekent alleen; schrijft niets.
+//  Geeft de werklijst ná de partij (plek, partijen, gewonnen per lid), de
+//  plekken ervoor, de eindstandregels, de verwerkte partijtjes, en of er
+//  niets te verschuiven was (leeg).
+// ============================================================
+function rekenPartijDoor({ leden, standen, cfg, partijSpelers, matchups, eindstand, naamVanUid = {} }) {
+  // Werklijst: huidige (publieke, dus al activiteits-gecorrigeerde) positie
+  // per speler, schoongetrokken naar 1..N.
+  let werklijst = leden.map(uid => {
+    const st = standen[uid] || {};
+    return { uid, rank: st.rank || 0, partijen: st.partijen || 0, gewonnen: st.gewonnen || 0 };
+  });
+  werklijst.sort((a, b) => {
+    const ra = a.rank > 0 ? a.rank : Infinity;
+    const rb = b.rank > 0 ? b.rank : Infinity;
+    return ra - rb || (a.uid < b.uid ? -1 : 1);
+  });
+  werklijst.forEach((s, i) => { s.rank = i + 1; });
+  const voorRankMap = {}; werklijst.forEach(s => { voorRankMap[s.uid] = s.rank; });
+
+  // ────────────────────────────────────────────────────────
+  //  v5.7.0 — TAK 2: eindstand (Amerikaantje / High-Low)
+  // ────────────────────────────────────────────────────────
+  const eindstandRegels = [];
+  if (eindstand) {
+    // v5.7.1: bij High-Low leidt de SERVER de teams af uit de spelersvolgorde
+    // in het partij-document (slot 1+2 tegen 3+4). De client stuurt alleen
+    // nog wie er won. Voorheen kwam de teamindeling van de client en werd die
+    // voor waar aangenomen — een gemanipuleerde app kon zichzelf dan in het
+    // winnende team zetten.
+    let deelnemers;
+    if (eindstand.speltype === 'highlow') {
+      const uids = (partijSpelers || []).map(sp => sp && sp.uid).filter(Boolean);
+      if (uids.length !== 4) {
+        throw new HttpsError('failed-precondition', 'High-Low vereist precies vier spelers.');
+      }
+      deelnemers = uids.map((uid, i) => ({ uid, team: i < 2 ? 0 : 1 }));
+    } else {
+      deelnemers = Array.isArray(eindstand.posities) ? eindstand.posities : [];
+    }
+
+    // Gasten tellen niet mee voor de ladder; ze houden wel hun plek in de
+    // uitslag, zodat de verschuiving van de anderen klopt.
+    const isGast = u => typeof u === 'string' && u.startsWith('gast_');
+
+    let deltas;
+    if (eindstand.speltype === 'amerikaantje') {
+      deltas = verschuivingAmerikaantje(deelnemers.map(d => d.positie));
+    } else if (eindstand.speltype === 'highlow') {
+      const w = (eindstand.winnendTeam === 0 || eindstand.winnendTeam === 1)
+        ? eindstand.winnendTeam : null;
+      deltas = verschuivingHighlow(deelnemers.map(d => d.team), w);
+    } else if (NIEUWE_SPELVORMEN.includes(eindstand.speltype)) {
+      // v5.51.0: iedereen uit de partij moet in de eindstand staan, precies
+      // één keer, en het aantal moet bij de spelvorm passen.
+      const [min, max] = SPELERS_PER_SPELVORM[eindstand.speltype];
+      const inPartij = (partijSpelers || []).map(sp => sp && sp.uid).filter(Boolean);
+      const uniek = new Set(deelnemers.map(d => d && d.uid));
+      if (inPartij.length < min || inPartij.length > max
+          || deelnemers.length !== inPartij.length || uniek.size !== inPartij.length) {
+        throw new HttpsError('invalid-argument', 'Eindstand past niet bij deze partij.');
+      }
+      deltas = verschuivingPosities(deelnemers.map(d => d.positie));
+    } else {
+      throw new HttpsError('invalid-argument', 'Onbekend speltype.');
+    }
+    if (!deltas) {
+      throw new HttpsError('invalid-argument', 'Ongeldige eindstand voor dit speltype.');
+    }
+
+    // De opgegeven spelers moeten overeenkomen met het partij-document.
+    const uitPartij = new Set((partijSpelers || []).map(sp => sp.uid));
+    for (const d of deelnemers) {
+      if (!d?.uid || !uitPartij.has(d.uid)) {
+        throw new HttpsError('invalid-argument', 'Eindstand hoort niet bij deze partij.');
+      }
+    }
+
+    const zetten = [];
+    deelnemers.forEach((d, i) => {
+      if (isGast(d.uid)) return;
+      const s = werklijst.find(x => x.uid === d.uid);
+      if (!s) return;                       // geen ladderlid (meer) -> overslaan
+      s.partijen++;
+      if (eindstand.speltype === 'amerikaantje' || NIEUWE_SPELVORMEN.includes(eindstand.speltype)) {
+        // v5.51.0: ook bij de nieuwe spelvormen is "gewonnen" = op plek 1.
+        if (winstAmerikaantje(deelnemers.map(x => x.positie))[i]) s.gewonnen++;
+      } else if (deltas[i] > 0) {
+        s.gewonnen++;
+      }
+      if (deltas[i] !== 0) zetten.push({ uid: d.uid, delta: deltas[i] });
+      eindstandRegels.push({
+        uid: d.uid,
+        naam: naamVanUid[d.uid] || d.uid,
+        positie: d.positie ?? null,
+        team: d.team ?? null,
+        delta: deltas[i],
+      });
+    });
+
+    verschuifAllemaal(werklijst, zetten);
+  }
+
+  // Verwerk elke matchup — EXACT dezelfde formules als het oude systeem.
+  const verwerkt = [];
+  for (const mu of matchups) {
+    const { spelerAUid, spelerBUid, winnaarUid } = mu || {};
+    if (!spelerAUid || !spelerBUid || !winnaarUid) continue;
+    const verliezerUid = winnaarUid === spelerAUid ? spelerBUid : spelerAUid;
+    const isGast = u => typeof u === 'string' && u.startsWith('gast_');
+    if (isGast(spelerAUid) || isGast(spelerBUid)) continue;
+    const sw = werklijst.find(s => s.uid === winnaarUid);
+    const sv = werklijst.find(s => s.uid === verliezerUid);
+    if (!sw || !sv) continue;
+
+    sw.partijen++; sv.partijen++; sw.gewonnen++;
+    const swRank = sw.rank, svRank = sv.rank;
+    const n = werklijst.length;
+    let newWrank, newVrank;
+    if (swRank > svRank) {
+      newWrank = Math.max(1, swRank - cfg.laagStijg);
+      const verschil = swRank - svRank;
+      newVrank = (cfg.verliezerNaarWinnaar && verschil <= cfg.drempel) ? swRank : svRank + cfg.laagZak;
+    } else {
+      newWrank = Math.max(1, swRank - cfg.hoogStijg);
+      newVrank = svRank + cfg.hoogZak;
+    }
+
+    // v5.1.0: begrenzen op de ladderlengte. De verliezer kon tot nu toe op
+    // positie N+1 belanden als hij al onderaan stond (svRank + zak > N).
+    // Dat viel niet op zolang er daarna toch op score werd hersorteerd en
+    // hernummerd; nu een partij alleen nog de posities verschuift, zou er
+    // een spookplek ontstaan en zou een speler zonder positie achterblijven.
+    newWrank = Math.min(n, Math.max(1, newWrank));
+    newVrank = Math.min(n, Math.max(1, newVrank));
+    // Botsen ze na het begrenzen (mogelijk bij een ladder van 2 spelers of
+    // een stijging van 0), dan wijkt de verliezer een plek: de winnaar mag
+    // nooit onder de verliezer eindigen.
+    if (newWrank === newVrank) {
+      if (newVrank < n) newVrank += 1;
+      else if (newWrank > 1) newWrank -= 1;
+    }
+    const gereserveerd = new Set([newWrank, newVrank]);
+    const beschikbaar = [];
+    for (let r = 1; r <= n; r++) if (!gereserveerd.has(r)) beschikbaar.push(r);
+    werklijst.filter(s => s.uid !== sw.uid && s.uid !== sv.uid)
+      .sort((a, b) => a.rank - b.rank)
+      .forEach((s, i) => { s.rank = beschikbaar[i]; });
+    sw.rank = newWrank; sv.rank = newVrank;
+
+    verwerkt.push({ winnaarUid, verliezerUid, spelerAUid, spelerBUid });
+  }
+  const leeg = verwerkt.length === 0 && eindstandRegels.length === 0;
+  // De positie na de matchups IS de nieuwe positie. Geen hersortering op
+  // score meer nodig, want er komt niets meer bovenop.
+  // v6.2.0: behalve "zonder partijen onderaan", als die voor deze ladder aan staat.
+  if (!leeg) {
+    zonderPartijenOnderaan([...werklijst].sort((a, b) => a.rank - b.rank), cfg.zonderPartijenOnderaan === true)
+      .forEach((s, i) => { s.rank = i + 1; });
+  }
+  return { werklijst, voorRankMap, eindstandRegels, verwerkt, leeg };
+}
+
+// ============================================================
 //  UITSLAGVALIDATIE — v5.0.0 (punt 2)
 // ------------------------------------------------------------
 //  WAT ER MIS WAS (v4.2.0): verwerkPartijUitslag controleerde alleen "zit je
@@ -1847,6 +2015,17 @@ exports.verwerkPartijUitslag = onCall(
         },
         leden: (ladderT.spelerIds || []).filter(id => typeof id === 'string'),
         ...(stand ? { stand } : {}),
+        // v6.9.0: de invoer zelf, in de volgorde waarin de server hem verwerkte —
+        // zo kan het narekenen deze partij precies zo opnieuw uitrekenen.
+        invoer: {
+          matchups: matchups.map(mu => ({ spelerAUid: mu.spelerAUid, spelerBUid: mu.spelerBUid, winnaarUid: mu.winnaarUid })),
+          eindstand: eindstand ? {
+            speltype: eindstand.speltype ?? null,
+            ...(Array.isArray(eindstand.posities) ? { posities: eindstand.posities.map(d => ({ uid: d?.uid ?? null, positie: d?.positie ?? null })) } : {}),
+            ...(eindstand.winnendTeam !== undefined ? { winnendTeam: eindstand.winnendTeam } : {}),
+          } : null,
+          spelers: (partijT.spelers || []).map(sp => sp && sp.uid).filter(Boolean),
+        },
       });
       tx.update(ladderRef, upd);
       return uitslag;
@@ -1857,153 +2036,13 @@ exports.verwerkPartijUitslag = onCall(
       return { nietMeegeteld: true };
     }
 
-    // Werklijst: huidige (publieke, dus al activiteits-gecorrigeerde) positie
-    // per speler, schoongetrokken naar 1..N.
-    let werklijst = spelerIds.map(uid => {
-      const st = standenMap[uid] || {};
-      return { uid, rank: st.rank || 0, partijen: st.partijen || 0, gewonnen: st.gewonnen || 0 };
+    // v6.9.0: de rekenregels staan in rekenPartijDoor() — dezelfde als het
+    // narekenen uit het logboek gebruikt.
+    const { werklijst, voorRankMap, eindstandRegels, verwerkt, leeg } = rekenPartijDoor({
+      leden: spelerIds, standen: standenMap, cfg, partijSpelers: partij.spelers || [],
+      matchups, eindstand, naamVanUid,
     });
-    werklijst.sort((a, b) => {
-      const ra = a.rank > 0 ? a.rank : Infinity;
-      const rb = b.rank > 0 ? b.rank : Infinity;
-      return ra - rb || (a.uid < b.uid ? -1 : 1);
-    });
-    werklijst.forEach((s, i) => { s.rank = i + 1; });
-    const voorRankMap = {}; werklijst.forEach(s => { voorRankMap[s.uid] = s.rank; });
-
-    // ────────────────────────────────────────────────────────
-    //  v5.7.0 — TAK 2: eindstand (Amerikaantje / High-Low)
-    // ────────────────────────────────────────────────────────
-    const eindstandRegels = [];
-    if (eindstand) {
-      // v5.7.1: bij High-Low leidt de SERVER de teams af uit de spelersvolgorde
-      // in het partij-document (slot 1+2 tegen 3+4). De client stuurt alleen
-      // nog wie er won. Voorheen kwam de teamindeling van de client en werd die
-      // voor waar aangenomen — een gemanipuleerde app kon zichzelf dan in het
-      // winnende team zetten.
-      let deelnemers;
-      if (eindstand.speltype === 'highlow') {
-        const uids = (partij.spelers || []).map(sp => sp && sp.uid).filter(Boolean);
-        if (uids.length !== 4) {
-          throw new HttpsError('failed-precondition', 'High-Low vereist precies vier spelers.');
-        }
-        deelnemers = uids.map((uid, i) => ({ uid, team: i < 2 ? 0 : 1 }));
-      } else {
-        deelnemers = Array.isArray(eindstand.posities) ? eindstand.posities : [];
-      }
-
-      // Gasten tellen niet mee voor de ladder; ze houden wel hun plek in de
-      // uitslag, zodat de verschuiving van de anderen klopt.
-      const isGast = u => typeof u === 'string' && u.startsWith('gast_');
-
-      let deltas;
-      if (eindstand.speltype === 'amerikaantje') {
-        deltas = verschuivingAmerikaantje(deelnemers.map(d => d.positie));
-      } else if (eindstand.speltype === 'highlow') {
-        const w = (eindstand.winnendTeam === 0 || eindstand.winnendTeam === 1)
-          ? eindstand.winnendTeam : null;
-        deltas = verschuivingHighlow(deelnemers.map(d => d.team), w);
-      } else if (NIEUWE_SPELVORMEN.includes(eindstand.speltype)) {
-        // v5.51.0: iedereen uit de partij moet in de eindstand staan, precies
-        // één keer, en het aantal moet bij de spelvorm passen.
-        const [min, max] = SPELERS_PER_SPELVORM[eindstand.speltype];
-        const inPartij = (partij.spelers || []).map(sp => sp && sp.uid).filter(Boolean);
-        const uniek = new Set(deelnemers.map(d => d && d.uid));
-        if (inPartij.length < min || inPartij.length > max
-            || deelnemers.length !== inPartij.length || uniek.size !== inPartij.length) {
-          throw new HttpsError('invalid-argument', 'Eindstand past niet bij deze partij.');
-        }
-        deltas = verschuivingPosities(deelnemers.map(d => d.positie));
-      } else {
-        throw new HttpsError('invalid-argument', 'Onbekend speltype.');
-      }
-      if (!deltas) {
-        throw new HttpsError('invalid-argument', 'Ongeldige eindstand voor dit speltype.');
-      }
-
-      // De opgegeven spelers moeten overeenkomen met het partij-document.
-      const uitPartij = new Set((partij.spelers || []).map(sp => sp.uid));
-      for (const d of deelnemers) {
-        if (!d?.uid || !uitPartij.has(d.uid)) {
-          throw new HttpsError('invalid-argument', 'Eindstand hoort niet bij deze partij.');
-        }
-      }
-
-      const zetten = [];
-      deelnemers.forEach((d, i) => {
-        if (isGast(d.uid)) return;
-        const s = werklijst.find(x => x.uid === d.uid);
-        if (!s) return;                       // geen ladderlid (meer) -> overslaan
-        s.partijen++;
-        if (eindstand.speltype === 'amerikaantje' || NIEUWE_SPELVORMEN.includes(eindstand.speltype)) {
-          // v5.51.0: ook bij de nieuwe spelvormen is "gewonnen" = op plek 1.
-          if (winstAmerikaantje(deelnemers.map(x => x.positie))[i]) s.gewonnen++;
-        } else if (deltas[i] > 0) {
-          s.gewonnen++;
-        }
-        if (deltas[i] !== 0) zetten.push({ uid: d.uid, delta: deltas[i] });
-        eindstandRegels.push({
-          uid: d.uid,
-          naam: naamVanUid[d.uid] || d.uid,
-          positie: d.positie ?? null,
-          team: d.team ?? null,
-          delta: deltas[i],
-        });
-      });
-
-      verschuifAllemaal(werklijst, zetten);
-    }
-
-    // Verwerk elke matchup — EXACT dezelfde formules als het oude systeem.
-    const verwerkt = [];
-    for (const mu of matchups) {
-      const { spelerAUid, spelerBUid, winnaarUid } = mu || {};
-      if (!spelerAUid || !spelerBUid || !winnaarUid) continue;
-      const verliezerUid = winnaarUid === spelerAUid ? spelerBUid : spelerAUid;
-      const isGast = u => typeof u === 'string' && u.startsWith('gast_');
-      if (isGast(spelerAUid) || isGast(spelerBUid)) continue;
-      const sw = werklijst.find(s => s.uid === winnaarUid);
-      const sv = werklijst.find(s => s.uid === verliezerUid);
-      if (!sw || !sv) continue;
-
-      sw.partijen++; sv.partijen++; sw.gewonnen++;
-      const swRank = sw.rank, svRank = sv.rank;
-      const n = werklijst.length;
-      let newWrank, newVrank;
-      if (swRank > svRank) {
-        newWrank = Math.max(1, swRank - cfg.laagStijg);
-        const verschil = swRank - svRank;
-        newVrank = (cfg.verliezerNaarWinnaar && verschil <= cfg.drempel) ? swRank : svRank + cfg.laagZak;
-      } else {
-        newWrank = Math.max(1, swRank - cfg.hoogStijg);
-        newVrank = svRank + cfg.hoogZak;
-      }
-
-      // v5.1.0: begrenzen op de ladderlengte. De verliezer kon tot nu toe op
-      // positie N+1 belanden als hij al onderaan stond (svRank + zak > N).
-      // Dat viel niet op zolang er daarna toch op score werd hersorteerd en
-      // hernummerd; nu een partij alleen nog de posities verschuift, zou er
-      // een spookplek ontstaan en zou een speler zonder positie achterblijven.
-      newWrank = Math.min(n, Math.max(1, newWrank));
-      newVrank = Math.min(n, Math.max(1, newVrank));
-      // Botsen ze na het begrenzen (mogelijk bij een ladder van 2 spelers of
-      // een stijging van 0), dan wijkt de verliezer een plek: de winnaar mag
-      // nooit onder de verliezer eindigen.
-      if (newWrank === newVrank) {
-        if (newVrank < n) newVrank += 1;
-        else if (newWrank > 1) newWrank -= 1;
-      }
-      const gereserveerd = new Set([newWrank, newVrank]);
-      const beschikbaar = [];
-      for (let r = 1; r <= n; r++) if (!gereserveerd.has(r)) beschikbaar.push(r);
-      werklijst.filter(s => s.uid !== sw.uid && s.uid !== sv.uid)
-        .sort((a, b) => a.rank - b.rank)
-        .forEach((s, i) => { s.rank = beschikbaar[i]; });
-      sw.rank = newWrank; sv.rank = newVrank;
-
-      verwerkt.push({ winnaarUid, verliezerUid, spelerAUid, spelerBUid });
-    }
-    if (verwerkt.length === 0 && eindstandRegels.length === 0) {
+    if (leeg) {
       // v6.7.0: niets te verschuiven (alles overgeslagen, of alleen gasten) —
       // de partij wordt wel afgesloten.
       sluitAf({ teltMee: true, standGewijzigd: false });
@@ -2029,11 +2068,7 @@ exports.verwerkPartijUitslag = onCall(
     // v6.6.3: puntenVoorSnap is hierboven in de transactie gelezen.
     const puntenVoor = {}; puntenVoorSnap.forEach(d => { puntenVoor[d.id] = d.data(); });
 
-    // De positie na de matchups IS de nieuwe positie. Geen hersortering op
-    // score meer nodig, want er komt niets meer bovenop.
-    // v6.2.0: behalve "zonder partijen onderaan", als die voor deze ladder aan staat.
-    zonderPartijenOnderaan([...werklijst].sort((a, b) => a.rank - b.rank), cfg.zonderPartijenOnderaan === true)
-      .forEach((s, i) => { s.rank = i + 1; });
+    // (v6.9.0: "zonder partijen onderaan" past rekenPartijDoor() al toe.)
     const scores = werklijst.map(s => ({
       uid: s.uid,
       score: scoreVoorPositie(s.rank),
@@ -2896,6 +2931,149 @@ exports.pasPuntenAan = onCall(
     });
 
     return { success: true, nieuwePositie: volgorde.indexOf(targetUid) + 1 };
+  }
+);
+
+// ============================================================
+//  v6.9.0 (route stap 2b) — DE STAND NAREKENEN UIT HET LOGBOEK
+// ------------------------------------------------------------
+//  Begint bij de eerste logboekregel die de hele stand draagt (sinds 6.8.0
+//  doet elke regel dat) en loopt daarna alle regels in volgorde langs:
+//   - een partij die de stand veranderde: opnieuw uitrekenen met dezelfde
+//     rekenregels (rekenPartijDoor), de ladderregels en leden van dat moment,
+//     en vergelijken met de stand die de server toen opschreef;
+//   - elke andere regel met een stand (activiteit, toernooi, snapshot,
+//     seizoen, leden, plek, herstel, reservekopie, punten, terugdraaien):
+//     die stand overnemen;
+//   - aan het eind: de nagerekende stand tegen de echte standen.
+//  Een verschil betekent: iets veranderde buiten het logboek om, of een partij
+//  rekent nu anders dan toen. Nog niets hangt hiervan af (stap 2b).
+// ============================================================
+function _standNaarKaart(stand) {
+  const k = {};
+  (stand || []).forEach(r => { if (r && r.uid) k[r.uid] = { rank: r.rank ?? null, partijen: r.partijen || 0, gewonnen: r.gewonnen || 0 }; });
+  return k;
+}
+function _vergelijkStand(waar, verwacht, kreeg, leden, uit) {
+  const uids = leden ? leden : [...new Set([...Object.keys(verwacht), ...Object.keys(kreeg)])];
+  for (const uid of uids) {
+    const a = verwacht[uid] || null, b = kreeg[uid] || null;
+    const zelfde = a && b && a.rank === b.rank && a.partijen === b.partijen && a.gewonnen === b.gewonnen;
+    if (!zelfde) uit.push({ waar, uid, verwacht: a, nagerekend: b });
+  }
+}
+// De invoer van een partijregel; voor regels van vóór 6.9.0 afgeleid uit de
+// uitslag (matchplay en plekken-eindstanden). Kan het niet, dan null.
+function _invoerVan(g) {
+  if (g.invoer) return g.invoer;
+  if (Array.isArray(g.eindstand) && g.eindstand.length) {
+    if (g.eindstand.some(r => r.team !== undefined)) return null;   // High-Low: wie won staat er niet in
+    return { matchups: [], eindstand: { speltype: g.speltype, posities: g.eindstand.map(r => ({ uid: r.uid, positie: r.positie })) },
+             spelers: g.eindstand.map(r => r.uid) };
+  }
+  if (Array.isArray(g.matchupUids)) {
+    return { matchups: g.matchupUids.map(m => ({ spelerAUid: m.a, spelerBUid: m.b, winnaarUid: m.winnaar })), eindstand: null,
+             spelers: [...new Set(g.matchupUids.flatMap(m => [m.a, m.b]))] };
+  }
+  return null;
+}
+function narekenenUitLogboek(gebeurtenissen, standenNu, ledenNu) {
+  const regels = [...gebeurtenissen].sort((a, b) => (a.nr - b.nr) || ((a.op || 0) - (b.op || 0)));
+  const verschillen = [];
+  let staat = null, beginNr = null, nagerekend = 0, overgenomen = 0;
+  for (const g of regels) {
+    if (staat === null) {
+      if (Array.isArray(g.stand)) { staat = _standNaarKaart(g.stand); beginNr = g.nr; }
+      continue;
+    }
+    if (g.soort === 'partij') {
+      if (!g.standGewijzigd || g.teltMee === false) continue;
+      const inv = _invoerVan(g);
+      if (!inv || !g.regels || !Array.isArray(g.leden)) {
+        if (Array.isArray(g.stand)) { staat = { ...staat, ..._standNaarKaart(g.stand) }; overgenomen++; }
+        continue;
+      }
+      let uitkomst;
+      try {
+        uitkomst = rekenPartijDoor({
+          leden: g.leden, standen: staat, cfg: { ...DEFAULT_LADDER_CONFIG, ...g.regels },
+          partijSpelers: (inv.spelers || []).map(uid => ({ uid })),
+          matchups: inv.matchups || [], eindstand: inv.eindstand || null,
+        });
+      } catch (e) {
+        verschillen.push({ waar: `partij ${g.partijId || '?'} (nr ${g.nr})`, fout: String(e?.message || e) });
+        if (Array.isArray(g.stand)) staat = { ...staat, ..._standNaarKaart(g.stand) };
+        continue;
+      }
+      const na = {};
+      uitkomst.werklijst.forEach(x => { na[x.uid] = { rank: x.rank, partijen: x.partijen, gewonnen: x.gewonnen }; });
+      if (Array.isArray(g.stand)) _vergelijkStand(`partij ${g.partijId || '?'} (nr ${g.nr})`, _standNaarKaart(g.stand), na, null, verschillen);
+      staat = na;
+      nagerekend++;
+    } else if (Array.isArray(g.stand)) {
+      // Aanvullen, niet vervangen: een toernooiregel kan een deel van de leden
+      // bevatten (zoals de server dan ook alleen die standen schrijft).
+      staat = { ...staat, ..._standNaarKaart(g.stand) };
+      overgenomen++;
+    }
+  }
+  if (staat !== null) {
+    const echt = {};
+    Object.entries(standenNu || {}).forEach(([uid, d]) => {
+      echt[uid] = { rank: d?.rank ?? null, partijen: d?.partijen || 0, gewonnen: d?.gewonnen || 0 };
+    });
+    _vergelijkStand('nu', staat, echt, ledenNu, verschillen);
+  }
+  return { begonnen: staat !== null, beginNr, regels: regels.length, nagerekend, overgenomen, verschillen };
+}
+
+async function _narekenenLadder(fs, ladderId, door) {
+  const ladderRef = fs.collection('ladders').doc(ladderId);
+  const [lSnap, gSnap, sSnap] = await Promise.all([
+    ladderRef.get(), ladderRef.collection('gebeurtenissen').get(), ladderRef.collection('standen').get(),
+  ]);
+  if (!lSnap.exists) return null;
+  const standen = {}; sSnap.forEach(d => { standen[d.id] = d.data() || {}; });
+  const leden = ((lSnap.data() || {}).spelerIds || []).filter(id => typeof id === 'string');
+  const uitkomst = narekenenUitLogboek(gSnap.docs.map(d => d.data() || {}), standen, leden);
+  const nu = Date.now();
+  const datum = new Date(nu).toLocaleDateString('sv-SE', { timeZone: 'Europe/Amsterdam' });   // 2026-12-07
+  const verslag = {
+    ladderId, op: nu, datum, door, standVersie: (lSnap.data() || {}).standVersie ?? null,
+    ...uitkomst, verschillen: uitkomst.verschillen.slice(0, 200), aantalVerschillen: uitkomst.verschillen.length,
+  };
+  await ladderRef.collection('narekenen').doc(datum).set(verslag);
+  return verslag;
+}
+
+// Elke nacht om 03:30, voor elke ladder (live en test).
+exports.narekenenNachtelijk = onSchedule(
+  { region: 'europe-west1', schedule: 'every day 03:30', timeZone: 'Europe/Amsterdam', timeoutSeconds: 300 },
+  async () => {
+    for (const isTest of [false, true]) {
+      const fs = fsVoor(isTest);
+      let laddersSnap;
+      try { laddersSnap = await fs.collection('ladders').get(); }
+      catch (e) { console.error('narekenenNachtelijk: ladders ophalen mislukt', isTest ? '(test)' : '', e); continue; }
+      for (const d of laddersSnap.docs) {
+        try {
+          const v = await _narekenenLadder(fs, d.id, 'nacht');
+          console.log('narekenen', isTest ? '(test)' : '', d.id, v ? `${v.aantalVerschillen} verschil(len), ${v.nagerekend} partijen nagerekend` : 'geen ladder');
+        } catch (e) { console.error('narekenen mislukt voor', d.id, e); }
+      }
+    }
+  }
+);
+
+// Op verzoek (Beheer › Narekenen, en de proeven). Alleen de coördinator.
+exports.narekenenNu = onCall(
+  { region: 'europe-west1', timeoutSeconds: 120 },
+  async (request) => {
+    const { auth, ladderId, fs, isCoord } = await _partijContext(request);
+    if (!isCoord) throw new HttpsError('permission-denied', 'Alleen een coördinator of beheerder mag dit doen.');
+    const v = await _narekenenLadder(fs, ladderId, auth.uid);
+    if (!v) throw new HttpsError('not-found', 'Ladder niet gevonden.');
+    return { success: true, verslag: v };
   }
 );
 

@@ -26,7 +26,7 @@ import { annuleerPartijOpServer } from './scores.js';   // v6.7.0
 // Hij verwijdert uitsluitend accounts ZONDER profiel; die veiligheidsklep is
 // precies waarom het profiel er eerst af moet.
 import { store, alleLadders, activeLadderId,
-  huidigeBruiker, isGastProfiel } from './store.js';
+  huidigeBruiker, isGastProfiel, _usersCache } from './store.js';
 import { getLadderData, getLadderConfig, getUsers, saveUsers,
   isBeheerderRol, isCoordinatorRol, toast, meldFout, laadUitdagingen,
   wijzigLadderLedenOpServer, verschuifPlekOpServer, ladderIntegriteitsRapport, herstelLadderIntegriteit,
@@ -67,6 +67,10 @@ import { initApp } from './auth.js';
 function renderAdmin() {
   const isBeheerder = isBeheerderRol();
   const isCoord     = isCoordinatorRol();
+  // v6.9.0: de kaart Narekenen en de melding zijn voor de coördinator.
+  const nrk = document.getElementById('admin-sectie-narekenen');
+  if (nrk) nrk.style.display = isCoord ? '' : 'none';
+  controleerNarekenenMelding();
 
   // v5.47.0: 'admin-sectie-kijkalsspeler' erbij — "Bekijk als gewone speler"
   // is alleen voor de beheerder, niet voor een coordinator.
@@ -1206,6 +1210,87 @@ async function herstelLadderIntegriteitUI() {
 }
 
 window.vulIntegriteitSelect = vulIntegriteitSelect;
+
+// ============================================================
+//  v6.9.0 (route stap 2b) — NAREKENEN
+//  Elke nacht rekent de server de stand na uit het logboek (narekenenNachtelijk)
+//  en bewaart een verslag per dag in ladders/{id}/narekenen. Hier: het laatste
+//  verslag per ladder, en de knop "Nu narekenen". Vond het narekenen een
+//  verschil, dan staat er een melding bovenaan Beheer.
+// ============================================================
+const _narekenenNuFn = httpsCallable(functions, 'narekenenNu');
+
+async function _laatsteVerslagen() {
+  const { collection: col, getDocs: gd, query: q, orderBy: ob, limit: lim } =
+    await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js');
+  const uit = [];
+  for (const l of alleLadders) {
+    try {
+      const snap = await gd(q(col(db, 'ladders', l.id, 'narekenen'), ob('op', 'desc'), lim(1)));
+      uit.push({ ladder: l, verslag: snap.empty ? null : snap.docs[0].data() });
+    } catch (e) { uit.push({ ladder: l, verslag: null, fout: e?.code || String(e) }); }
+  }
+  return uit;
+}
+
+function _naamVanUid(uid) {
+  return (_usersCache || []).find(u => u.uid === uid)?.naam || uid;
+}
+
+function _verslagRegel(l, v) {
+  const naam = esc(l.naam || l.id);
+  if (!v) return `<div style="padding:6px 0;border-bottom:1px solid var(--border)"><strong>${naam}</strong> — nog niet nagerekend</div>`;
+  const wanneer = new Date(v.op).toLocaleString('nl-NL', { timeZone: 'Europe/Amsterdam', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' });
+  if (!v.begonnen) return `<div style="padding:6px 0;border-bottom:1px solid var(--border)"><strong>${naam}</strong> — nog geen logboek met een volledige stand (${esc(wanneer)})</div>`;
+  if (!v.aantalVerschillen) {
+    return `<div style="padding:6px 0;border-bottom:1px solid var(--border)"><strong>${naam}</strong> — <span style="color:#1d7a3d">geen verschil</span>
+      <span style="color:var(--light)">(${esc(wanneer)}, ${v.nagerekend} ${v.nagerekend === 1 ? 'partij' : 'partijen'} nagerekend)</span></div>`;
+  }
+  const lijst = (v.verschillen || []).slice(0, 8).map(d => d.fout
+    ? `${esc(d.waar)}: ${esc(d.fout)}`
+    : `${esc(d.waar === 'nu' ? 'nu' : d.waar)}: ${esc(_naamVanUid(d.uid))} — staat op ${d.verwacht ? d.verwacht.rank : 'geen plek'}, nagerekend ${d.nagerekend ? d.nagerekend.rank : 'geen plek'}`
+  ).join('<br>');
+  return `<div style="padding:6px 0;border-bottom:1px solid var(--border)"><strong>${naam}</strong> — <span style="color:#c0392b">${v.aantalVerschillen} ${v.aantalVerschillen === 1 ? 'verschil' : 'verschillen'}</span>
+    <span style="color:var(--light)">(${esc(wanneer)})</span><div style="font-size:12px;color:var(--mid);margin-top:4px">${lijst}</div></div>`;
+}
+
+async function toonNarekenen() {
+  const uit = document.getElementById('narekenen-resultaat');
+  if (!uit) return;
+  uit.innerHTML = '<span style="color:var(--mid)">Laden…</span>';
+  const verslagen = await _laatsteVerslagen();
+  uit.innerHTML = verslagen.map(x => _verslagRegel(x.ladder, x.verslag)).join('') || 'Geen ladders.';
+  _toonNarekenenMelding(verslagen);
+}
+
+function _toonNarekenenMelding(verslagen) {
+  const m = document.getElementById('narekenen-melding');
+  if (!m) return;
+  const fout = verslagen.filter(x => x.verslag && x.verslag.aantalVerschillen > 0);
+  if (!fout.length) { m.style.display = 'none'; m.textContent = ''; return; }
+  m.textContent = 'Narekenen vond een verschil in de stand: ' + fout.map(x => x.ladder.naam || x.ladder.id).join(', ')
+    + '. Zie de kaart Narekenen hieronder.';
+  m.style.display = '';
+}
+
+async function narekenenNuUI() {
+  const uit = document.getElementById('narekenen-resultaat');
+  if (uit) uit.innerHTML = '<span style="color:var(--mid)">Bezig met narekenen…</span>';
+  for (const l of alleLadders) {
+    try { await _narekenenNuFn({ ladderId: l.id, isTest: IS_TEST }); }
+    catch (e) { console.error('narekenen mislukt voor', l.id, e); }
+  }
+  await toonNarekenen();
+}
+
+// De melding bovenaan Beheer: bij het openen van Beheer (alleen de coördinator).
+async function controleerNarekenenMelding() {
+  if (!isCoordinatorRol()) return;
+  try { _toonNarekenenMelding(await _laatsteVerslagen()); } catch (_) { /* niets tonen */ }
+}
+
+window.toonNarekenen = toonNarekenen;
+window.narekenenNuUI = narekenenNuUI;
 window.controleerLadderIntegriteit = controleerLadderIntegriteit;
 window.herstelLadderIntegriteitUI = herstelLadderIntegriteitUI;
 

@@ -1586,6 +1586,56 @@ test.describe.serial('Spelvormen', () => {
   });
 
   // ============================================================
+  //  v6.9.0 (route stap 2b) — NAREKENEN IN BEHEER
+  // ------------------------------------------------------------
+  //  Op een eigen proefladder: de coördinator vinkt iemand aan (dat geeft een
+  //  logboekregel met de stand), tikt op "Nu narekenen" en ziet "geen
+  //  verschil". Daarna verandert de stand buiten het logboek om: dan "1
+  //  verschil" en een melding bovenaan Beheer.
+  // ============================================================
+  test('NAREKENEN: Beheer toont "geen verschil", en een verschil als de stand buiten het logboek verandert', async ({ page }) => {
+    test.setTimeout(180000);
+    page.on('dialog', d => d.accept());
+    const uidVan = async naam => (await beheerDb.collection('spelers').where('naam', '==', naam).get()).docs[0].id;
+    const anna = await uidVan('Anna Speler'), bram = await uidVan('Bram Speler'), cees = await uidVan('Cees Speler');
+    const L = 'narekenproef';
+    await beheerDb.doc(`ladders/${L}`).set({ naam: 'Narekenproef', spelerIds: [anna, bram], uitslagen: [], actievePartijen: [],
+      config: { laagStijg: 4, laagZak: 2, hoogStijg: 1, hoogZak: 1 } });
+    await beheerDb.doc(`ladders/${L}/standen/${anna}`).set({ rank: 1, partijen: 0, gewonnen: 0 });
+    await beheerDb.doc(`ladders/${L}/standen/${bram}`).set({ rank: 2, partijen: 0, gewonnen: 0 });
+    const regel = page.locator('#narekenen-resultaat div', { hasText: 'Narekenproef' });
+    try {
+      await inloggen(page, 'coord');
+      await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+      await page.click('#nav-admin-btn');
+      await page.click('#admin-sectie-ladders .card-header');
+      const rij = page.locator('#admin-ladders-list .admin-row', { hasText: 'Narekenproef' });
+      await expect(rij).toBeVisible({ timeout: 20000 });
+      await rij.locator('button:has-text("Beheren")').click();
+      await page.click('#ladder-beheren-knoppen button:has-text("Spelers")');
+      await expect(page.locator('#modal-ladder-spelers')).toHaveClass(/open/, { timeout: 15000 });
+      await page.locator(`#ladder-spelers-lijst input[type=checkbox][value="${cees}"]`).check();
+      await page.click('#modal-ladder-spelers button:has-text("Opslaan")');
+      await expect.poll(async () => ((await beheerDb.doc(`ladders/${L}`).get()).data()?.spelerIds || []).length, { timeout: 20000 }).toBe(3);
+
+      await page.click('#admin-sectie-narekenen .card-header');
+      await page.click('#admin-sectie-narekenen button:has-text("Nu narekenen")');
+      await expect(regel, 'de proefladder: geen verschil').toContainText('geen verschil', { timeout: 30000 });
+      await expect(page.locator('#narekenen-melding')).toBeHidden();
+
+      // Buiten het logboek om: Bram op plek 1.
+      await beheerDb.doc(`ladders/${L}/standen/${bram}`).update({ rank: 1 });
+      await beheerDb.doc(`ladders/${L}/standen/${anna}`).update({ rank: 2 });
+      await page.click('#admin-sectie-narekenen button:has-text("Nu narekenen")');
+      await expect(regel, 'nu wel een verschil').toContainText('2 verschillen', { timeout: 30000 });
+      await expect(regel).toContainText('Bram Speler');
+      await expect(page.locator('#narekenen-melding'), 'en een melding bovenaan Beheer').toContainText('Narekenproef');
+    } finally {
+      await beheerDb.recursiveDelete(beheerDb.doc(`ladders/${L}`));
+    }
+  });
+
+  // ============================================================
   //  v6.5.7 (punt B en C) — TERUGZETTEN: EERST ZIEN WIE ER VERSCHUIFT
   // ------------------------------------------------------------
   //  Sierk, 5 dec 2026: "wat heb ik aan snapshots als die niet werken". Hij
