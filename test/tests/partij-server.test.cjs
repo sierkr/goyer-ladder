@@ -92,5 +92,19 @@ module.exports = (async () => {
   }
   check('geen schrijfactie op standen behalve het eigen hcp-veld', standGevonden, []);
 
+  console.log('\n══ v6.10.0: LADDERBEHEER SCHRIJFT NIET MEER ZELF ══\n');
+  // Deze functies gaan sinds 6.10.0 via de server (route stap 4a); in hun
+  // eigen code mag geen schrijfactie meer staan.
+  const ladderbeheer = [['js/archief.js', 'bevestigNieuwSeizoen'], ['js/archief.js', 'verwijderArchiefSeizoen'],
+    ['js/beheer.js', 'maakNieuweLadder'], ['js/beheer.js', 'verschuifLadder'], ['js/beheer.js', 'verwijderLadder'],
+    ['js/beheer.js', 'slaSnapshotOp'], ['js/beheer.js', 'zetBackupTerug'], ['js/ladder.js', '_slaBetaaldOp']];
+  for (const [f, naam] of ladderbeheer) {
+    const m = lees(f).match(new RegExp(`^(?:export )?async function ${naam}\\([\\s\\S]*?\\n\\}`, 'm'));
+    const lichaam = m ? m[0].split('\n').filter(r => !r.trim().startsWith('//')).join('\n') : null;
+    check(`${naam} bestaat`, !!lichaam, true);
+    if (lichaam) check(`${naam} schrijft niet zelf`, schrijf.test(lichaam), false);
+  }
+  check('de snapshot-terugval in de app is weg', /_slaSnapshotClientOp/.test(lees('js/beheer.js')), false);
+
   return staat;
 })();

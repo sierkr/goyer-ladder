@@ -18,6 +18,10 @@ const _importeerExtraFn      = httpsCallable(functions, 'importeerBackupExtra');
 // v5.2.1 — onderhoudsfuncties die ook de afgeschermde collecties opruimen.
 const _resetSeizoenFn        = httpsCallable(functions, 'resetLadderSeizoen');
 const _verwijderLadderFn     = httpsCallable(functions, 'verwijderLadderVolledig');
+// v6.10.0 (route stap 4a): ladderbeheer via de server.
+const _maakLadderFn          = httpsCallable(functions, 'maakLadder');
+const _zetLadderVolgordeFn   = httpsCallable(functions, 'zetLadderVolgorde');
+const _zetReservekopieFn     = httpsCallable(functions, 'zetReservekopieTerug');
 // Lokale cache van de zojuist geladen punten voor de open Spelers-modal,
 // gebruikt voor de live positie-preview terwijl je typt (geen extra reads).
 let _puntenModalScores = {}; // uid -> score
@@ -480,16 +484,9 @@ async function maakNieuweLadder() {
     toast('Een ladder met deze naam bestaat al'); return;
   }
   const id = naam.toLowerCase().replace(/[^a-z0-9]/g, '_') + '_' + Date.now();
-  const nieuweData = {
-    naam,
-    type,
-    spelerIds: [],
-    config: { ...DEFAULT_LADDER_CONFIG },
-    actievePartijen: [],
-    uitslagen: [],
-  };
-
-    await setDoc(doc(db, 'ladders', id), nieuweData);
+  // v6.10.0 (route stap 4a): via de server (coördinator), met de
+  // standaardinstellingen. Tot nu schreef de app het ladderblad zelf.
+  await _maakLadderFn({ isTest: IS_TEST, id, naam, type });
   alleLadders.push({ id, naam, spelerIds: [], type });
   closeModal('modal-nieuwe-ladder');
   renderAdminLadders();
@@ -506,7 +503,7 @@ async function verschuifLadder(idx, delta) {
   [alleLadders[idx], alleLadders[nieuwIdx]] = [alleLadders[nieuwIdx], alleLadders[idx]];
   // Sla volgorde op in Firestore
   const volgorde = alleLadders.map(l => l.id);
-  await setDoc(doc(db, 'ladder', 'ladderVolgorde'), { volgorde });
+  await _zetLadderVolgordeFn({ isTest: IS_TEST, volgorde });   // v6.10.0: via de server
   renderAdminLadders();
   laadInviteStatus();
   } catch(e) { console.error('verschuifLadder mislukt:', e); }
@@ -526,8 +523,11 @@ async function verwijderLadder(ladderId) {
     const res = await _verwijderLadderFn({ ladderId, isTest: IS_TEST });
     console.info('Ladder verwijderd, opgeruimde documenten:', res?.data?.opgeruimd ?? 0);
   } catch (e) {
-    console.warn('Volledig verwijderen mislukt, val terug op alleen het ladderdocument:', e?.message || e);
-    await deleteDoc(doc(db, 'ladders', ladderId));
+    // v6.10.0: geen terugval meer waarbij de app zelf het ladderblad weggooit
+    // (dan bleven standen en partijen achter). Mislukt het, dan blijft alles.
+    console.error('Ladder verwijderen mislukt:', e);
+    toast('Ladder verwijderen mislukt: ' + (e?.message || 'controleer je verbinding'), 9000);
+    return;
   }
   store.alleLadders = alleLadders.filter(l => l.id !== ladderId);
   if (ladderId === activeLadderId) {
@@ -781,47 +781,12 @@ async function slaSnapshotOp(label, ladderId) {
     await _maakSnapshotFn({ ladderId, isTest: IS_TEST, label });
     return true;
   } catch (e) {
-    console.warn('Snapshot via server mislukt, val terug op client-versie:', e?.message || e);
+    // v6.10.0 (route stap 4a): geen terugval meer waarbij de app zelf een
+    // snapshot (zonder punten) schreef. Mislukt het op de server, dan is er
+    // geen snapshot; de aanroeper krijgt false en meldt dat.
+    console.warn('Snapshot via server mislukt:', e?.message || e);
+    return false;
   }
-  return await _slaSnapshotClientOp(label, ladderId);
-}
-
-// Terugval: legt alleen standen vast (geen punten). Zie hierboven.
-async function _slaSnapshotClientOp(label, ladderId) {
-  try {
-    // v3.0.7: retentie 730 dagen, zodat het ladderverloop een heel seizoen kan tonen.
-    const retentieGrens = Date.now() - 730 * 24 * 60 * 60 * 1000;
-    const oudeSnaps = await getDocs(query(SNAPSHOTS_COL, where('timestamp', '<', retentieGrens)));
-    for (const d of oudeSnaps.docs) {
-      try { await deleteDoc(d.ref); } catch(e) { /* stil */ }
-    }
-
-    const ladder = alleLadders.find(l => l.id === ladderId);
-    const standenSnap = await getDocs(collection(db, 'ladders', ladderId, 'standen'));
-    const spelersSnapshot = standenSnap.docs.map(d => {
-      const data = d.data();
-      const profiel = (store._usersCache || []).find(u => u.uid === d.id) || {};
-      return {
-        uid: d.id,
-        naam: profiel.naam || d.id,
-        hcp: profiel.hcp ?? 0,
-        rank: data.rank || 0,
-        partijen: data.partijen || 0,
-        gewonnen: data.gewonnen || 0,
-      };
-    });
-
-    await addDoc(SNAPSHOTS_COL, {
-      label: label + ' (zonder punten)',
-      ladderId,
-      ladderNaam: ladder?.naam || ladderId,
-      timestamp: Date.now(),
-      datum: new Date().toLocaleString('nl-NL'),
-      spelers: spelersSnapshot,
-      bevatPunten: false,
-    });
-    return true;
-  } catch(e) { console.error('Snapshot mislukt:', e); return false; }
 }
 
 // ============================================================
@@ -1225,6 +1190,7 @@ async function zetBackupTerug(data) {
     // daarna via de server (importeerBackupExtra, met een regel in het logboek).
     const configs = {};
     const standenKopie = {};   // v6.8.0
+    const perCollectie = {};   // v6.10.0
 
     for (const [c, docs] of Object.entries(data.collecties || {})) {
       for (const [id, docData] of Object.entries(docs)) {
@@ -1243,8 +1209,11 @@ async function zetBackupTerug(data) {
             else delete kopie[veld];
           }
         }
-        await setDoc(doc(db, c, id), kopie);
-        geschreven++;
+        // v6.10.0 (route stap 4a): het document zelf gaat hieronder per
+        // collectie naar de server (zetReservekopieTerug); de app schrijft
+        // niets meer zelf.
+        perCollectie[c] = perCollectie[c] || {};
+        perCollectie[c][id] = kopie;
         // v6.8.0 (route stap 2a): de standen gaan naar de server
         // (importeerBackupExtra), per ladder in één keer met een regel in het
         // logboek. Tot nu schreef de app ze hier zelf, één voor één.
@@ -1252,9 +1221,18 @@ async function zetBackupTerug(data) {
       }
     }
 
-    for (const [id, docData] of Object.entries(data.documenten || {})) {
-      await setDoc(doc(db, 'ladder', id), docData);
-      geschreven++;
+    // v6.10.0: per collectie, in stukken van 50, naar de server (beheerder).
+    for (const [c, docs] of Object.entries(perCollectie)) {
+      const ids = Object.keys(docs);
+      for (let i = 0; i < ids.length; i += 50) {
+        const stuk = Object.fromEntries(ids.slice(i, i + 50).map(id => [id, docs[id]]));
+        const res = await _zetReservekopieFn({ isTest: IS_TEST, collectie: c, docs: stuk });
+        geschreven += res?.data?.geschreven || 0;
+      }
+    }
+    if (data.documenten && Object.keys(data.documenten).length) {
+      const res = await _zetReservekopieFn({ isTest: IS_TEST, documenten: data.documenten });
+      geschreven += res?.data?.geschreven || 0;
     }
 
     // v5.2.0: de afgeschermde delen terugschrijven via de Cloud Function.

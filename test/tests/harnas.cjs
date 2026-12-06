@@ -554,7 +554,7 @@ function laadSnapshotKern() {
       _log.push('snapshot-client:' + obj.label + ':' + obj.ladderId);
       return { id: 'x' };
     };
-    ${knip('js/beheer.js', ['slaSnapshotOp', '_slaSnapshotClientOp', 'draaiActiviteitNu'], 'async ')}
+    ${knip('js/beheer.js', ['slaSnapshotOp', 'draaiActiviteitNu'], 'async ')}   // v6.10.0: geen terugval meer
     let _standAanpassenLadderId = null;
     ${knip('js/beheer.js', ['snapshotNaam', 'snapshotVerschil', 'snapshotBevestigHtml', 'snapshotLadderId', 'ongedaanPartijen'])}
     return {

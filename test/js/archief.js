@@ -4,6 +4,8 @@
 import { db, auth, LADDERS_COL, TOERNOOIEN_COL, UITSLAGEN_COL, SNAPSHOTS_COL, ARCHIEF_DOC, UITDAGINGEN_DOC, USERS_DOC, INVITE_DOC, BANEN_DOC, DEFAULT_STATE, esc, escAttr, functions, httpsCallable, IS_TEST } from './config.js';
 // v5.2.1: seizoensreset ruimt ook punten, partijen en verwerkt op (server-side).
 const _resetSeizoenFn = httpsCallable(functions, 'resetLadderSeizoen');
+const _startNieuwSeizoenFn = httpsCallable(functions, 'startNieuwSeizoen');   // v6.10.0
+const _verwijderArchiefSeizoenFn = httpsCallable(functions, 'verwijderArchiefSeizoen');   // v6.10.0
 import { store, huidigeBruiker, archiefData, uitdagingenData, alleLadders, activeLadderId } from './store.js';
 import { getLadderData, getLadderConfig, getUsers, saveUsers, isBeheerderRol, isCoordinatorRol, toast, laadUitdagingen } from './auth.js';
 import { renderAdmin, renderProfiel } from './admin.js';
@@ -257,69 +259,32 @@ async function bevestigNieuwSeizoen() {
   _seizoenBezig = true;
   let terugzetpunt = false;
   if (knop) { knop.disabled = true; knop.textContent = 'Bezig…'; }
+  const beginLabel = `Beginstand ${naam}`;
   try {
-    // 0) Is de stand intussen veranderd (een partij verwerkt terwijl het
-    //    venster openstond)? Dan klopt de lijst niet meer met wat er komt.
-    const vers = await _leesSeizoenStand(ladderId);
-    if (!vers || _seizoenSleutel(vers.stand) !== _seizoenSleutel(_seizoen.stand)) {
-      toast('De stand is intussen veranderd — er is niets veranderd. Open het venster opnieuw.', 9000);
-      return;
-    }
-
-    // 1) Terugzetpunt. Lukt het niet, dan gebeurt er niets (BOUWNORMEN F5).
-    const snapLabel = `Eindstand ${naam}`;
-    const snapGelukt = await slaSnapshotOp(snapLabel, ladderId);
-    if (!snapGelukt) {
-      toast('Snapshot maken mislukt — er is niets veranderd', 9000);
+    // v6.10.0 (route stap 4a): het hele nieuwe seizoen in één serveropdracht.
+    // Tot nu deed de app hier zeven losse stappen: de stand controleren,
+    // snapshot "Eindstand", de HELE archieflijst terugschrijven, de server de
+    // beginstand laten zetten, scorekaarten en snapshots opruimen, snapshot
+    // "Beginstand". Nu controleert de server dat de stand nog is wat dit
+    // venster liet zien, en doet hij de rest in die volgorde; mislukt het vóór
+    // de nieuwe beginstand, dan is er niets veranderd.
+    let res;
+    try {
+      res = await _startNieuwSeizoenFn({ ladderId, isTest: IS_TEST, naam, volgorde: volgordeUids,
+        stand: _seizoen.stand.map(s => ({ uid: s.uid, rank: s.rank, partijen: s.partijen, gewonnen: s.gewonnen })) });
+    } catch (e) {
+      const melding = e?.message && e.code !== 'internal' ? e.message : 'Nieuw seizoen starten mislukt — er is niets veranderd.';
+      toast(melding, 12000);
       return;
     }
     terugzetpunt = true;
+    const beginGelukt = res?.data?.beginGelukt !== false;
 
-    // 2) Eindstand naar het archief.
-    const seizoen = {
-      naam,
-      ladderId,
-      ladderNaam,
-      datum: new Date().toLocaleDateString('nl-NL'),
-      timestamp: Date.now(),
-      eindstand: vers.stand.map(s => ({
-        rank: s.rank, naam: s.naam,
-        partijen: s.partijen, gewonnen: s.gewonnen,
-        hcp: Math.round(s.hcp ?? 0),
-      })),
-    };
-    archiefData.unshift(seizoen);
-    await setDoc(ARCHIEF_DOC, { seizoenen: archiefData }, { merge: true }); // v3.1.0: merge zodat het toernooien-veld niet gewist wordt
-
-    // 3) v6.7.0 (route stap 1b): uitslagen, lopende partijen en betaald-vinkjes
-    // leegmaken doet de server nu in stap 4 hieronder, in dezelfde transactie
-    // als de nieuwe stand. Tot nu schreef de app ze hier zelf leeg.
-
-    // 4) v5.2.1: standen op de nieuwe volgorde en het vorige seizoen opruimen
-    //    (punten, partijen, verwerkt, teruggedraaid), via de server.
-    await _resetSeizoenFn({ ladderId, isTest: IS_TEST, volgorde: volgordeUids, naam });   // v6.6.2: naam = het seizoen
-
-    // 5) Uitslagen van deze ladder weg.
+    // Lokale kopie bijwerken.
     try {
-      const uSnap = await getDocs(query(UITSLAGEN_COL, where('ladderId', '==', ladderId)));
-      await Promise.all(uSnap.docs.map(d => deleteDoc(d.ref)));
-    } catch(e) { console.warn('uitslagen ladderId-filter mislukt:', e.message); }
-
-    // 6) Snapshots van deze ladder weg — behalve het terugzetpunt van stap 1.
-    try {
-      const snSnap = await getDocs(query(SNAPSHOTS_COL, where('ladderId', '==', ladderId)));
-      await Promise.all(snSnap.docs.filter(d => d.data().label !== snapLabel).map(d => deleteDoc(d.ref)));
-    } catch(e) { console.warn('snapshots ladderId-filter mislukt:', e.message); }
-
-    // 6b) v6.5.6 (punt B): snapshot van de NIEUWE beginstand. Tot nu bleef
-    //     alleen "Eindstand" over (de stand van vóór het nieuwe seizoen); na
-    //     de eerste partij was er dan geen weg terug naar het begin van het
-    //     seizoen (5 dec 2026). Pas ná stap 6, anders wist die hem meteen.
-    //     Lukt hij niet, dan is het seizoen toch gestart — dat wordt gezegd.
-    const beginLabel = `Beginstand ${naam}`;
-    const beginGelukt = await slaSnapshotOp(beginLabel, ladderId);
-
-    // 7) Lokale kopie bijwerken.
+      const snap = await getDoc(ARCHIEF_DOC);
+      store.archiefData = snap.exists() ? (snap.data().seizoenen || []) : [];
+    } catch (_) { /* het archief volgt bij de volgende keer openen */ }
     const idx = alleLadders.findIndex(l => l.id === ladderId);
     if (idx >= 0) {
       alleLadders[idx].actievePartijen = [];
@@ -327,27 +292,6 @@ async function bevestigNieuwSeizoen() {
         alleLadders[idx].data.uitslagen = [];
         alleLadders[idx].data.actievePartijen = [];
       }
-    }
-
-    // 10) Eenmalige legacy cleanup: docs zonder ladderId
-    // (bestaande uitslagen van vóór v11.11 — testdata die bij geen specifieke ladder hoort)
-    {
-      try {
-        const alleUitslagenSnap = await getDocs(UITSLAGEN_COL);
-        const legacyDocs = alleUitslagenSnap.docs.filter(d => !d.data().ladderId);
-        if (legacyDocs.length > 0) {
-          await Promise.all(legacyDocs.map(d => deleteDoc(d.ref)));
-          console.log(`Legacy cleanup: ${legacyDocs.length} uitslagen/ docs zonder ladderId verwijderd`);
-        }
-      } catch(e) { console.warn('Legacy uitslagen cleanup mislukt:', e.message); }
-      try {
-        const alleSnapshotsSnap = await getDocs(SNAPSHOTS_COL);
-        const legacyDocs = alleSnapshotsSnap.docs.filter(d => !d.data().ladderId);
-        if (legacyDocs.length > 0) {
-          await Promise.all(legacyDocs.map(d => deleteDoc(d.ref)));
-          console.log(`Legacy cleanup: ${legacyDocs.length} snapshots/ docs zonder ladderId verwijderd`);
-        }
-      } catch(e) { console.warn('Legacy snapshots cleanup mislukt:', e.message); }
     }
 
     closeModal('modal-nieuw-seizoen');
@@ -451,8 +395,10 @@ async function verwijderArchiefSeizoen(idx) {
   const label = `${seizoen.naam}${seizoen.ladderNaam ? ' · ' + seizoen.ladderNaam : ''}`;
   if (!confirm(`Seizoen "${label}" permanent uit archief verwijderen?`)) return;
   try {
-    const verwijderd = archiefData.splice(idx, 1)[0];
-    await setDoc(ARCHIEF_DOC, { seizoenen: archiefData }, { merge: true }); // v3.1.0: merge zodat het toernooien-veld niet gewist wordt
+    // v6.10.0 (route stap 4a): de server haalt alleen deze ene regel weg. Tot nu
+    // schreef de app de hele lijst terug zoals dit toestel hem kende.
+    await _verwijderArchiefSeizoenFn({ isTest: IS_TEST, ladderId: seizoen.ladderId || null, timestamp: seizoen.timestamp, naam: seizoen.naam });
+    archiefData.splice(idx, 1);
     renderArchief();
     toast('Seizoen verwijderd ✓');
   } catch(e) {

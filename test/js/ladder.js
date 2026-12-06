@@ -1,7 +1,7 @@
 // ============================================================
 //  ladder.js — Ladder rendering, ranking weergave
 // ============================================================
-import { db, LADDERS_COL, SNAPSHOTS_COL, ARCHIEF_DOC, esc, escAttr } from './config.js';
+import { db, LADDERS_COL, SNAPSHOTS_COL, ARCHIEF_DOC, esc, escAttr, functions, httpsCallable, IS_TEST } from './config.js';
 import { store, alleLadders, activeLadderId, huidigeBruiker, alleToernooien, archiefData, DEFAULT_LADDER_CONFIG } from './store.js';
 import { getLadderConfig, getLadderData, isBeheerderRol, isCoordinatorRol, toast, meldFout, zorgVoorLadderListeners,
          markeerOpstartLadder } from './auth.js';
@@ -863,12 +863,14 @@ async function bevestigBetaaldUit() {
 }
 window.bevestigBetaaldUit = bevestigBetaaldUit;
 
+const _zetBetaaldFn = httpsCallable(functions, 'zetBetaald');   // v6.10.0
 async function _slaBetaaldOp(ladderId, uid, aan, vak) {
   const l = alleLadders.find(x => x.id === ladderId);
   const naam = (getLadderSpelers(ladderId) || []).find(s => s.uid === uid)?.naam || 'Speler';
   if (vak) vak.disabled = true;
   try {
-    await updateDoc(doc(db, 'ladders', ladderId), { ['betaald.' + uid]: aan ? true : deleteField() });
+    // v6.10.0 (route stap 4a): via de server (coördinator), alleen dit vinkje.
+    await _zetBetaaldFn({ ladderId, isTest: IS_TEST, uid, aan: !!aan });
     // Meteen lokaal bijwerken: de vaste luisteraar slaat een snapshot soms
     // over (zie de bewaker in auth.js rond actievePartijen).
     if (l) {
