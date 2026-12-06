@@ -1266,6 +1266,69 @@ async function main() {
     R.check('v6.8.0 logboek: seizoen = Bram, Anna, Cees met tellers 0', lg[4]?.stand?.map(x => `${x.uid === SPELER_B ? 'B' : x.uid === SPELER_A ? 'A' : 'C'}${x.rank}:${x.partijen}`), ['B1:0', 'A2:0', 'C3:0']);
   }
 
+  // ══ v6.9.0 (route stap 2b): de stand narekenen uit het logboek ══
+  {
+    const probeer = async fn => { try { return await fn(); } catch (e) { return { fout: e.status || e.message, bericht: e.message }; } };
+    const D = 'uid_speler_d_00000000000';
+    const P = (id, spelers, extra = {}) => ({
+      partijId: id, ladderId: 'mp', baan: 'X', holes: HOLES.slice(0, 9),
+      spelers: spelers.map(([uid, naam]) => ({ uid, naam, hcp: 10, partijHcp: 10 })),
+      matchups: spelers.length === 2 ? [{ id: 'm1', spelerA: { uid: spelers[0][0], naam: spelers[0][1] },
+        spelerB: { uid: spelers[1][0], naam: spelers[1][1] }, hcpOntvanger: spelers[1][0], hcpSlagen: 0 }] : [], ...extra });
+    const A = [SPELER_A, 'Anna'], B = [SPELER_B, 'Bram'], C = [SPELER_C, 'Cees'], DD = [D, 'Dirk'];
+    const reken = async () => (await roepAan('narekenenNu', { ladderId: 'mp' }, tokenBeh))?.verslag;
+
+    await zetLadderKlaar();
+    await db.doc('ladders/mp/partijen/p1').delete();
+    await db.doc(`spelers/${D}`).set({ naam: 'Dirk', rol: 'speler', hcp: 10 });
+    await db.doc(`spelers/${BEHEERDER}`).set({ puntenBeheerder: true }, { merge: true });
+    R.check('v6.9.0 narekenen: zonder logboek nog niet begonnen', (await reken())?.begonnen, false);
+    // Een beginstand (nieuw seizoen) en dan van alles door elkaar.
+    await roepAan('resetLadderSeizoen', { ladderId: 'mp', volgorde: [SPELER_A, SPELER_B, SPELER_C], naam: 'Proef' }, tokenBeh);
+    await roepAan('startLadderPartij', { ladderId: 'mp', partij: P('pn1', [C, A]) }, tokenC);
+    await roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'pn1', matchups: [{ spelerAUid: SPELER_C, spelerBUid: SPELER_A, winnaarUid: SPELER_C }] }, tokenC);
+    await roepAan('wijzigLadderLeden', { ladderId: 'mp', erbij: [D] }, tokenBeh);
+    await roepAan('pasPuntenAan', { ladderId: 'mp', uid: D, score: 999999999 }, tokenBeh);
+    await roepAan('startLadderPartij', { ladderId: 'mp', partij: P('pn2', [B, DD]) }, tokenB);
+    await roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'pn2', matchups: [{ spelerAUid: SPELER_B, spelerBUid: D, winnaarUid: SPELER_B }] }, tokenB);
+    await roepAan('verschuifLadderPlek', { ladderId: 'mp', uid: SPELER_C, delta: 1 }, tokenBeh);
+    await roepAan('startLadderPartij', { ladderId: 'mp', partij: P('pn3', [A, B, C], { speltype: 'amerikaantje' }) }, tokenA);
+    await roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'pn3', eindstand: { speltype: 'amerikaantje',
+      posities: [{ uid: SPELER_A, positie: 1 }, { uid: SPELER_B, positie: 2 }, { uid: SPELER_C, positie: 3 }] } }, tokenA);
+    await roepAan('startLadderPartij', { ladderId: 'mp', partij: P('pn4', [A, B, C, DD], { speltype: 'highlow' }) }, tokenA);
+    await roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'pn4', eindstand: { speltype: 'highlow', winnendTeam: 1 } }, tokenA);
+    await roepAan('verwerkActiviteitNu', { ladderId: 'mp' }, tokenBeh);
+    await roepAan('startLadderPartij', { ladderId: 'mp', partij: P('pn5', [DD, C]) }, tokenC);
+    await roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'pn5', matchups: [{ spelerAUid: D, spelerBUid: SPELER_C, winnaarUid: D }] }, tokenC);
+    await roepAan('draaiPartijTerug', { ladderId: 'mp', partijId: 'pn5' }, tokenBeh);
+    await roepAan('herstelLadderStand', { ladderId: 'mp' }, tokenBeh);
+    const v1 = await reken();
+    R.check('v6.9.0 narekenen: na matchplay, amerikaantje, high-low, leden, punten, plek, activiteit, terugdraaien, herstel — geen verschil',
+      [v1?.begonnen, v1?.aantalVerschillen, v1?.verschillen], [true, 0, []]);
+    R.check('v6.9.0 narekenen: alle vijf de partijen nagerekend (niet overgenomen)', v1?.nagerekend, 5);
+    const datum = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Amsterdam' });
+    R.check('v6.9.0 narekenen: verslag van vandaag bewaard', (await db.doc(`ladders/mp/narekenen/${datum}`).get()).data()?.aantalVerschillen, 0);
+
+    // Iets buiten het logboek om → verschil "nu".
+    const rA = (await db.doc(`ladders/mp/standen/${SPELER_A}`).get()).data()?.rank;
+    await db.doc(`ladders/mp/standen/${SPELER_A}`).update({ rank: rA + 10 });
+    const v2 = await reken();
+    R.check('v6.9.0 narekenen: een stand buiten het logboek om gewijzigd → verschil bij Anna, "nu"',
+      (v2?.verschillen || []).map(d => [d.waar, d.uid]), [['nu', SPELER_A]]);
+    await db.doc(`ladders/mp/standen/${SPELER_A}`).update({ rank: rA });
+
+    // Een partij die nu anders rekent dan toen (hier: wat er toen is opgeschreven klopt niet meer).
+    const lg = await db.collection('ladders/mp/gebeurtenissen').where('partijId', '==', 'pn2').get();
+    const g = lg.docs.find(d => d.data().soort === 'partij');
+    const stand = g.data().stand.map(r => r.uid === SPELER_B ? { ...r, gewonnen: r.gewonnen + 5 } : r);
+    await g.ref.update({ stand });
+    const v3 = await reken();
+    R.check('v6.9.0 narekenen: een partij die anders uitkomt dan opgeschreven → verschil bij die partij',
+      (v3?.verschillen || []).map(d => [d.waar.startsWith('partij pn2'), d.uid]), [[true, SPELER_B]]);
+
+    R.check('v6.9.0 narekenen: een speler mag niet', (await probeer(() => roepAan('narekenenNu', { ladderId: 'mp' }, tokenA)))?.fout, 'PERMISSION_DENIED');
+  }
+
   return toonRapport(R);
 }
 
