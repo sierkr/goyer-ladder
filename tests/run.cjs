@@ -24,6 +24,7 @@ const suites = [
   ['Nieuw seizoen: beginstand',  './seizoen.test.cjs'],         // v6.5.0
   ['Ladderinstellingen',         './instellingen.test.cjs'],    // v6.6.0
   ['Seizoen en activiteit',      './seizoen-activiteit.test.cjs'], // v6.6.2
+  ['Partij via de server',       './partij-server.test.cjs'],   // v6.7.0
 ];
 
 let totOk = 0, totFout = 0;

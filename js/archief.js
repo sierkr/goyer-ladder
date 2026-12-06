@@ -291,14 +291,9 @@ async function bevestigNieuwSeizoen() {
     archiefData.unshift(seizoen);
     await setDoc(ARCHIEF_DOC, { seizoenen: archiefData }, { merge: true }); // v3.1.0: merge zodat het toernooien-veld niet gewist wordt
 
-    // 3) Ladder-doc: uitslagen, lopende partijen en betaald-vinkjes leeg.
-    // v6.3.0: deleteField() is nodig — een lege kaart {} met merge laat de
-    // oude vinkjes staan.
-    await setDoc(doc(db, 'ladders', ladderId), {
-      uitslagen: [],
-      actievePartijen: [],
-      betaald: deleteField(),
-    }, { merge: true });
+    // 3) v6.7.0 (route stap 1b): uitslagen, lopende partijen en betaald-vinkjes
+    // leegmaken doet de server nu in stap 4 hieronder, in dezelfde transactie
+    // als de nieuwe stand. Tot nu schreef de app ze hier zelf leeg.
 
     // 4) v5.2.1: standen op de nieuwe volgorde en het vorige seizoen opruimen
     //    (punten, partijen, verwerkt, teruggedraaid), via de server.

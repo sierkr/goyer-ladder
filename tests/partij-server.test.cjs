@@ -1,0 +1,73 @@
+// ============================================================
+//  De partij via de server — automatische tests (v6.7.0, stap 1b van de route)
+// ============================================================
+//  Sinds 6.7.0 schrijft alleen de server het partijblad, de lopende lijst en
+//  de uitslagenlijst. Dit legt twee dingen vast die zonder emulator te meten
+//  zijn:
+//   - de regel "telt deze spelvorm mee?" staat op twee plekken (de app voor de
+//     melding, de server voor de beslissing) en moet LETTERLIJK gelijk zijn;
+//   - in de app staat geen schrijfactie meer op partijbladen, de lopende lijst
+//     of de uitslagenlijst (alleen nog scores: dat is invoer).
+//  Het echte gedrag (starten, afsluiten, annuleren) zit in de servertests
+//  (tests/emulator/functions.test.cjs) en de browserproeven.
+// ============================================================
+const fs = require('fs');
+const path = require('path');
+const { maakChecker } = require('./harnas.cjs');
+const { staat, check } = maakChecker();
+const wortel = path.join(__dirname, '..');
+const lees = (f) => fs.readFileSync(path.join(wortel, f), 'utf8');
+
+function knipFunctie(bron, naam) {
+  const m = bron.match(new RegExp(`^(?:export )?function ${naam}\\([\\s\\S]*?\\n\\}`, 'm'));
+  return m ? m[0].replace(/^export /, '') : null;
+}
+
+module.exports = (async () => {
+  console.log('\n══ TELT DEZE SPELVORM MEE? — APP EN SERVER GELIJK ══\n');
+  const app = knipFunctie(lees('js/store.js'), 'spelvormTeltMee');
+  const server = knipFunctie(lees('functions/index.js'), 'spelvormTeltMee');
+  check('de functie staat in de app', !!app, true);
+  check('de functie staat op de server', !!server, true);
+  check('app en server zijn letterlijk gelijk', app, server);
+  if (app && server) {
+    const A = new Function(app + '\nreturn spelvormTeltMee;')();
+    const S = new Function(server + '\nreturn spelvormTeltMee;')();
+    const gevallen = [
+      [{}, 'matchplay'], [{}, undefined], [{}, 'amerikaantje'], [{}, 'highlow'], [{}, 'skins'],
+      [{ spelvormenMee: { skins: true } }, 'skins'], [{ spelvormenMee: { amerikaantje: false } }, 'amerikaantje'],
+      [{ spelvormenMee: { matchplay: false } }, 'matchplay'], [null, 'wolf'],
+    ];
+    for (const [cfg, t] of gevallen) {
+      check(`${JSON.stringify(cfg)} / ${t}: app = server`, A(cfg, t), S(cfg, t));
+    }
+    check('matchplay telt altijd, ook als iemand hem uitzet', S({ spelvormenMee: { matchplay: false } }, 'matchplay'), true);
+    check('skins telt standaard niet', S({}, 'skins'), false);
+  }
+
+  console.log('\n══ DE APP SCHRIJFT GEEN PARTIJGEGEVENS MEER ══\n');
+  // Elke schrijfactie in de app (setDoc, updateDoc, deleteDoc, addDoc, batch,
+  // transactie) mag niet over partijbladen, de lopende lijst of de
+  // uitslagenlijst gaan. Uitzondering: schrijfScore (invoer).
+  const schrijf = /\b(setDoc|updateDoc|deleteDoc|addDoc|runTransaction)\s*\(|\b(batch|b|tx)\.(set|update|delete|create)\s*\(/;
+  const verboden = /actievePartijen|'uitslagen'|uitslagen:|partijRef\(|'partijen'|UITSLAGEN_COL/;
+  const bestanden = fs.readdirSync(path.join(wortel, 'js')).filter(f => f.endsWith('.js'));
+  const gevonden = [];
+  for (const f of bestanden) {
+    const regels = lees('js/' + f).split('\n');
+    regels.forEach((r, i) => {
+      if (r.trim().startsWith('//')) return;
+      if (!schrijf.test(r)) return;
+      // de schrijfactie en de regels eromheen (een object over meerdere regels)
+      const stuk = regels.slice(i, i + 6).filter(x => !x.trim().startsWith('//')).join('\n');
+      if (verboden.test(stuk)) gevonden.push(`${f}:${i + 1}: ${r.trim().slice(0, 90)}`);
+    });
+  }
+  // Bewust toegestaan (stap 4 van de route): scorekaarten ouder dan 30 dagen
+  // opruimen. Dat is opruimen van een bijlage, geen partijgegeven.
+  const rest = gevonden.filter(g => !/verwijderOudeUitslagen|snap\.forEach\(async d => await deleteDoc\(d\.ref\)\)/.test(g));
+  check('geen schrijfactie op partijbladen, lopende lijst of uitslagenlijst', rest, []);
+  check('scores schrijven kan nog (schrijfScore)', /export async function schrijfScore/.test(lees('js/scores.js')), true);
+
+  return staat;
+})();

@@ -11,6 +11,7 @@ import { db, auth, firebaseConfig, IS_TEST, LADDERS_COL, TOERNOOIEN_COL, UITSLAG
   functions, httpsCallable,
   leesEigenWeergave, bewaarEigenWeergave, effectieveStijl,
   isVerbindingGesloten } from './config.js';
+import { annuleerPartijOpServer } from './scores.js';   // v6.7.0
 // v5.18.0: hier stond `_verwijderWeesAccountFn`. Die ruimde een Auth-account op
 // waarvan het profiel niet kon worden aangemaakt tijdens de bulk-import. De
 // bulk-import is weg en daarmee de enige plek die accounts in bulk aanmaakte,
@@ -717,14 +718,18 @@ async function removePlayer(uid) {
       if (!(data.spelerIds || []).includes(uid)) continue;
 
       const nieuweSpelerIds    = (data.spelerIds       || []).filter(id => id !== uid);
-      const nieuweActievePartijen = (data.actievePartijen || []).filter(p =>
-        !p.spelers?.some(s => s.uid === uid)
-      );
+      // v6.7.0 (route stap 1b): zijn lopende partijen gaan via de server op
+      // "geannuleerd" (blad bewaard, regel uit de lopende lijst). Tot nu
+      // schreef dit de lopende lijst zelf.
+      for (const lp of (data.actievePartijen || [])) {
+        if (lp && lp.partijId && (lp.spelers || []).some(s => s && s.uid === uid)) {
+          await annuleerPartijOpServer(ladder.id, lp.partijId);
+        }
+      }
       // v3.0.0-11.105: spelerIds-update + standen-delete in één atomaire batch.
       const batch = writeBatch(db);
       batch.set(doc(db, 'ladders', ladder.id), {
         spelerIds: nieuweSpelerIds,
-        actievePartijen: nieuweActievePartijen,
       }, { merge: true });
       batch.delete(doc(db, 'ladders', ladder.id, 'standen', uid));
       await batch.commit();

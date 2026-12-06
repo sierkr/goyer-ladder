@@ -7,14 +7,14 @@ import { store, alleLadders, activeLadderId, _beheerPartijId, _beheerWinnaars } 
 
 // v4.2.0: zelfde Cloud Function als in ronde.js — zie de toelichting daar.
 const _verwerkPartijUitslagFnBeheer = httpsCallable(functions, 'verwerkPartijUitslag');
-import { getLadderData, getLadderConfig, getUsers, saveUsers, isBeheerderRol, isCoordinatorRol, toast, meldFout, laadUitdagingen,
-  verwijderActievePartijUitLijst, voegUitslagToe, markeerUitslagTeruggedraaidInLijst } from './auth.js';   // v6.6.0
+import { getLadderData, getLadderConfig, getUsers, saveUsers, isBeheerderRol, isCoordinatorRol, toast, meldFout, laadUitdagingen } from './auth.js';
 import { mijnPartij, kortNaam } from './partij.js';
 import { getLadderSpelers, ladderStandenGeladen } from './ladder-view.js';
 import { renderLadder } from './ladder.js';
-import { renderRonde, showLadderChanges, verwijderPartijMetRetry, wachtOpScoreOpslag, berekenMatchStand, matchScoreTekst, matchWinnaarUitScores } from './ronde.js';
+import { renderRonde, showLadderChanges, ruimPartijLokaalOp, wachtOpScoreOpslag, berekenMatchStand, matchScoreTekst, matchWinnaarUitScores } from './ronde.js';
 import { getFirestore, doc, collection, onSnapshot, setDoc, getDoc, updateDoc, deleteDoc, getDocs, addDoc, query, where, orderBy } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { closeModal } from './admin.js';
+import { leesScores } from './scores.js';   // v6.7.0
 
 
 //  UITSLAGEN
@@ -185,6 +185,23 @@ function toonScorekaartModal(data) {
   document.getElementById('modal-archief-detail').classList.add('open');
 }
 
+// v6.7.0 (route stap 1b): de lopende lijst op het ladderblad draagt geen
+// bijgewerkte scores meer (tot nu kopieerde de app van de spelers ze daar elke
+// 5 seconden naartoe). Wie een partij van een ander bekijkt — de voortgang
+// hier, het live scorebord, Beheren — leest ze daarom van de scorebladen.
+// Hooguit één keer per `maxLeeftijd` ms per partij.
+const _scoresGehaald = new Map();
+async function verversScoresVan(p, maxLeeftijd = 0) {
+  if (!p?.ladderId || !p?.partijId) return false;
+  if (Date.now() - (_scoresGehaald.get(p.partijId) || 0) < maxLeeftijd) return false;
+  _scoresGehaald.set(p.partijId, Date.now());
+  const vers = await leesScores(p.ladderId, p.partijId, (p.holes || []).length);
+  if (!vers) return false;
+  const oud = JSON.stringify(p.scores || {});
+  p.scores = { ...(p.scores || {}), ...vers };
+  return JSON.stringify(p.scores) !== oud;
+}
+
 function renderUitslagen() {
   const isBeheerder = isCoordinatorRol();
   // Aggregeer actieve partijen van alle ladders
@@ -228,6 +245,12 @@ function renderUitslagen() {
       ? `<div style="display:inline-block;font-size:11px;color:var(--mid);background:var(--border);border-radius:6px;padding:2px 8px;margin-bottom:8px">${esc(tekst)}</div>`
       : '';
   };
+
+  // v6.7.0: de voortgang ("hole 5/18") van de scorebladen; opnieuw tekenen
+  // als er iets veranderde (hooguit eens per 15 seconden per partij).
+  actief.forEach(p => verversScoresVan(p, 15000)
+    .then(gewijzigd => { if (gewijzigd && document.getElementById('page-uitslagen')?.classList.contains('active')) renderUitslagen(); })
+    .catch(() => {}));
 
   // Gespeelde partijen
   const list = document.getElementById('uitslagen-list');
@@ -316,16 +339,10 @@ async function _markeerUitslagTeruggedraaid(ladderId, partijId) {
       }
     });
   }
-  // v6.6.0: in de database alleen deze uitslag markeren, tegen de actuele
-  // lijst — ook als de kopie op dit toestel hem (nog) niet kende. Tot nu werd
-  // de hele lijst van dit toestel teruggeschreven.
-  try {
-    await markeerUitslagTeruggedraaidInLijst(ladderId, partijId);
-    return true;
-  } catch (e) {
-    console.error('uitslag markeren als teruggedraaid mislukt:', e);
-    return false;
-  }
+  // v6.7.0 (route stap 1b): in de database doet de server dit, in dezelfde
+  // schrijfactie als het terugdraaien zelf (draaiPartijTerug). Hier alleen nog
+  // de kopie op dit toestel, zodat het meteen zichtbaar is.
+  return true;
 }
 
 async function draaiUitslagTerug(ladderId, partijId) {
@@ -388,6 +405,12 @@ function openBeheerPartij(partijId) {
   store._beheerWinnaars = p.matchups.map(() => null);
   document.getElementById('beheer-partij-matches').innerHTML = html;
   document.getElementById('modal-beheer-partij').classList.add('open');
+  // v6.7.0: de stand per partijtje met de scores van de scorebladen. Kwamen
+  // er nieuwe binnen en is er nog niets aangeklikt, dan opnieuw tekenen.
+  verversScoresVan(p, 15000).then(g => {
+    if (g && store._beheerPartijId === partijId && (_beheerWinnaars || []).every(w => w === null)
+        && document.getElementById('modal-beheer-partij')?.classList.contains('open')) openBeheerPartij(partijId);
+  }).catch(() => {});
 }
 
 function setBeheerWinnaar(idx, kant) {
@@ -435,78 +458,43 @@ async function bevestigBeheerUitslag() {
       winnaarUid: kant === 'A' ? m.spelerA.uid : m.spelerB.uid,
     }));
 
+  // v6.7.0 (route stap 1b): altijd naar de server, ook als alle partijtjes zijn
+  // overgeslagen — die sluit de partij in één keer af (stand, uitslag in de
+  // lijst, scorekaart, partijblad, lopende lijst, logboek). Van de app alleen
+  // de uitslag en de scoretekst ("4&3"), als de scorekaart dezelfde winnaar
+  // aanwijst als hier is aangeklikt — met de scores van de scorebladen.
+  await wachtOpScoreOpslag();
+  try { await verversScoresVan(p); } catch (_) { /* dan zonder scoretekst */ }
+  const scoreTeksten = p.matchups
+    .map((m, idx) => ({ m, kant: _beheerWinnaars[idx] }))
+    .filter(x => x.kant !== 'SKIP')
+    .map(({ m, kant }) => {
+      const stand = berekenMatchStand(m, p);
+      return matchWinnaarUitScores(stand) === kant ? matchScoreTekst(stand) : null;
+    });
   let changes = [];
-  if (matchupsPayload.length > 0) {
-    // v5.0.0 (punt 4): wachten tot openstaande scores zijn weggeschreven.
-    await wachtOpScoreOpslag();
-    try {
-      // v5.0.0 (punt 2): partijId gaat mee zodat de server kan controleren dat
-      // de partij bestaat, de matchups erbij horen en hij niet al verwerkt is.
-      const resultaat = await _verwerkPartijUitslagFnBeheer({
-        ladderId: p.ladderId,
-        partijId: _beheerPartijId,
-        isTest: IS_TEST,
-        matchups: matchupsPayload,
-      });
-      changes = resultaat?.data?.changes || [];
-    } catch(e) {
-      console.error('verwerkPartijUitslag (beheer) mislukt:', e);
-      const melding = e?.message && e.code !== 'internal'
-        ? e.message
-        : 'Ladderstand bijwerken mislukt — probeer opnieuw.';
-      toast(melding);
-      return;
-    }
+  // v5.0.0 (punt 4): wachten tot openstaande scores zijn weggeschreven.
+  await wachtOpScoreOpslag();
+  try {
+    // v5.0.0 (punt 2): partijId gaat mee zodat de server kan controleren dat
+    // de partij bestaat, de matchups erbij horen en hij niet al verwerkt is.
+    const resultaat = await _verwerkPartijUitslagFnBeheer({
+      ladderId: p.ladderId,
+      partijId: _beheerPartijId,
+      isTest: IS_TEST,
+      matchups: matchupsPayload,
+      weergave: { scores: scoreTeksten },
+    });
+    changes = resultaat?.data?.changes || [];
+  } catch(e) {
+    console.error('verwerkPartijUitslag (beheer) mislukt:', e);
+    const melding = e?.message && e.code !== 'internal'
+      ? e.message
+      : 'Ladderstand bijwerken mislukt — probeer opnieuw.';
+    toast(melding);
+    return;
   }
-
-  // v5.0.0 (punt 6): uids naast de namen, zodat de activiteitsberekening
-  // niet meer op spelersnaam hoeft te werken.
-  const uitslag = {
-    datum: new Date().toLocaleDateString('nl-NL'),
-    scoreTs: Date.now(),
-    baan: p.baan,
-    partijId: _beheerPartijId,
-    spelers: p.spelers.map(s => s.naam),
-    spelerUids: p.spelers.map(s => s.uid),
-    matchups: p.matchups
-      .map((m, i) => ({ m, kant: _beheerWinnaars[i] }))
-      .filter(x => x.kant !== 'SKIP')
-      .map(({ m, kant }) => {
-        // v5.8.9: ook een uitslag die de coordinator bevestigt krijgt de score
-        // mee — de scorekaart is meestal gewoon ingevuld, alleen heeft niemand
-        // de partij afgesloten. Wijst de scorekaart een ANDERE winnaar aan dan
-        // hier is aangeklikt, dan gaat er geen score mee.
-        const stand = berekenMatchStand(m, p);
-        const score = matchWinnaarUitScores(stand) === kant ? matchScoreTekst(stand) : null;
-        return {
-          a: m.spelerA.naam, b: m.spelerB.naam,
-          winnaar: kant === 'A' ? m.spelerA.naam : m.spelerB.naam,
-          ...(score ? { score } : {})
-        };
-      }),
-    matchupUids: p.matchups
-      .map((m, i) => ({ m, kant: _beheerWinnaars[i] }))
-      .filter(x => x.kant !== 'SKIP')
-      .map(({ m, kant }) => ({
-        a: m.spelerA.uid, b: m.spelerB.uid,
-        winnaar: kant === 'A' ? m.spelerA.uid : m.spelerB.uid
-      }))
-  };
-  const lIdx = alleLadders.findIndex(l => l.id === p.ladderId);
-  if (lIdx >= 0) {
-    if (!alleLadders[lIdx].data) alleLadders[lIdx].data = {};
-    if (!alleLadders[lIdx].data.uitslagen) alleLadders[lIdx].data.uitslagen = [];
-    alleLadders[lIdx].data.uitslagen.unshift(uitslag);
-    // v6.6.0: alleen deze uitslag erbij, tegen de actuele database.
-    try { await voegUitslagToe(p.ladderId, uitslag); }
-    catch (e) {
-      console.error('uitslag bewaren mislukt:', e);
-      toast('De uitslag is verwerkt, maar staat nog niet in de uitslagenlijst — controleer je verbinding', 9000);
-    }
-    alleLadders[lIdx].actievePartijen = (alleLadders[lIdx].actievePartijen || [])
-      .filter(ap => ap.partijId !== _beheerPartijId);
-  }
-  await verwijderPartijMetRetry(p.ladderId, _beheerPartijId);
+  ruimPartijLokaalOp(p.ladderId, _beheerPartijId);
   // v4.2.0: standen/{uid} is al bijgewerkt door de Cloud Function hierboven.
   // v6.5.7: geen snapshot meer vanuit de app na een partij — de server legt
   // "Vóór partij: …" vast in dezelfde schrijfactie (zie verwerkPartijUitslag).
@@ -514,54 +502,9 @@ async function bevestigBeheerUitslag() {
   } catch(e) { meldFout('Uitslag bevestigen', e); }
 }
 
-async function annuleerEigenPartij() {
-
-  try {
-  if (!confirm('Partij annuleren? De scores worden niet opgeslagen en de ladder wordt niet aangepast.')) return;
-  const p = mijnPartij();
-  if (!p) return;
-
-  // Verwijder altijd op p.ladderId — geen activeLadderId conditie nodig
-  const ladderId = p.ladderId;
-  const idx = alleLadders.findIndex(l => l.id === ladderId);
-  if (idx >= 0) {
-    alleLadders[idx].actievePartijen = (alleLadders[idx].actievePartijen || [])
-      .filter(ap => ap.partijId !== p.partijId);
-  }
-  // v6.6.0: alleen deze partij eruit, tegen de actuele database.
-  await verwijderActievePartijUitLijst(ladderId, p.partijId);
-
-  closeModal('modal-uitslag');
-  renderRonde();
-  // Ga terug naar ladder tab
-  document.querySelectorAll('.page').forEach(pg => pg.classList.remove('active'));
-  document.querySelectorAll('nav button').forEach(b => b.classList.remove('active'));
-  document.getElementById('page-ladder').classList.add('active');
-  document.querySelector('nav button').classList.add('active');
-  renderLadder();
-  toast('Partij geannuleerd');
-  } catch(e) { console.error('annuleerEigenPartij mislukt:', e); }
-}
-
-async function verwijderActievePartij() {
-
-  try {
-  if (!confirm('Partij verwijderen? Dit kan niet ongedaan worden.')) return;
-  const ladderMetPartij = alleLadders.find(l =>
-    (l.actievePartijen || []).some(ap => ap.partijId === _beheerPartijId)
-  );
-  if (ladderMetPartij) {
-    const i2 = alleLadders.indexOf(ladderMetPartij);
-    alleLadders[i2].actievePartijen = alleLadders[i2].actievePartijen
-      .filter(ap => ap.partijId !== _beheerPartijId);
-    // v6.6.0: alleen deze partij eruit, tegen de actuele database.
-    await verwijderActievePartijUitLijst(ladderMetPartij.id, _beheerPartijId);
-  }
-  closeModal('modal-beheer-partij');
-  renderUitslagen();
-  toast('Partij verwijderd');
-  } catch(e) { console.error('verwijderActievePartij mislukt:', e); }
-}
+// v6.7.0: hier stonden kopieën van annuleerEigenPartij en
+// verwijderActievePartij die nergens werden aangeroepen (de knoppen gebruiken
+// die in ronde.js). Weggehaald: ze schreven de lopende lijst zelf.
 
 // ============================================================
 //  LIVE SCOREBORD
@@ -573,6 +516,9 @@ function openLiveScoreBord(partijId) {
   _livePartijId = partijId;
   renderLiveScoreBord();
   document.getElementById('modal-live-scorebord').classList.add('open');
+  // v6.7.0: de scores van de scorebladen.
+  const p = alleLadders.flatMap(l => l.actievePartijen || []).find(ap => ap.partijId === partijId);
+  verversScoresVan(p).then(g => { if (g && _livePartijId === partijId) renderLiveScoreBord(); }).catch(() => {});
 }
 
 async function verversLiveScoreBord() {
@@ -585,6 +531,9 @@ async function verversLiveScoreBord() {
       const snap = await getDoc(doc(db, 'ladders', l.id));
       if (snap.exists()) { l.data = snap.data(); l.actievePartijen = snap.data().actievePartijen || []; }
     }
+    // v6.7.0: de scores van de scorebladen (de lopende lijst heeft ze niet meer).
+    const p = alleLadders.flatMap(l => l.actievePartijen || []).find(ap => ap.partijId === _livePartijId);
+    await verversScoresVan(p);
     renderLiveScoreBord();
   } catch(e) {
     console.error('Verversen mislukt:', e);
