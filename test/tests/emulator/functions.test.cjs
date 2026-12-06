@@ -899,6 +899,45 @@ async function main() {
       () => roepAan('importeerBackupExtra', { ladders: {}, configs: { mp: { laagStijg: 9 } } }, tokenA));
   }
 
+  // ══ v6.6.2 (stap 1a): het seizoen als vast begrip ═══════════
+  {
+    await zetLadderKlaar();
+    // Een oud-lid met nog een stand op de achtergrond.
+    await db.doc(`ladders/mp/standen/${BUITEN}`).set({ rank: 2, partijen: 7, gewonnen: 3 });
+    await roepAan('resetLadderSeizoen', { ladderId: 'mp', volgorde: [SPELER_B, SPELER_A, SPELER_C], naam: 'Seizoen 2027' }, tokenBeh);
+    const blad = (await db.doc('ladders/mp').get()).data() || {};
+    R.check('v6.6.2: nieuw seizoen legt naam en start vast', [blad.seizoen?.naam, typeof blad.seizoen?.start], ['Seizoen 2027', 'number']);
+    R.check('v6.6.2: de start is van nu', Math.abs(Date.now() - (blad.seizoen?.start || 0)) < 60000, true);
+    R.check('v6.6.2: de stand van het oud-lid is opgeruimd', (await db.doc(`ladders/mp/standen/${BUITEN}`).get()).exists, false);
+    R.check('v6.6.2: de leden staan op de nieuwe volgorde', [await rang(SPELER_B), await rang(SPELER_A), await rang(SPELER_C)], [1, 2, 3]);
+    await R.magNiet('v6.6.2: een lege beginstand wordt geweigerd (zou alle standen wissen)',
+      () => roepAan('resetLadderSeizoen', { ladderId: 'mp', volgorde: [] }, tokenBeh));
+    R.check('v6.6.2: en de standen staan er nog', await rang(SPELER_B), 1);
+
+    // Activiteit: iedereen even lang stil sinds de seizoensstart (10 weken).
+    // Een toernooi van een ANDERE ladder (1 week geleden, met Cees) en een
+    // MP-toernooi van VÓÓR het seizoen (met Bram) mogen niet meetellen; dan
+    // krijgt iedereen dezelfde straf en verschuift niemand.
+    const WEEK = 7 * 24 * 3600 * 1000;
+    const dag = ts => new Date(ts).toISOString().slice(0, 10);
+    await zetLadderKlaar();
+    await db.doc('ladders/mp').update({
+      seizoen: { naam: 'Proef', start: Date.now() - 10 * WEEK },
+      config: { laagStijg: 4, laagZak: 2, hoogStijg: 1, hoogZak: 1, inactiviteitAan: true,
+        inactiviteitDrempelWeken: 3, inactiviteitModel: 'zacht', inactiviteitReferentiedatum: '2020-01-01',
+        frequentieBonusAan: false, diversiteitsBonusAan: false },
+    });
+    await db.doc('toernooien/t_heren').set({ naam: 'Heren', status: 'afgerond', rankingLadderIds: ['heren'],
+      dagen: [{ datum: dag(Date.now() - WEEK), afgerond: true, flights: [{ spelers: [{ uid: SPELER_C, naam: 'Cees' }] }] }] });
+    await db.doc('toernooien/t_oud').set({ naam: 'Oud', status: 'afgerond', rankingLadderIds: ['mp'],
+      dagen: [{ datum: dag(Date.now() - 12 * WEEK), afgerond: true, flights: [{ spelers: [{ uid: SPELER_B, naam: 'Bram' }] }] }] });
+    const run = await roepAan('verwerkActiviteitNu', { ladderId: 'mp' }, tokenBeh);
+    R.check('v6.6.2: toernooi van een andere ladder en van vóór het seizoen tellen niet: niemand verschuift',
+      (run?.verschoven || []).map(v => v.naam), []);
+    R.check('v6.6.2: de stand is ongewijzigd (Anna, Bram, Cees)', [await rang(SPELER_A), await rang(SPELER_B), await rang(SPELER_C)], [1, 2, 3]);
+    await db.doc('toernooien/t_heren').delete(); await db.doc('toernooien/t_oud').delete();
+  }
+
   return toonRapport(R);
 }
 

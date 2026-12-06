@@ -147,6 +147,7 @@ function laadLadderKern() {
     '_hcpSlagenOpHole', '_berekenStand', 'berekenActiviteitsStats', 'bouwNaamNaarUid',
     'doelVerschuivingVoorSpeler', '_straf', 'scoreVoorPositie', '_uitslagTs', 'hashPin',
     'zonderPartijenOnderaan',   // v6.2.0
+    'toernooiTeltVoorLadder', 'seizoenStartVan', 'cfgMetSeizoen',   // v6.6.2
   ]);
   const bron = `
     const crypto = require('crypto');
@@ -156,7 +157,7 @@ function laadLadderKern() {
     return { _slagenPerHole, _hcpPlaatsingVan,
              _hcpSlagenOpHole, _berekenStand, berekenActiviteitsStats, bouwNaamNaarUid,
              doelVerschuivingVoorSpeler, _straf, scoreVoorPositie, _uitslagTs, hashPin,
-             zonderPartijenOnderaan };
+             zonderPartijenOnderaan, toernooiTeltVoorLadder, seizoenStartVan, cfgMetSeizoen };
   `;
   return new Function('require', bron)(require);
 }
@@ -615,7 +616,19 @@ function laadInstellingenKern() {
   return kern;
 }
 
-module.exports = { laadInstellingenKern, laadStijlKern, laadToernooiKern, laadLadderKern, laadHcpKern, laadScoreKern,
+// v6.6.2: de activiteitsicoontjes in de app (js/ladder.js) — echt geknipt,
+// om naast de server te leggen.
+function laadAppActiviteitKern() {
+  const bron = `
+    const _WEEK_MS = 7 * 24 * 3600 * 1000;
+    const archiefData = [];
+    ${knip('js/ladder.js', ['toernooiTeltVoorLadder', 'seizoenStartVan', 'bepaalActiviteitsIconen', '_uitslagTs'])}
+    return { toernooiTeltVoorLadder, seizoenStartVan, bepaalActiviteitsIconen };
+  `;
+  return new Function(bron)();
+}
+
+module.exports = { laadAppActiviteitKern, laadInstellingenKern, laadStijlKern, laadToernooiKern, laadLadderKern, laadHcpKern, laadScoreKern,
                    laadKnockoutScoreKern,
                    laadNaamKern, laadMarkerKern, laadGastloginKern, laadQrKern, laadAfsluitKern,
                    laadSnapshotKern,

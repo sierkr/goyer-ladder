@@ -23,6 +23,7 @@ const suites = [
   ['Snapshot vóór activiteit',   './snapshot.test.cjs'],        // v6.2.1
   ['Nieuw seizoen: beginstand',  './seizoen.test.cjs'],         // v6.5.0
   ['Ladderinstellingen',         './instellingen.test.cjs'],    // v6.6.0
+  ['Seizoen en activiteit',      './seizoen-activiteit.test.cjs'], // v6.6.2
 ];
 
 let totOk = 0, totFout = 0;

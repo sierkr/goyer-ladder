@@ -971,7 +971,43 @@ function bouwNaamNaarUid(spelersDocs) {
   return map;
 }
 
-function berekenActiviteitsStats(uitslagen, toernooien, cfg, nu, naamNaarUid = {}) {
+// v6.6.2 (stap 1a van de route): telt dit toernooi mee voor deze ladder? Net
+// als bij het bijwerken van de stand na een toernooi: de gekozen ladders
+// (rankingLadderIds), anders de oude enkele ladderId. Sierk, 6 dec 2026: "Bij
+// een toernooi kies je toch voor welke ladder deze meetelt?" ⚠ Een kopie staat
+// in js/ladder.js; de rekentest "Seizoen en activiteit" legt ze naast elkaar.
+function toernooiTeltVoorLadder(t, ladderId) {
+  if (!t || !ladderId) return false;
+  const ids = Array.isArray(t.rankingLadderIds) && t.rankingLadderIds.length
+    ? t.rankingLadderIds : (t.ladderId ? [t.ladderId] : []);
+  return ids.includes(ladderId);
+}
+
+// v6.6.2: wanneer begon het seizoen van deze ladder? Sinds 6.6.2 staat het op
+// het ladderblad (`seizoen.start`); voor een seizoen dat daarvóór begon de
+// laatste regel van deze ladder in het archief. Onbekend: 0.
+function seizoenStartVan(ladderData, archiefSeizoenen, ladderId) {
+  const start = Number(ladderData && ladderData.seizoen && ladderData.seizoen.start) || 0;
+  if (start) return start;
+  return (Array.isArray(archiefSeizoenen) ? archiefSeizoenen : [])
+    .filter(s => s && s.ladderId === ladderId && Number(s.timestamp) > 0)
+    .reduce((m, s) => Math.max(m, Number(s.timestamp)), 0);
+}
+
+// v6.6.2: inactiviteit telt vanaf de referentiedatum of de seizoensstart,
+// wat het laatst is. Vóór 6.6.2 bleef de referentiedatum bij een nieuw seizoen
+// staan (MP: 1 april), en dan zou op 7 dec 2026 bijna iedereen als 35 weken
+// inactief zijn gezien (nagespeeld: 26 spelers verschoven).
+function cfgMetSeizoen(cfg, seizoenStart) {
+  const ref = new Date(cfg.inactiviteitReferentiedatum || '2026-04-01').getTime();
+  if (!seizoenStart || !(seizoenStart > ref)) return cfg;
+  return { ...cfg, inactiviteitReferentiedatum: new Date(seizoenStart).toISOString() };
+}
+
+function berekenActiviteitsStats(uitslagen, toernooien, cfg, nu, naamNaarUid = {}, opties = {}) {
+  // v6.6.2: alleen dit seizoen, en toernooien alleen voor deze ladder.
+  const vanaf = Number(opties.seizoenStart) || 0;
+  const ladderId = opties.ladderId || null;
   const refTs = new Date(cfg.inactiviteitReferentiedatum || '2026-04-01').getTime();
   const nuD = new Date(nu);
   const huidigeMaand = nuD.getFullYear() * 12 + nuD.getMonth();
@@ -993,6 +1029,7 @@ function berekenActiviteitsStats(uitslagen, toernooien, cfg, nu, naamNaarUid = {
     if (u && u.teltMee === false) continue;
     const ts = _uitslagTs(u);
     if (ts == null) continue;
+    if (ts < vanaf) continue;   // v6.6.2: van vóór dit seizoen
     const d = new Date(ts);
     const maandKey = d.getFullYear() * 12 + d.getMonth();
 
@@ -1024,11 +1061,13 @@ function berekenActiviteitsStats(uitslagen, toernooien, cfg, nu, naamNaarUid = {
   }
 
   for (const t of (toernooien || [])) {
+    if (ladderId && !toernooiTeltVoorLadder(t, ladderId)) continue;   // v6.6.2
     for (const dag of (t.dagen || [])) {
       const gespeeld = dag.afgerond === true || (dag.datum && new Date(dag.datum).getTime() <= nu);
       if (!gespeeld || !dag.datum) continue;
       const ts = new Date(dag.datum).getTime();
       if (isNaN(ts)) continue;
+      if (ts < vanaf) continue;   // v6.6.2: van vóór dit seizoen
       const dd = new Date(ts);
       const maandKey = dd.getFullYear() * 12 + dd.getMonth();
       const flights = Array.isArray(dag.flights) ? dag.flights : [];
@@ -2200,10 +2239,11 @@ async function _verwerkActiviteitEenLadder(fs, ladderDoc, nu) {
   const standenCol = ladderRef.collection('standen');
   const puntenCol  = ladderRef.collection('punten');
 
-  const [standenSnap, puntenSnap, spelersSnap, toernooienSnap] = await Promise.all([
+  const [standenSnap, puntenSnap, spelersSnap, toernooienSnap, archiefSnap] = await Promise.all([
     standenCol.get(), puntenCol.get(),
     Promise.all(spelerIds.map(uid => fs.collection('spelers').doc(uid).get())),
     fs.collection('toernooien').get(),
+    fs.collection('ladder').doc('archief').get(),   // v6.6.2: seizoensstart van vóór 6.6.2
   ]);
   const standenMap = {}; standenSnap.forEach(d => { standenMap[d.id] = d.data(); });
   const puntenMap  = {}; puntenSnap.forEach(d => { puntenMap[d.id] = d.data(); });
@@ -2213,7 +2253,13 @@ async function _verwerkActiviteitEenLadder(fs, ladderDoc, nu) {
   const uitslagen  = ladderData.uitslagen || [];
   const toernooien = toernooienSnap.docs.map(d => d.data());
   const naamNaarUid = bouwNaamNaarUid(naamVanUid);
-  const stat = berekenActiviteitsStats(uitslagen, toernooien, cfg, nu, naamNaarUid);
+  // v6.6.2 (stap 1a): alleen dit seizoen en alleen toernooien voor deze ladder;
+  // inactiviteit vanaf de seizoensstart als die later is dan de referentiedatum.
+  const seizoenStart = seizoenStartVan(ladderData,
+    archiefSnap && archiefSnap.exists ? (archiefSnap.data() || {}).seizoenen : [], ladderDoc.id);
+  const cfgSeizoen = cfgMetSeizoen(cfg, seizoenStart);
+  const stat = berekenActiviteitsStats(uitslagen, toernooien, cfgSeizoen, nu, naamNaarUid,
+    { seizoenStart, ladderId: ladderDoc.id });
 
   // Huidige volgorde, schoongetrokken naar 1..N.
   const rijen = spelerIds.map(uid => ({
@@ -2233,7 +2279,7 @@ async function _verwerkActiviteitEenLadder(fs, ladderDoc, nu) {
   // Doel bepalen en ALLEEN het verschil toepassen.
   for (const r of rijen) {
     const naam = naamVanUid[r.uid] || r.uid;
-    const doel = doelVerschuivingVoorSpeler(r.uid, stat, cfg, naam, r.positie, N, nu);
+    const doel = doelVerschuivingVoorSpeler(r.uid, stat, cfgSeizoen, naam, r.positie, N, nu);   // v6.6.2
     r.doel = doel;
     r.stap = doel - r.verschuiving;          // positief = omhoog
     r.sorteer = r.positie - r.stap;          // nieuwe gewenste plek
@@ -2866,6 +2912,10 @@ exports.resetLadderSeizoen = onCall(
 
     const ladderRef = fs.collection('ladders').doc(ladderId);
     if (!(await ladderRef.get()).exists) throw new HttpsError('not-found', 'Ladder niet gevonden.');
+    // v6.6.2: sinds de standen van wie niet in de volgorde staat worden
+    // opgeruimd, zou een lege volgorde álle standen wissen. De app stuurt dat
+    // nooit; de server weigert het ook.
+    if (volgorde.length === 0) throw new HttpsError('invalid-argument', 'De nieuwe beginstand is leeg.');
 
     let opgeruimd = 0;
     opgeruimd += await _wisCollectie(ladderRef.collection('punten'));
@@ -2874,15 +2924,26 @@ exports.resetLadderSeizoen = onCall(
     opgeruimd += await _wisCollectie(ladderRef.collection('teruggedraaid'));
 
     // Standen resetten op de nieuwe volgorde, tellers op nul.
+    // v6.6.2 (stap 1a): en de standen van wie NIET in de nieuwe volgorde staat
+    // (oud-leden) weg — die bleven tot nu met hun oude plek op de achtergrond
+    // staan (kaart L11/G).
+    const bestaandeStanden = await ladderRef.collection('standen').get();
+    const inVolgorde = new Set(volgorde);
     const batch = fs.batch();
+    let oudLeden = 0;
+    bestaandeStanden.forEach(d => { if (!inVolgorde.has(d.id)) { batch.delete(d.ref); oudLeden++; } });
     volgorde.forEach((uid, i) => {
       batch.set(ladderRef.collection('standen').doc(uid), {
         rank: i + 1, partijen: 0, gewonnen: 0, prevRank: null,
       });
     });
+    // v6.6.2: het seizoen wordt een vast begrip op het ladderblad. Alles wat
+    // per seizoen telt (activiteit, toernooien) telt vanaf deze start.
+    const naam = String(data?.naam || '').trim().slice(0, 100) || null;
+    batch.set(ladderRef, { seizoen: { naam, start: Date.now() } }, { merge: true });
     await batch.commit();
 
-    return { success: true, spelers: volgorde.length, opgeruimd };
+    return { success: true, spelers: volgorde.length, opgeruimd: opgeruimd + oudLeden };
   }
 );
 
