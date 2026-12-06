@@ -1692,7 +1692,18 @@
       </p>
     </div>
 
-    <div class="modal-actions">
+    <!-- v6.6.0: logboek, melding "intussen gewijzigd", en eerst laten zien wat er verandert -->
+    <div class="section-title" style="margin-top:16px">Laatste wijzigingen</div>
+    <div id="instellingen-logboek" style="font-size:12px;color:var(--mid);line-height:1.6;margin-bottom:12px"></div>
+    <p id="instellingen-intussen" style="display:none;font-size:13px;color:var(--alert-text);margin:0 0 12px"></p>
+    <div id="instellingen-bevestig" style="display:none">
+      <div id="instellingen-bevestig-tekst" style="font-size:13px;margin:0 0 8px"></div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" style="flex:1" onclick="instellingenTerug()">Terug</button>
+        <button class="btn btn-primary" style="flex:2" id="instellingen-bevestig-knop" onclick="bevestigInstellingen()">Bevestigen</button>
+      </div>
+    </div>
+    <div class="modal-actions" id="instellingen-acties">
       <button class="btn btn-ghost" style="flex:1" onclick="closeModal('modal-ladder-instellingen')">Annuleren</button>
       <button class="btn btn-primary" style="flex:2" onclick="slaLadderInstellingenOp()">Opslaan</button>
     </div>
@@ -1777,7 +1788,17 @@
   <div class="modal">
     <h3>Ladderstand herstellen</h3>
     <p style="font-size:13px;color:var(--mid);margin-bottom:12px">Kies een moment om naar terug te keren. Snapshots worden 2 jaar bewaard. De huidige stand wordt automatisch vastgelegd voordat er hersteld wordt.</p>
+    <p id="snapshots-uitleg-partij" style="font-size:13px;color:var(--mid);margin-bottom:12px">Terugzetten zet de hele ladder terug naar dat moment; alles wat daarna kwam gaat ook terug. "Vóór partij" is de stand vlak vóór die partij. Oudere snapshots "Na partij" zijn de stand erna. Je ziet eerst wie er verschuift. Een partij ongedaan maken kan ook bij Uitslag, met Terugdraaien.</p>
     <div id="snapshots-list"></div>
+    <!-- v6.5.7: eerst zien wat terugzetten doet; pas de knop Terugzetten doet het. -->
+    <div id="snapshot-bevestig" style="display:none">
+      <p id="snapshot-bevestig-titel" style="font-weight:600;font-size:14px;margin:0 0 8px"></p>
+      <div id="snapshot-bevestig-tekst"></div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" style="flex:1" onclick="snapshotTerugNaarLijst()">Terug</button>
+        <button class="btn btn-gold" style="flex:2" id="snapshot-terugzetten-knop" onclick="bevestigSnapshotHerstel()">Terugzetten</button>
+      </div>
+    </div>
     <button class="btn btn-ghost btn-block" style="margin-top:16px" onclick="closeModal('modal-snapshots')">Sluiten</button>
   </div>
 </div>
@@ -1839,6 +1860,19 @@
   </div>
 </div>
 
+<!-- v6.5.5: betaald-vinkje uitzetten vraagt eerst bevestiging (zetBetaald in
+     js/ladder.js). Aanzetten blijft één tik. -->
+<div class="modal-overlay" id="modal-betaald-uit" style="align-items:center">
+  <div class="modal" style="border-radius:16px">
+    <h3>Betaald weghalen?</h3>
+    <p id="betaald-uit-tekst" style="font-size:14px;line-height:1.5;color:var(--dark);margin:0 0 16px"></p>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" style="flex:1" onclick="closeModal('modal-betaald-uit')">Annuleren</button>
+      <button class="btn btn-primary" style="flex:2" id="betaald-uit-knop" onclick="bevestigBetaaldUit()">Niet betaald zetten</button>
+    </div>
+  </div>
+</div>
+
 <!-- Nieuw seizoen modal — v6.5.0: per ladder, met een keuze voor de beginstand
      en de nieuwe stand meteen als lijst. Zie js/archief.js. -->
 <div class="modal-overlay" id="modal-nieuw-seizoen" style="align-items:center">
@@ -1863,6 +1897,7 @@
       <div id="seizoen-voorbeeld" style="max-height:40vh;overflow-y:auto"></div>
     </div>
     <p id="seizoen-gevolg" style="font-size:13px;color:var(--mid);line-height:1.5;margin:0 0 14px"></p>
+    <p id="seizoen-waarschuwing" style="display:none;font-size:13px;color:var(--alert-text);line-height:1.5;margin:0 0 14px"></p>
     <div class="modal-actions">
       <button class="btn btn-ghost" style="flex:1" onclick="closeModal('modal-nieuw-seizoen')">Annuleren</button>
       <button class="btn btn-gold" style="flex:2" id="seizoen-start-knop" onclick="bevestigNieuwSeizoen()">Nieuw seizoen starten</button>

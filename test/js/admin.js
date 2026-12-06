@@ -26,7 +26,7 @@ import { db, auth, firebaseConfig, IS_TEST, LADDERS_COL, TOERNOOIEN_COL, UITSLAG
 // precies waarom het profiel er eerst af moet.
 import { store, alleLadders, activeLadderId,
   huidigeBruiker, isGastProfiel } from './store.js';
-import { slaActievePartijenOp, getLadderData, getLadderConfig, getUsers, saveUsers,
+import { getLadderData, getLadderConfig, getUsers, saveUsers,
   isBeheerderRol, isCoordinatorRol, toast, meldFout, laadUitdagingen,
   normaliseerLadderRangen, ladderIntegriteitsRapport, herstelLadderIntegriteit,
   herstelVerbinding, leesHerstelSpoor, leesOpstartSpoor, opstartTekst } from './auth.js';

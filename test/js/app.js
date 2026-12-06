@@ -55,11 +55,11 @@ import { renderToernooi, herlaadToernooien, selecteerToernooi, gaNaarToernooiOve
   annuleerToernooi, kiesTRankingLadder,
   selecteerDag, selecteerSpelersTab, openNieuweDagModal, voegDagToe, sluitDagAf, renderDagBlokken,
   voegTeamToe, hernoemTeam, verwijderTeam, zetSpelerTeam, zetTeamTelling, zetTeamBesteN } from './toernooi.js';
-import { openLadderInstellingen, slaLadderInstellingenOp,
+import { openLadderInstellingen, slaLadderInstellingenOp, bevestigInstellingen, instellingenTerug,
   openNieuweLadderModal, maakNieuweLadder, verschuifLadder,
   verwijderLadder, openLadderSpelersModal, slaLadderSpelersOp, openLadderBeheren,
   renderAdminLadders, openSnapshotsModal, slaSnapshotOp,
-  herstelSnapshot , draaiActiviteitNu, maakSnapshotNu } from './beheer.js';
+  herstelSnapshot , draaiActiviteitNu, maakSnapshotNu, bevestigSnapshotHerstel, snapshotTerugNaarLijst } from './beheer.js';
 import { renderKnockoutLadderKaart, openKnockoutIndeling,
   renderKnockoutIndelingModal, bevestigKnockoutIndeling,
   verwerkKnockoutVoortgang, verwerkKnockoutUitslag,
@@ -236,6 +236,8 @@ window.openFlightIndelingDag = openFlightIndelingDag;
 window.slaFlightIndelingDagOp = slaFlightIndelingDagOp;
 window.openLadderInstellingen = openLadderInstellingen;
 window.slaLadderInstellingenOp = slaLadderInstellingenOp;
+window.bevestigInstellingen = bevestigInstellingen;   // v6.6.0
+window.instellingenTerug = instellingenTerug;         // v6.6.0
 window.openNieuweLadderModal = openNieuweLadderModal;
 window.maakNieuweLadder = maakNieuweLadder;
 window.verschuifLadder = verschuifLadder;
@@ -247,6 +249,8 @@ window.renderAdminLadders = renderAdminLadders;
 window.openSnapshotsModal = openSnapshotsModal;
 window.slaSnapshotOp = slaSnapshotOp;
 window.herstelSnapshot = herstelSnapshot;
+window.bevestigSnapshotHerstel = bevestigSnapshotHerstel;   // v6.5.7
+window.snapshotTerugNaarLijst = snapshotTerugNaarLijst;     // v6.5.7
 // v5.1.0: activiteitscorrectie handmatig draaien (coordinator/beheerder).
 window.draaiActiviteitNu = draaiActiviteitNu;
 // v5.2.0: handmatig een snapshot maken (coordinator/beheerder).
@@ -271,7 +275,7 @@ window.toggleAdminKaart = toggleAdminKaart;
 // ─── Versienummer — direct zetten zodat zichtbaar is dat app.js laadt ────────
 // v3.0.0-11.3: TEST-suffix als app draait onder /test/ (maakt productie vs test zichtbaar)
 document.addEventListener('DOMContentLoaded', () => {
-  const VERSION = 'v6.5.4';
+  const VERSION = 'v6.6.1';
   const IS_TEST = location.pathname.includes('/test/');
   const label = VERSION + (IS_TEST ? ' TEST' : '');
   const badge = document.getElementById('versie-badge');
@@ -315,7 +319,7 @@ window.kiesTRankingLadder = kiesTRankingLadder;
 // In plaats daarvan een niet-storende banner met "Update beschikbaar" knop.
 // Zo wordt scoring nooit onderbroken door een automatische reload.
 (function initVersieCheck() {
-  const LOKALE_VERSIE = 'v6.5.4';
+  const LOKALE_VERSIE = 'v6.6.1';
   let _versieCheckBezig = false;
   let _updateBannerZichtbaar = false;
 

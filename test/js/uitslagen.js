@@ -7,12 +7,12 @@ import { store, alleLadders, activeLadderId, _beheerPartijId, _beheerWinnaars } 
 
 // v4.2.0: zelfde Cloud Function als in ronde.js — zie de toelichting daar.
 const _verwerkPartijUitslagFnBeheer = httpsCallable(functions, 'verwerkPartijUitslag');
-import { slaActievePartijenOp, slaUitslagenOp, getLadderData, getLadderConfig, getUsers, saveUsers, isBeheerderRol, isCoordinatorRol, toast, meldFout, laadUitdagingen } from './auth.js';
+import { getLadderData, getLadderConfig, getUsers, saveUsers, isBeheerderRol, isCoordinatorRol, toast, meldFout, laadUitdagingen,
+  verwijderActievePartijUitLijst, voegUitslagToe, markeerUitslagTeruggedraaidInLijst } from './auth.js';   // v6.6.0
 import { mijnPartij, kortNaam } from './partij.js';
 import { getLadderSpelers, ladderStandenGeladen } from './ladder-view.js';
 import { renderLadder } from './ladder.js';
 import { renderRonde, showLadderChanges, verwijderPartijMetRetry, wachtOpScoreOpslag, berekenMatchStand, matchScoreTekst, matchWinnaarUitScores } from './ronde.js';
-import { slaSnapshotOp } from './beheer.js';
 import { getFirestore, doc, collection, onSnapshot, setDoc, getDoc, updateDoc, deleteDoc, getDocs, addDoc, query, where, orderBy } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { closeModal } from './admin.js';
 
@@ -305,23 +305,22 @@ function uitslagStempel(u) {
 //  vertelt waarom.
 // ============================================================
 async function _markeerUitslagTeruggedraaid(ladderId, partijId) {
+  // Meteen zichtbaar op dit toestel.
   const idx = alleLadders.findIndex(l => l.id === ladderId);
-  if (idx < 0) return true;
-  const lijst = alleLadders[idx].data?.uitslagen;
-  if (!Array.isArray(lijst)) return true;
-
-  let gewijzigd = false;
-  lijst.forEach(u => {
-    if (u && u.partijId === partijId && u.teruggedraaid !== true) {
-      u.teruggedraaid = true;
-      u.teltMee = false;
-      gewijzigd = true;
-    }
-  });
-  if (!gewijzigd) return true;
-
+  const lijst = idx >= 0 ? alleLadders[idx].data?.uitslagen : null;
+  if (Array.isArray(lijst)) {
+    lijst.forEach(u => {
+      if (u && u.partijId === partijId && u.teruggedraaid !== true) {
+        u.teruggedraaid = true;
+        u.teltMee = false;
+      }
+    });
+  }
+  // v6.6.0: in de database alleen deze uitslag markeren, tegen de actuele
+  // lijst — ook als de kopie op dit toestel hem (nog) niet kende. Tot nu werd
+  // de hele lijst van dit toestel teruggeschreven.
   try {
-    await slaUitslagenOp(ladderId);
+    await markeerUitslagTeruggedraaidInLijst(ladderId, partijId);
     return true;
   } catch (e) {
     console.error('uitslag markeren als teruggedraaid mislukt:', e);
@@ -498,13 +497,19 @@ async function bevestigBeheerUitslag() {
     if (!alleLadders[lIdx].data) alleLadders[lIdx].data = {};
     if (!alleLadders[lIdx].data.uitslagen) alleLadders[lIdx].data.uitslagen = [];
     alleLadders[lIdx].data.uitslagen.unshift(uitslag);
-    await slaUitslagenOp(p.ladderId);
+    // v6.6.0: alleen deze uitslag erbij, tegen de actuele database.
+    try { await voegUitslagToe(p.ladderId, uitslag); }
+    catch (e) {
+      console.error('uitslag bewaren mislukt:', e);
+      toast('De uitslag is verwerkt, maar staat nog niet in de uitslagenlijst — controleer je verbinding', 9000);
+    }
     alleLadders[lIdx].actievePartijen = (alleLadders[lIdx].actievePartijen || [])
       .filter(ap => ap.partijId !== _beheerPartijId);
   }
   await verwijderPartijMetRetry(p.ladderId, _beheerPartijId);
   // v4.2.0: standen/{uid} is al bijgewerkt door de Cloud Function hierboven.
-  slaSnapshotOp(`Partij: ${p.spelers.map(s => s.naam.split(' ')[0]).join(' vs ')}`, p.ladderId);
+  // v6.5.7: geen snapshot meer vanuit de app na een partij — de server legt
+  // "Vóór partij: …" vast in dezelfde schrijfactie (zie verwerkPartijUitslag).
   showLadderChanges(changes);
   } catch(e) { meldFout('Uitslag bevestigen', e); }
 }
@@ -523,7 +528,8 @@ async function annuleerEigenPartij() {
     alleLadders[idx].actievePartijen = (alleLadders[idx].actievePartijen || [])
       .filter(ap => ap.partijId !== p.partijId);
   }
-  await setDoc(doc(db, 'ladders', ladderId), { actievePartijen: alleLadders[idx >= 0 ? idx : 0]?.actievePartijen || [] }, { merge: true });
+  // v6.6.0: alleen deze partij eruit, tegen de actuele database.
+  await verwijderActievePartijUitLijst(ladderId, p.partijId);
 
   closeModal('modal-uitslag');
   renderRonde();
@@ -548,7 +554,8 @@ async function verwijderActievePartij() {
     const i2 = alleLadders.indexOf(ladderMetPartij);
     alleLadders[i2].actievePartijen = alleLadders[i2].actievePartijen
       .filter(ap => ap.partijId !== _beheerPartijId);
-    await setDoc(doc(db, 'ladders', ladderMetPartij.id), { actievePartijen: alleLadders[i2].actievePartijen }, { merge: true });
+    // v6.6.0: alleen deze partij eruit, tegen de actuele database.
+    await verwijderActievePartijUitLijst(ladderMetPartij.id, _beheerPartijId);
   }
   closeModal('modal-beheer-partij');
   renderUitslagen();

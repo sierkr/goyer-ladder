@@ -1723,7 +1723,10 @@ test.describe('Toernooi — de hele route', () => {
 
     // Het geheim staat NIET op het openbare toernooidocument. v5.38.0: dat geldt
     // nu voor de pincode — het openbare document draagt alleen namen.
-    expect(JSON.stringify(t)).not.toContain('1234');
+    // v6.6.0: niet als stukje van een langer getal. Op 5 dec 2026 viel deze
+    // proef om op "timestamp":1796512123445 — daar staat 1234 toevallig in;
+    // de pincode stond er niet. Een vals alarm maakt de controle waardeloos.
+    expect(JSON.stringify(t), 'de pincode staat niet op het openbare document').not.toMatch(/(^|[^0-9])1234([^0-9]|$)/);
 
     // En de gast zit in geen enkele ladder.
     const ladder = await beheerDb.doc('ladders/mp').get();

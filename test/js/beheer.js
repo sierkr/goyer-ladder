@@ -21,10 +21,10 @@ const _verwijderLadderFn     = httpsCallable(functions, 'verwijderLadderVolledig
 // Lokale cache van de zojuist geladen punten voor de open Spelers-modal,
 // gebruikt voor de live positie-preview terwijl je typt (geen extra reads).
 let _puntenModalScores = {}; // uid -> score
-import { slaActievePartijenOp, getLadderData, getLadderConfig, getUsers, saveUsers, isBeheerderRol, isCoordinatorRol, toast, meldFout, laadUitdagingen, normaliseerLadderRangen, herstelLadderIntegriteit } from './auth.js';
+import { getLadderData, getLadderConfig, getUsers, saveUsers, isBeheerderRol, isCoordinatorRol, toast, meldFout, laadUitdagingen, normaliseerLadderRangen, herstelLadderIntegriteit } from './auth.js';
 import { laadInviteStatus } from './auth.js';
 import { renderLadder } from './ladder.js';
-import { getFirestore, doc, collection, onSnapshot, setDoc, getDoc, updateDoc, deleteDoc, getDocs, addDoc, query, where, orderBy, writeBatch } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
+import { getFirestore, doc, collection, onSnapshot, setDoc, getDoc, getDocFromServer, updateDoc, deleteDoc, getDocs, addDoc, query, where, orderBy, limit, writeBatch } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { closeModal } from './admin.js';
 
 
@@ -37,11 +37,9 @@ import { closeModal } from './admin.js';
 // direct het puntenaantal aan (zie openLadderSpelersModal), waaruit de
 // positie 1..N wordt afgeleid.
 
-function openLadderInstellingen(ladderId) {
-  const ladder = alleLadders.find(l => l.id === ladderId);
-  if (!ladder) return;
-  store._instellingenLadderId = ladderId;
-  const cfg = ladder.config || DEFAULT_LADDER_CONFIG;
+// Vult het formulier. Sinds v6.6.0 met de instellingen zoals ze NU in de
+// database staan (zie openLadderInstellingen hieronder).
+function _vulInstellingenFormulier(ladder, cfg) {
 
   document.getElementById('ladder-instellingen-titel').textContent = `Instellingen — ${ladder.naam}`;
   document.getElementById('cfg-laag-stijg').value = cfg.laagStijg ?? 4;
@@ -96,8 +94,6 @@ function openLadderInstellingen(ladderId) {
   // tot nu toe werkte.
   // v5.51.0: per spelvorm "zichtbaar" en "telt mee". Matchplay vast aan.
   tekenSpelvormenTabel(cfg);
-
-  document.getElementById('modal-ladder-instellingen').classList.add('open');
 }
 
 // ============================================================
@@ -183,24 +179,116 @@ async function draaiActiviteitNu() {
   }
 }
 
-async function slaLadderInstellingenOp() {
+// ============================================================
+//  LADDERINSTELLINGEN — v6.6.0: de server beslist, de app vraagt
+// ------------------------------------------------------------
+//  Sierk, 5 december 2026: "Spelers zonder partijen onderaan" uitgezet, later
+//  stond hij weer aan. Gemeten in de emulator (twee toestellen, echte regels):
+//  een app die al openstond toonde in dit venster nog de oude instelling, en
+//  Opslaan — ook zonder iets te veranderen — schreef ALLE instellingen terug,
+//  dus ook die oude. "Dit moet echt nog robuuster."
+//
+//  Nu:
+//   - bij openen leest het venster de instellingen vers uit de database;
+//   - Opslaan rekent uit wat JIJ veranderde en toont dat eerst ("Bij
+//     bevestigen: …"); pas Bevestigen stuurt het naar de server;
+//   - de server (wijzigLadderInstellingen) slaat alleen die velden op, en
+//     alleen als ze in de database nog staan zoals jouw venster ze liet zien;
+//     anders niets, met een melding wie het intussen veranderde;
+//   - daarna leest de app terug uit de database en meldt wat er nu staat;
+//   - onderaan staat het logboek: wie wat wanneer veranderde.
+//  De app mag `config` zelf niet meer schrijven (firestore.rules), dus ook een
+//  oude versie op een ander toestel kan niets meer terugzetten.
+// ============================================================
+const _wijzigInstellingenFn = httpsCallable(functions, 'wijzigLadderInstellingen');
 
-  try {
-  const ladderId = _instellingenLadderId;
-  if (!ladderId) return;
+const INSTELLING_NAMEN = {
+  laagStijg: 'Lager gerankte wint: winnaar stijgt',
+  laagZak: 'Lager gerankte wint: verliezer zakt',
+  hoogStijg: 'Hoger gerankte wint: winnaar stijgt',
+  hoogZak: 'Hoger gerankte wint: verliezer zakt',
+  verliezerNaarWinnaar: 'Verliezer zakt naar plek van winnaar',
+  drempel: 'Drempelwaarde (max verschil)',
+  zonderPartijenOnderaan: 'Spelers zonder partijen onderaan',
+  activiteitPeriode: 'Activiteit verwerken',
+  inactiviteitReferentiedatum: 'Referentiedatum activiteit',
+  inactiviteitAan: 'Inactiviteitsval',
+  inactiviteitDrempelWeken: 'Straf start na (weken)',
+  inactiviteitModel: 'Strafmodel',
+  frequentieBonusAan: 'Frequentie-bonus',
+  frequentieBonusPartijen: 'Frequentie-bonus vanaf (partijen)',
+  frequentieBonusPlekken: 'Frequentie-bonus (plekken)',
+  diversiteitsBonusAan: 'Diversiteitsbonus',
+  diversiteitsBonusDrempel: 'Diversiteitsbonus vanaf (tegenstanders)',
+  diversiteitsBonusPlekken: 'Diversiteitsbonus (plekken)',
+  icoonAan: 'Activiteitsicoontjes',
+  spelvormenZichtbaar: 'Spelvormen zichtbaar',
+  spelvormenMee: 'Spelvormen tellen mee',
+};
 
-  // v5.41.0 / v5.51.0: de controle "minstens één spelvorm telt mee" is niet
-  // meer nodig: Matchplay telt altijd mee.
+// Zelfde vergelijking als de server (_gelijkeInstelling): ontbreekt = null,
+// volgorde van sleutels telt niet.
+function instellingGelijk(a, b) {
+  const norm = (v) => {
+    if (v === undefined) return null;
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      return Object.keys(v).sort().reduce((o, k) => { o[k] = norm(v[k]); return o; }, {});
+    }
+    return v;
+  };
+  return JSON.stringify(norm(a)) === JSON.stringify(norm(b));
+}
+
+function instellingWaardeTekst(veld, w) {
+  if (w === null || w === undefined) return 'niet ingesteld';
+  if (typeof w === 'boolean') return w ? 'aan' : 'uit';
+  if (veld === 'activiteitPeriode') return w === 'week' ? 'wekelijks' : 'maandelijks';
+  if (veld === 'inactiviteitModel') return ({ zacht: 'zacht', middel: 'gemiddeld', fors: 'fors' })[w] || String(w);
+  if (veld === 'inactiviteitReferentiedatum' && /^\d{4}-\d{2}-\d{2}$/.test(w)) {
+    const [j, m, d] = w.split('-'); return `${Number(d)}-${Number(m)}-${j}`;
+  }
+  return String(w);
+}
+
+// Eén regel tekst voor een wijziging, in het venster en in het logboek.
+function beschrijfInstellingWijziging(veld, van, naar) {
+  if (veld === 'alles') return 'Alle instellingen teruggezet uit een reservekopie';
+  const naam = INSTELLING_NAMEN[veld] || veld;
+  if (veld === 'spelvormenZichtbaar' || veld === 'spelvormenMee') {
+    const a = (van && typeof van === 'object') ? van : {};
+    const b = (naar && typeof naar === 'object') ? naar : {};
+    const delen = SPELVORM_VOLGORDE
+      .filter(t => (a[t] === true) !== (b[t] === true))
+      .map(t => `${SPELVORMEN[t]?.naam || t} ${b[t] === true ? 'aan' : 'uit'}`);
+    return `${naam}: ${delen.length ? delen.join(', ') : 'gewijzigd'}`;
+  }
+  return `${naam}: ${instellingWaardeTekst(veld, van)} naar ${instellingWaardeTekst(veld, naar)}`;
+}
+
+// Wat veranderde JIJ? `basisFormulier` = het formulier zoals het opende,
+// `nuFormulier` = zoals het nu is, `basisConfig` = wat er toen in de database
+// stond (dat gaat als `van` naar de server, die het controleert).
+function instellingenWijzigingen(basisFormulier, nuFormulier, basisConfig) {
+  const cfg = basisConfig || {};
+  return Object.keys(nuFormulier || {})
+    .filter(veld => !instellingGelijk((basisFormulier || {})[veld], nuFormulier[veld]))
+    .map(veld => ({
+      veld,
+      van: cfg[veld] === undefined ? null : cfg[veld],
+      naar: nuFormulier[veld],
+      getoond: (basisFormulier || {})[veld],
+    }));
+}
+
+function leesInstellingenFormulier() {
   const { zicht: spelvormenZichtbaar, mee: spelvormenMee } = leesSpelvormenTabel();
-
-  const config = {
+  return {
     laagStijg: parseInt(document.getElementById('cfg-laag-stijg').value) || 4,
     laagZak: parseInt(document.getElementById('cfg-laag-zak').value) || 2,
     hoogStijg: parseInt(document.getElementById('cfg-hoog-stijg').value) || 1,
     hoogZak: parseInt(document.getElementById('cfg-hoog-zak').value) || 1,
     verliezerNaarWinnaar: document.getElementById('cfg-verliezer-naar-winnaar').checked,
     drempel: parseInt(document.getElementById('cfg-drempel').value) || 4,
-    // Activiteitssysteem
     inactiviteitAan: document.getElementById('cfg-inactiviteit-aan').checked,
     inactiviteitReferentiedatum: document.getElementById('cfg-inactiviteit-referentiedatum').value || '2026-04-01',
     inactiviteitDrempelWeken: parseInt(document.getElementById('cfg-inactiviteit-drempel').value) || 4,
@@ -218,19 +306,158 @@ async function slaLadderInstellingenOp() {
     // v5.1.0: 'maand' = eerste maandag van de maand · 'week' = elke maandag
     activiteitPeriode: document.getElementById('cfg-activiteit-periode').value === 'week' ? 'week' : 'maand',
   };
+}
 
-  
-  // Sla op in Firestore — alleen config aanraken via merge
-  await setDoc(doc(db, 'ladders', ladderId), { config }, { merge: true });
+let _instellingenBasis = null;   // { ladderId, config, formulier }
+let _instellingenTeBevestigen = null;
+let _instellingenBezig = false;
 
-  // Update cache
-  const idx = alleLadders.findIndex(l => l.id === ladderId);
-  if (idx >= 0) alleLadders[idx].config = config;
-  // config zit in alleLadders[idx].config — geen state singleton meer
+function _instellingenToonActies() {
+  document.getElementById('instellingen-bevestig').style.display = 'none';
+  document.getElementById('instellingen-acties').style.display = '';
+  const knop = document.getElementById('instellingen-bevestig-knop');
+  knop.style.display = '';
+  knop.disabled = false;
+  knop.textContent = 'Bevestigen';
+  knop.setAttribute('onclick', 'bevestigInstellingen()');
+}
 
-  closeModal('modal-ladder-instellingen');
-  toast('Instellingen opgeslagen ✓');
-  } catch(e) { meldFout('Ladderinstellingen opslaan', e); }
+async function openLadderInstellingen(ladderId) {
+  const ladder = alleLadders.find(l => l.id === ladderId);
+  if (!ladder) return;
+  store._instellingenLadderId = ladderId;
+  // Vers uit de database, niet uit de kopie op dit toestel.
+  let ruw;
+  try {
+    const snap = await getDocFromServer(doc(db, 'ladders', ladderId));
+    ruw = (snap.exists() ? snap.data().config : null) || {};
+  } catch (e) {
+    console.error('instellingen vers lezen mislukt:', e);
+    toast('De instellingen konden niet uit de database worden gelezen. Controleer je verbinding en probeer het opnieuw.', 9000);
+    return;
+  }
+  ladder.config = Object.keys(ruw).length ? ruw : (ladder.config || null);
+  _vulInstellingenFormulier(ladder, Object.keys(ruw).length ? ruw : DEFAULT_LADDER_CONFIG);
+  _instellingenBasis = { ladderId, config: JSON.parse(JSON.stringify(ruw)), formulier: leesInstellingenFormulier() };
+  _instellingenTeBevestigen = null;
+  _instellingenBezig = false;
+  const intussen = document.getElementById('instellingen-intussen');
+  intussen.style.display = 'none';
+  intussen.textContent = '';
+  _instellingenToonActies();
+  laadInstellingenLog(ladderId);
+  document.getElementById('modal-ladder-instellingen').classList.add('open');
+}
+
+// Wordt aangeroepen door de luisteraar op het ladderblad (js/auth.js).
+function meldInstellingenElders(ladderId, cfg) {
+  const modal = document.getElementById('modal-ladder-instellingen');
+  if (!modal || !modal.classList.contains('open')) return;
+  if (!_instellingenBasis || _instellingenBasis.ladderId !== ladderId || _instellingenBezig) return;
+  if (instellingGelijk(cfg || {}, _instellingenBasis.config || {})) return;
+  const el = document.getElementById('instellingen-intussen');
+  el.textContent = 'Let op: de instellingen van deze ladder zijn intussen ergens anders gewijzigd. ' +
+    'Sluit het venster en open het opnieuw om te zien wat er nu staat.';
+  el.style.display = '';
+}
+store._opInstellingenGewijzigd = meldInstellingenElders;
+
+async function laadInstellingenLog(ladderId) {
+  const el = document.getElementById('instellingen-logboek');
+  if (!el) return;
+  el.textContent = 'Laden…';
+  try {
+    const snap = await getDocs(query(collection(db, 'ladders', ladderId, 'instellingenLog'), orderBy('op', 'desc'), limit(10)));
+    if (snap.empty) {
+      el.textContent = 'Nog geen wijzigingen vastgelegd. Het logboek begint bij versie 6.6.0.';
+      return;
+    }
+    el.innerHTML = snap.docs.map(d => {
+      const r = d.data();
+      return `<div class="instellingen-logregel">${esc(r.datum || '')} · ${esc(r.doorNaam || '')}: ${esc(beschrijfInstellingWijziging(r.veld, r.van, r.naar))}</div>`;
+    }).join('');
+  } catch (e) {
+    console.warn('instellingenlog laden mislukt:', e);
+    el.textContent = 'Het logboek kon niet worden geladen.';
+  }
+}
+
+// De knop Opslaan: nog niets opslaan, eerst laten zien wat er verandert.
+async function slaLadderInstellingenOp() {
+  try {
+    const basis = _instellingenBasis;
+    if (!basis) return;
+    const wijzigingen = instellingenWijzigingen(basis.formulier, leesInstellingenFormulier(), basis.config);
+    if (wijzigingen.length === 0) {
+      toast('Er is niets veranderd');
+      closeModal('modal-ladder-instellingen');
+      return;
+    }
+    _instellingenTeBevestigen = wijzigingen;
+    document.getElementById('instellingen-bevestig-tekst').innerHTML =
+      '<p style="margin:0 0 6px"><strong>Bij bevestigen:</strong></p><ul id="instellingen-wijzigingen" style="margin:0 0 8px;padding-left:18px">' +
+      wijzigingen.map(w => `<li>${esc(beschrijfInstellingWijziging(w.veld, w.getoond, w.naar))}</li>`).join('') + '</ul>';
+    _instellingenToonActies();
+    document.getElementById('instellingen-acties').style.display = 'none';
+    const bev = document.getElementById('instellingen-bevestig');
+    bev.style.display = '';
+    bev.scrollIntoView({ block: 'nearest' });
+  } catch (e) { meldFout('Ladderinstellingen opslaan', e); }
+}
+
+function instellingenTerug() {
+  _instellingenTeBevestigen = null;
+  _instellingenToonActies();
+}
+
+// De knop Bevestigen: nu pas naar de server.
+async function bevestigInstellingen() {
+  const basis = _instellingenBasis;
+  const wijzigingen = _instellingenTeBevestigen;
+  if (!basis || !wijzigingen || !wijzigingen.length) return;
+  const knop = document.getElementById('instellingen-bevestig-knop');
+  knop.disabled = true;
+  _instellingenBezig = true;
+  try {
+    await _wijzigInstellingenFn({
+      ladderId: basis.ladderId, isTest: IS_TEST,
+      wijzigingen: wijzigingen.map(w => ({ veld: w.veld, van: w.van, naar: w.naar })),
+    });
+    // Terugmeten: staat het er nu echt?
+    const snap = await getDocFromServer(doc(db, 'ladders', basis.ladderId));
+    const cfg = (snap.exists() ? snap.data().config : null) || {};
+    const niet = wijzigingen.filter(w => !instellingGelijk(cfg[w.veld], w.naar));
+    const idx = alleLadders.findIndex(l => l.id === basis.ladderId);
+    if (idx >= 0) alleLadders[idx].config = cfg;
+    if (niet.length) {
+      document.getElementById('instellingen-bevestig-tekst').innerHTML =
+        `<p style="color:var(--alert-text);margin:0 0 8px">De database bevestigt deze wijziging niet: ${esc(niet.map(w => INSTELLING_NAMEN[w.veld] || w.veld).join(', '))}. Open het venster opnieuw en kijk wat er staat.</p>`;
+      knop.style.display = 'none';
+      _instellingenBezig = false;
+      return;
+    }
+    closeModal('modal-ladder-instellingen');
+    _instellingenBasis = null;
+    _instellingenTeBevestigen = null;
+    _instellingenBezig = false;
+    toast('Opgeslagen: ' + wijzigingen.map(w => beschrijfInstellingWijziging(w.veld, w.getoond, w.naar)).join('; '), 9000);
+    renderLadder();
+  } catch (e) {
+    _instellingenBezig = false;
+    const d = e?.details || {};
+    if (e?.code === 'functions/failed-precondition' && Array.isArray(d.conflicten)) {
+      const namen = d.conflicten.map(v => INSTELLING_NAMEN[v] || v).join(', ');
+      const wie = d.door ? ` (door ${d.door}${d.datum ? ', ' + d.datum : ''})` : '';
+      document.getElementById('instellingen-bevestig-tekst').innerHTML =
+        `<p style="color:var(--alert-text);margin:0 0 8px">Niet opgeslagen: ${esc(namen)} is intussen gewijzigd${esc(wie)}. Er is niets veranderd. Open het venster opnieuw.</p>`;
+      knop.disabled = false;
+      knop.textContent = 'Opnieuw openen';
+      knop.setAttribute('onclick', `openLadderInstellingen('${escAttr(basis.ladderId)}')`);
+      return;
+    }
+    knop.disabled = false;
+    meldFout('Ladderinstellingen opslaan', e);
+  }
 }
 
 // Helper: haal ladder data op — gebruik cache als beschikbaar, anders Firestore
@@ -529,6 +756,7 @@ async function renderAdminLadders() {
 // ============================================================
 function openSnapshotsModal() {
   document.getElementById('modal-snapshots').classList.add('open');
+  snapshotTerugNaarLijst();
   laadSnapshots();
 }
 
@@ -607,8 +835,26 @@ async function _slaSnapshotClientOp(label, ladderId) {
 //  na een toernooi, vóór een herstel). Er was geen manier om er zelf een te
 //  maken vlak voordat je iets ingrijpends doet.
 // ============================================================
+// ============================================================
+//  snapshotLadderId — v6.5.7
+//  Van welke ladder het snapshotvenster de snapshots toont. Tot nu was dat
+//  activeLadderId, en die kan LEEG zijn: na een verse inlog met de echte
+//  databaseregels wordt de opstartvraag naar ladders/ vóór het inloggen
+//  geweigerd ("Firestore init error ... list"), en dan zet het opstarten de
+//  actieve ladder nooit. Het venster zocht dan snapshots van geen enkele ladder
+//  en zei "Nog geen snapshots voor deze ladder" (gemeten 5 dec 2026 in de
+//  browserproef met regels; past bij Sierk na de uitrol van 6.5.6: "Er zijn nu
+//  geen snapshots meer", later "Nu zie ik ze ineens weer" — op zijn telefoon
+//  niet gemeten). Leeg → zoals het opstarten zelf kiest: MP, anders de eerste.
+//  De opstartfout zelf staat in OPENSTAAND.
+// ============================================================
+function snapshotLadderId() {
+  return _standAanpassenLadderId || activeLadderId
+    || (alleLadders.find(l => l.id === 'mp') || alleLadders[0])?.id || null;
+}
+
 async function maakSnapshotNu() {
-  const ladderId = _standAanpassenLadderId || _instellingenLadderId || activeLadderId;
+  const ladderId = _instellingenLadderId || snapshotLadderId();
   if (!ladderId) { toast('Kies eerst een ladder'); return; }
   const ladder = alleLadders.find(l => l.id === ladderId);
   const standaard = 'Handmatig — ' + new Date().toLocaleString('nl-NL');
@@ -624,12 +870,25 @@ async function maakSnapshotNu() {
   }
 }
 
+// ============================================================
+//  snapshotNaam — v6.5.6
+//  Tot v6.5.6 heette de snapshot na een partij "Partij: …". Het is de stand
+//  NÁ die partij; Sierk zette er op 5 december 2026 een terug om de eerste
+//  partij van het seizoen ongedaan te maken, en er veranderde niets. Nieuwe
+//  heten "Na partij: …"; de oude worden in het venster ook zo getoond. In de
+//  database verandert niets.
+// ============================================================
+function snapshotNaam(label) {
+  const t = String(label ?? '');
+  return t.startsWith('Partij: ') ? 'Na partij: ' + t.slice('Partij: '.length) : t;
+}
+
 async function laadSnapshots() {
   const wrap = document.getElementById('snapshots-list');
   if (!wrap) return;
   try {
     const snaps = await getDocs(query(SNAPSHOTS_COL, orderBy('timestamp', 'desc')));
-    const snapLadderId = _standAanpassenLadderId || activeLadderId;
+    const snapLadderId = snapshotLadderId();
     const relevant = snaps.docs.filter(d => !d.data().ladderId || d.data().ladderId === snapLadderId);
     if (relevant.length === 0) {
       wrap.innerHTML = '<p style="font-size:13px;color:var(--light);padding:12px 16px">Nog geen snapshots voor deze ladder.</p>';
@@ -639,7 +898,7 @@ async function laadSnapshots() {
       const data = d.data();
       return `<div style="display:flex;align-items:center;padding:10px 16px;border-bottom:1px solid var(--border);gap:10px">
         <div style="flex:1">
-          <div style="font-weight:500;font-size:13px">${esc(data.label)}</div>
+          <div style="font-weight:500;font-size:13px">${esc(snapshotNaam(data.label))}</div>
           <div style="font-size:11px;color:var(--light)">${esc(data.datum)}${data.ladderNaam ? ' · ' + esc(data.ladderNaam) : ''}</div>
         </div>
         <button class="btn btn-sm btn-ghost" onclick="herstelSnapshot('${escAttr(d.id)}')">↩ Herstel</button>
@@ -658,7 +917,115 @@ async function laadSnapshots() {
 //  toegepast — de eerstvolgende periodieke run rekende dan met een verkeerd
 //  verschil. De server zet nu beide terug, en maakt eerst automatisch een
 //  snapshot van de huidige staat.
+//
+//  v6.5.7 — EERST ZIEN WAT ER VERANDERT. Sierk, 5 december 2026: "wat heb ik
+//  aan snapshots als die niet werken". Hij zette een snapshot terug om de
+//  eerste partij van het seizoen ongedaan te maken; die snapshot was de stand
+//  NÁ de partij, er veranderde niets, en het venster zei alleen "67 spelers
+//  worden teruggezet". Nu toont het venster eerst wie er verschuift (zelfde
+//  rekenwijze als herstelLadderSnapshot op de server), en "verandert niets"
+//  als de snapshot gelijk is aan de huidige stand. Pas de knop Terugzetten
+//  doet iets (BOUWNORMEN: aantikken heeft geen gevolgen).
 // ============================================================
+
+// Rekent uit wat terugzetten doet, precies zoals herstelLadderSnapshot:
+// de spelers uit de snapshot op volgorde van hun plek (zonder plek achteraan),
+// opnieuw genummerd 1..N; wie nu in de ladder staat maar niet in de snapshot,
+// verliest zijn stand. Alleen de spelers van de ladder (`leden`) tellen, want
+// alleen die staan in beeld.
+//   snapSpelers: snapshot.spelers   huidig: { uid: {rank, partijen, gewonnen} }
+//   leden: [uid]                    namen: { uid: naam } (voor wie niet in de snapshot staat)
+function snapshotVerschil(snapSpelers, huidig, leden, namen) {
+  const bewaard = (Array.isArray(snapSpelers) ? snapSpelers : []).filter(x => x && x.uid);
+  const volgorde = [...bewaard].sort((a, b) => (a.rank || 9999) - (b.rank || 9999));
+  const nieuw = {};
+  volgorde.forEach((x, i) => { nieuw[x.uid] = { rank: i + 1, partijen: x.partijen ?? 0, gewonnen: x.gewonnen ?? 0, naam: x.naam }; });
+  const nu = huidig || {};
+  const verschuivingen = [];
+  const zonderPlek = [];
+  let tellers = 0;
+  for (const uid of (Array.isArray(leden) ? leden : [])) {
+    const h = nu[uid] || {};
+    const n = nieuw[uid];
+    const naam = (n && n.naam) || (namen && namen[uid]) || uid;
+    if (!n) { zonderPlek.push(naam); continue; }
+    const van = h.rank || 0;
+    if (van !== n.rank) verschuivingen.push({ uid, naam, van, naar: n.rank });
+    if ((h.partijen || 0) !== (n.partijen || 0) || (h.gewonnen || 0) !== (n.gewonnen || 0)) tellers++;
+  }
+  verschuivingen.sort((a, b) => a.naar - b.naar);
+  return { verschuivingen, tellers, zonderPlek,
+           gelijk: verschuivingen.length === 0 && tellers === 0 && zonderPlek.length === 0 };
+}
+
+// De tekst in het venster. `max`: zoveel verschuivingen noemen, de rest telt.
+function snapshotBevestigHtml(verschil, opties) {
+  const o = opties || {};
+  const max = o.max || 12;
+  if (verschil.gelijk) {
+    return `<p style="font-size:13px;margin:0 0 8px">Deze snapshot is gelijk aan de huidige stand.
+      Terugzetten verandert niets.</p>`;
+  }
+  const v = verschil.verschuivingen;
+  let html = `<p style="font-size:13px;margin:0 0 8px"><strong>Bij bevestigen:</strong> de stand van
+    ${esc(o.ladderNaam || 'deze ladder')} gaat terug naar dit moment. Alles wat daarna kwam gaat ook terug.
+    De huidige stand wordt eerst als snapshot bewaard.</p>`;
+  if (v.length) {
+    html += `<p style="font-size:13px;margin:0 0 4px">Wie verschuift:</p>
+      <ul id="snapshot-verschuivingen" style="font-size:13px;margin:0 0 8px;padding-left:18px">` +
+      v.slice(0, max).map(x => `<li>${esc(x.naam)}: ${x.van || 'geen plek'} naar ${x.naar}</li>`).join('') +
+      (v.length > max ? `<li>en ${v.length - max} anderen</li>` : '') + '</ul>';
+  } else {
+    html += '<p style="font-size:13px;margin:0 0 8px">Niemand verschuift.</p>';
+  }
+  if (verschil.tellers) {
+    html += `<p style="font-size:13px;margin:0 0 8px">Bij ${verschil.tellers} ${verschil.tellers === 1 ? 'speler gaan' : 'spelers gaan'}
+      gespeeld en gewonnen terug naar dat moment.</p>`;
+  }
+  if (Array.isArray(o.ongedaan) && o.ongedaan.length) {
+    html += `<p style="font-size:13px;margin:0 0 4px">Deze partijen worden ongedaan gemaakt (de uitslag blijft in de lijst staan):</p>
+      <ul id="snapshot-ongedaan" style="font-size:13px;margin:0 0 8px;padding-left:18px">` +
+      o.ongedaan.map(t => `<li>${esc(t)}</li>`).join('') + '</ul>';
+  }
+  if (verschil.zonderPlek.length) {
+    html += `<p style="font-size:13px;margin:0 0 8px">Niet in deze snapshot, en dus zonder plek:
+      ${verschil.zonderPlek.map(esc).join(', ')}.</p>`;
+  }
+  if (o.zonderPunten) {
+    html += `<p style="font-size:13px;margin:0 0 8px">Let op: deze snapshot is gemaakt vóór v5.2.0 en bevat
+      geen punten. Alleen de plekken worden teruggezet.</p>`;
+  }
+  return html;
+}
+
+// v6.6.1 (stap 0, kaart L8): welke partijen maakt terugzetten ongedaan? Uit
+// de verwerkt-stempels ná het moment van de snapshot. René–Han (5 dec 2026)
+// verdween zo uit de stand zonder dat iemand het zag.
+function ongedaanPartijen(stempels) {
+  return (Array.isArray(stempels) ? stempels : [])
+    .filter(r => r && Number(r.verwerktOp) > 0)
+    .sort((a, b) => Number(a.verwerktOp) - Number(b.verwerktOp))
+    .map(r => {
+      const c = (r.changes || [])[0];
+      const wie = (c && c.winnaar && c.verliezer) ? `${c.winnaar} – ${c.verliezer}`
+        : ((r.spelerRegels || []).map(x => x && x.naam).filter(Boolean).join(' – ') || 'een partij');
+      const d = new Date(Number(r.verwerktOp));
+      const wanneer = `${d.getDate()}-${d.getMonth() + 1} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      return `${wie} (${wanneer})`;
+    });
+}
+
+let _snapshotKeuze = null;   // { snapId, ladderId, ladderNaam }
+
+function snapshotTerugNaarLijst() {
+  _snapshotKeuze = null;
+  const lijst = document.getElementById('snapshots-list');
+  const bev = document.getElementById('snapshot-bevestig');
+  if (lijst) lijst.style.display = '';
+  if (bev) bev.style.display = 'none';
+}
+
+// Tik op "Herstel": nog niets terugzetten, eerst laten zien wat er verandert.
 async function herstelSnapshot(snapId) {
   try {
     const snapDoc = await getDoc(doc(db, 'snapshots', snapId));
@@ -667,28 +1034,59 @@ async function herstelSnapshot(snapId) {
     const ladderId = data.ladderId;
     if (!ladderId) { toast('Snapshot heeft geen ladderId'); return; }
     const ladderNaam = data.ladderNaam || ladderId;
-    const aantalSpelers = (data.spelers || []).length;
-    const heeftPunten = data.bevatPunten === true;
 
-    const waarschuwing = heeftPunten
-      ? ''
-      : '\n\nLET OP: deze snapshot is gemaakt vóór v5.2.0 en bevat geen punten. ' +
-        'Alleen de posities worden hersteld; de puntenadministratie blijft staan zoals hij nu is.';
+    const [ladderSnap, standenSnap] = await Promise.all([
+      getDoc(doc(db, 'ladders', ladderId)),
+      getDocs(collection(db, 'ladders', ladderId, 'standen')),
+    ]);
+    const leden = ((ladderSnap.exists() ? ladderSnap.data().spelerIds : null) || [])
+      .filter(id => typeof id === 'string' && id.length > 10);
+    const huidig = {};
+    standenSnap.docs.forEach(d => { huidig[d.id] = d.data(); });
+    const namen = {};
+    (store._usersCache || []).forEach(u => { if (u && u.uid) namen[u.uid] = u.naam; });
 
-    if (!confirm(
-      `Ladderstand van "${ladderNaam}" herstellen naar:\n${data.label} (${data.datum})?\n\n` +
-      `${aantalSpelers} spelers worden teruggezet.\n` +
-      `De huidige stand wordt eerst opgeslagen als snapshot.${waarschuwing}`
-    )) return;
+    const verschil = snapshotVerschil(data.spelers, huidig, leden, namen);
+    // v6.6.1: welke partijen gaan hierdoor ongedaan?
+    let ongedaan = [];
+    try {
+      const st = await getDocs(query(collection(db, 'ladders', ladderId, 'verwerkt'),
+        where('verwerktOp', '>', Number(data.timestamp) || 0)));
+      ongedaan = ongedaanPartijen(st.docs.map(d => d.data()));
+    } catch (e) { console.warn('verwerkt-stempels lezen mislukt:', e); }
+    _snapshotKeuze = { snapId, ladderId, ladderNaam };
 
-    const res = await _herstelSnapshotFn({ ladderId, isTest: IS_TEST, snapshotId: snapId });
-    const n = res?.data?.hersteld ?? aantalSpelers;
+    document.getElementById('snapshot-bevestig-titel').textContent =
+      `${snapshotNaam(data.label)} (${data.datum || ''})`;
+    document.getElementById('snapshot-bevestig-tekst').innerHTML =
+      snapshotBevestigHtml(verschil, { ladderNaam, zonderPunten: data.bevatPunten !== true, ongedaan });
+    document.getElementById('snapshot-terugzetten-knop').style.display = verschil.gelijk ? 'none' : '';
+    document.getElementById('snapshots-list').style.display = 'none';
+    document.getElementById('snapshot-bevestig').style.display = '';
+  } catch(e) {
+    console.error('herstelSnapshot (voorbeeld) mislukt:', e);
+    toast(e?.message || 'Snapshot bekijken mislukt');
+  }
+}
+
+// De knop Terugzetten: nu pas gebeurt het.
+async function bevestigSnapshotHerstel() {
+  const keuze = _snapshotKeuze;
+  if (!keuze) return;
+  const knop = document.getElementById('snapshot-terugzetten-knop');
+  if (knop) knop.disabled = true;
+  try {
+    const res = await _herstelSnapshotFn({ ladderId: keuze.ladderId, isTest: IS_TEST, snapshotId: keuze.snapId });
+    const n = res?.data?.hersteld ?? 0;
     renderLadder();
-    toast(`Ladderstand "${ladderNaam}" hersteld — ${n} spelers ✓`);
+    toast(`Ladderstand "${keuze.ladderNaam}" teruggezet — ${n} spelers ✓`);
+    snapshotTerugNaarLijst();
     closeModal('modal-snapshots');
   } catch(e) {
     console.error('herstelSnapshot mislukt:', e);
-    toast(e?.message || 'Herstel mislukt');
+    toast(e?.message || 'Terugzetten mislukt');
+  } finally {
+    if (knop) knop.disabled = false;
   }
 }
 
@@ -826,11 +1224,22 @@ async function zetBackupTerug(data) {
   try {
     if (status) status.textContent = 'Backup wordt teruggezet…';
     let geschreven = 0;
+    // v6.6.0: de instellingen (`config`) van een ladder mag de app niet meer
+    // zelf schrijven (firestore.rules). Het ladderblad gaat terug MET de
+    // instellingen zoals ze nu zijn; de instellingen uit de reservekopie gaan
+    // daarna via de server (importeerBackupExtra, met een regel in het logboek).
+    const configs = {};
 
     for (const [c, docs] of Object.entries(data.collecties || {})) {
       for (const [id, docData] of Object.entries(docs)) {
         const kopie = { ...docData };
         const standen = kopie._standen; delete kopie._standen;
+        if (c === 'ladders') {
+          if (kopie.config && typeof kopie.config === 'object') configs[id] = kopie.config;
+          delete kopie.config;
+          const nu = await getDoc(doc(db, 'ladders', id));
+          if (nu.exists() && nu.data().config !== undefined) kopie.config = nu.data().config;
+        }
         await setDoc(doc(db, c, id), kopie);
         geschreven++;
         if (standen && typeof standen === 'object') {
@@ -850,18 +1259,20 @@ async function zetBackupTerug(data) {
     // v5.2.0: de afgeschermde delen terugschrijven via de Cloud Function.
     // punten/ en verwerkt/ staan in firestore.rules op `allow write: if false`,
     // dus geen enkele client kan daar rechtstreeks in schrijven.
-    if (data.ladderExtra && Object.keys(data.ladderExtra).length) {
-      if (status) status.textContent = 'Backup wordt teruggezet… (punten en partijen)';
+    const metExtra = data.ladderExtra && Object.keys(data.ladderExtra).length;
+    if (metExtra || Object.keys(configs).length) {
+      if (status) status.textContent = 'Backup wordt teruggezet… (punten, partijen en instellingen)';
       try {
-        const res = await _importeerExtraFn({ isTest: IS_TEST, ladders: data.ladderExtra });
+        const res = await _importeerExtraFn({ isTest: IS_TEST, ladders: data.ladderExtra || {}, configs });
         geschreven += res?.data?.geschreven || 0;
       } catch (e) {
         console.error('Extra backupdata terugzetten mislukt:', e);
-        if (status) status.textContent = 'Let op: standen zijn teruggezet, maar punten/partijen niet — zie console.';
-        toast('Punten en partijen konden niet worden teruggezet');
+        if (status) status.textContent = 'Let op: standen zijn teruggezet, maar punten, partijen en instellingen niet — zie console.';
+        toast('Punten, partijen en instellingen konden niet worden teruggezet');
         return;
       }
-    } else {
+    }
+    if (!metExtra) {
       // Backup van vóór v5.2.0: die bevat geen punten. De posities staan goed,
       // maar de puntenadministratie hoort daar dan niet meer bij.
       toast('Let op: deze backup bevat geen punten (gemaakt vóór v5.2.0)');
@@ -886,4 +1297,4 @@ window.kiesBackupBestand = kiesBackupBestand;
 // Expose functions to global scope (needed because script is type=module)
 // ============================================================
 
-export { openLadderBeheren, openLadderInstellingen, slaLadderInstellingenOp, openNieuweLadderModal, maakNieuweLadder, verschuifLadder, verwijderLadder, openLadderSpelersModal, slaLadderSpelersOp, puntenVeldGewijzigd, renderAdminLadders, openSnapshotsModal, slaSnapshotOp, laadSnapshots, herstelSnapshot , draaiActiviteitNu , maakSnapshotNu };
+export { openLadderBeheren, openLadderInstellingen, slaLadderInstellingenOp, bevestigInstellingen, instellingenTerug, openNieuweLadderModal, maakNieuweLadder, verschuifLadder, verwijderLadder, openLadderSpelersModal, slaLadderSpelersOp, puntenVeldGewijzigd, renderAdminLadders, openSnapshotsModal, slaSnapshotOp, laadSnapshots, herstelSnapshot , draaiActiviteitNu , maakSnapshotNu, bevestigSnapshotHerstel, snapshotTerugNaarLijst };

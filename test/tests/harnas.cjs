@@ -529,6 +529,7 @@ function laadSnapshotKern() {
     const store = { _usersCache: [] };
     const alleLadders = [{ id: 'mp', naam: 'MP Ladder' }];
     const SNAPSHOTS_COL = { pad: ['snapshots'] };
+    const esc = (t) => String(t ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
     const confirm = () => { _log.push('vraag'); return _antwoord; };
     const toast = (t) => { _meldingen.push(t); };
     const renderLadder = () => { _log.push('tekenen'); };
@@ -553,8 +554,11 @@ function laadSnapshotKern() {
       return { id: 'x' };
     };
     ${knip('js/beheer.js', ['slaSnapshotOp', '_slaSnapshotClientOp', 'draaiActiviteitNu'], 'async ')}
+    let _standAanpassenLadderId = null;
+    ${knip('js/beheer.js', ['snapshotNaam', 'snapshotVerschil', 'snapshotBevestigHtml', 'snapshotLadderId', 'ongedaanPartijen'])}
     return {
-      draaiActiviteitNu, slaSnapshotOp,
+      draaiActiviteitNu, slaSnapshotOp, snapshotNaam, snapshotVerschil, snapshotBevestigHtml, snapshotLadderId, ongedaanPartijen,
+      _zetAlleLadders: (lijst) => { alleLadders.length = 0; alleLadders.push(...lijst); },
       _log, _meldingen,
       _zetAntwoord:            (v) => { _antwoord = v; },
       _zetServerSnapshotFout:  (v) => { _serverSnapshotFout = v; },
@@ -569,8 +573,8 @@ function laadSnapshotKern() {
 // functie en wordt ECHT uit js/archief.js geknipt.
 function laadSeizoenKern() {
   const bron = `
-    ${knip('js/archief.js', ['seizoenBeginstand'])}
-    return { seizoenBeginstand };
+    ${knip('js/archief.js', ['seizoenBeginstand', 'seizoenWaarschuwing'])}
+    return { seizoenBeginstand, seizoenWaarschuwing };
   `;
   return new Function(bron)();
 }
@@ -584,7 +588,34 @@ function knipConstanteRegel(bestand, naam) {
   return m[0].replace(/^export /, '');
 }
 
-module.exports = { laadStijlKern, laadToernooiKern, laadLadderKern, laadHcpKern, laadScoreKern,
+// v6.6.0: het instellingenvenster (js/beheer.js) en de controle op de server
+// (functions/index.js) — echt uit de bronbestanden geknipt.
+function laadInstellingenKern() {
+  const sv = fs.readFileSync(path.join(wortel, 'js/spelvormen.js'), 'utf8');
+  const volgorde = sv.match(/^export const SPELVORM_VOLGORDE = [\s\S]*?\);/m)[0].replace(/^export /, '');
+  const beheer = fs.readFileSync(path.join(wortel, 'js/beheer.js'), 'utf8');
+  const namen = beheer.match(/^const INSTELLING_NAMEN = \{[\s\S]*?\n\};/m)[0];
+  const server = fs.readFileSync(path.join(wortel, 'functions/index.js'), 'utf8');
+  const types = server.match(/^const INSTELLING_TYPES = \{[\s\S]*?\n\};/m)[0];
+  const sleutels = server.match(/^const SPELVORM_SLEUTELS = .*;$/m)[0];
+  const formulier = beheer.match(/^function leesInstellingenFormulier\(\) \{[\s\S]*?\n\}/m)[0];
+  const bron = `
+    ${knipConstante('js/spelvormen.js', 'SPELVORMEN')}
+    ${volgorde}
+    ${namen}
+    ${types}
+    ${sleutels}
+    ${knip('js/beheer.js', ['instellingGelijk', 'instellingWaardeTekst', 'beschrijfInstellingWijziging', 'instellingenWijzigingen'])}
+    ${knip('functions/index.js', ['_instellingGeldig', '_gelijkeInstelling'])}
+    return { instellingGelijk, instellingWaardeTekst, beschrijfInstellingWijziging, instellingenWijzigingen,
+             _instellingGeldig, _gelijkeInstelling, INSTELLING_NAMEN, INSTELLING_TYPES, SPELVORM_SLEUTELS, SPELVORM_VOLGORDE };
+  `;
+  const kern = new Function(bron)();
+  kern.formulierVelden = [...formulier.matchAll(/^\s{4}(\w+)(?::|,)/gm)].map(m => m[1]);
+  return kern;
+}
+
+module.exports = { laadInstellingenKern, laadStijlKern, laadToernooiKern, laadLadderKern, laadHcpKern, laadScoreKern,
                    laadKnockoutScoreKern,
                    laadNaamKern, laadMarkerKern, laadGastloginKern, laadQrKern, laadAfsluitKern,
                    laadSnapshotKern,

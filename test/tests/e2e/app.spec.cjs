@@ -34,6 +34,21 @@ const inloggen = async (page, login) => {
   await klikInloggen(page);
 };
 
+// v6.6.0: Opslaan in Ladderinstellingen laat eerst zien wat er verandert;
+// pas Bevestigen stuurt het naar de server. Met echte klikken.
+const instellingenOpslaan = async (page) => {
+  await page.click('#instellingen-acties button:has-text("Opslaan")');
+  await expect(page.locator('#instellingen-bevestig'), 'eerst "Bij bevestigen"').toBeVisible({ timeout: 10000 });
+  await expect(page.locator('#instellingen-bevestig-tekst')).toContainText('Bij bevestigen');
+  await page.click('#instellingen-bevestig-knop');
+  await expect(page.locator('#modal-ladder-instellingen'), 'het venster gaat dicht').not.toHaveClass(/open/, { timeout: 20000 });
+};
+const alsBeheerder = async (fn) => {
+  const id = (await beheerDb.collection('spelers').where('naam', '==', 'Coen Coordinator').get()).docs[0].id;
+  await beheerDb.doc(`spelers/${id}`).update({ rol: 'beheerder' });
+  try { return await fn(); } finally { await beheerDb.doc(`spelers/${id}`).update({ rol: 'coordinator' }); }
+};
+
 // v5.4.7/v5.4.9: gereedschap om te zien wat er werkelijk op het scherm staat.
 // De aanroepen zijn eruit nu de ladder-tests groen zijn; de functies blijven
 // staan zodat ze bij een volgend raadsel meteen inzetbaar zijn — zet een
@@ -787,12 +802,31 @@ test.describe('Beheer', () => {
         'Bram: laddernaam rood').toHaveCount(1);
 
       // ── Uitvinken haalt het weer weg ─────────────────────────
+      // v6.5.5: maar pas na bevestigen. Een tik opent een venster; het vinkje
+      // en de database blijven onveranderd tot de knop "Niet betaald zetten".
       await coord.click('#nav-ladder-btn');
       const annaVink2 = coord.locator('#ladder-list-mp .ladder-item', { hasText: 'Anna Speler' }).locator('.betaald-vink');
-      await annaVink2.uncheck();
+      const venster = coord.locator('#modal-betaald-uit');
+      await annaVink2.click();
+      await expect(venster, 'uitzetten opent eerst een venster').toHaveClass(/open/);
+      await expect(coord.locator('#betaald-uit-tekst')).toContainText('Bij bevestigen');
+      await expect(coord.locator('#betaald-uit-tekst')).toContainText('Anna Speler');
+      await expect(annaVink2, 'het vinkje staat nog aan').toBeChecked();
+      // Annuleren: niets veranderd.
+      await coord.click('#modal-betaald-uit button:has-text("Annuleren")');
+      await expect(venster).not.toHaveClass(/open/);
+      await coord.waitForTimeout(1500);
+      expect(((await beheerDb.doc('ladders/mp').get()).data().betaald || {})[annaId], 'na Annuleren nog betaald').toBe(true);
+      await expect(annaVink2).toBeChecked();
+      // Nu echt: tikken en bevestigen.
+      await annaVink2.click();
+      await expect(venster).toHaveClass(/open/);
+      await coord.click('#betaald-uit-knop');
+      await expect(venster).not.toHaveClass(/open/);
       await expect.poll(async () =>
         ((await beheerDb.doc('ladders/mp').get()).data().betaald || {})[annaId],
         { timeout: 15000, message: 'het vinkje is weer weg' }).toBeUndefined();
+      await expect(coord.locator('#ladder-list-mp .ladder-item', { hasText: 'Anna Speler' }).locator('.betaald-vink')).not.toBeChecked();
     } finally {
       await beheerDb.doc('ladders/mp').update({ betaald: FieldValue.delete() }).catch(() => {});
       await beheerDb.doc(`spelers/${coordId}`).update({ rol: 'coordinator' });
@@ -1116,7 +1150,7 @@ test.describe('Handleidingen', () => {
 // ============================================================
 test.describe.serial('Spelvormen', () => {
 
-  test('SPELVORM-BEHEER: zichtbaar en telt mee per ladder, matchplay vast', async ({ page }) => {
+  test('SPELVORM-BEHEER: zichtbaar en telt mee per ladder, matchplay vast', async ({ page }) => alsBeheerder(async () => {
     await beheerDb.doc('ladders/mp').set({ config: { spelvormenZichtbaar: {}, spelvormenMee: {} } }, { merge: true });
     await inloggen(page, 'coord@MPladder.stb');
     await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
@@ -1140,7 +1174,7 @@ test.describe.serial('Spelvormen', () => {
     await page.check('#cfg-mee-wolf');
     await page.check('#cfg-zicht-skins');
     await page.uncheck('#cfg-zicht-highlow');
-    await page.evaluate(() => window.slaLadderInstellingenOp());
+    await instellingenOpslaan(page);
     await expect.poll(async () => {
       const c = (await beheerDb.doc('ladders/mp').get()).data()?.config || {};
       return JSON.stringify([c.spelvormenZichtbaar?.wolf, c.spelvormenMee?.wolf, c.spelvormenZichtbaar?.skins,
@@ -1156,28 +1190,28 @@ test.describe.serial('Spelvormen', () => {
     await expect(page.locator('#speltype-stableford-label'), 'Stableford niet').toBeHidden();
     await expect(page.locator('#speltype-highlow-label'), 'High-Low uitgezet').toBeHidden();
     await expect(page.locator('#speltype-matchplay-label'), 'matchplay altijd').toBeVisible();
-  });
+  }));
 
   // v6.2.0: Sierk, 30 okt 2026 — "iedereen met 0 partijen onder de groep die
   // wel gespeeld heeft". Alleen de schakelaar; de server-kant zit in laag 3.
   // Zet hem aan het eind weer uit, zodat de proeven hierna dezelfde ladder zien.
-  test('ZONDER-PARTIJEN-ONDERAAN: schakelaar in Beheer wordt bewaard', async ({ page }) => {
+  test('ZONDER-PARTIJEN-ONDERAAN: schakelaar in Beheer wordt bewaard', async ({ page }) => alsBeheerder(async () => {
     await inloggen(page, 'coord@MPladder.stb');
     await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
     await page.evaluate(() => window.openLadderInstellingen('mp'));
     const vink = page.locator('#cfg-zonder-partijen-onderaan');
     await expect(vink, 'staat eerst uit').not.toBeChecked();
     await vink.check();
-    await page.evaluate(() => window.slaLadderInstellingenOp());
+    await instellingenOpslaan(page);
     await expect.poll(async () => (await beheerDb.doc('ladders/mp').get()).data()?.config?.zonderPartijenOnderaan,
       { timeout: 15000, message: 'aan staat in de database' }).toBe(true);
     await page.evaluate(() => window.openLadderInstellingen('mp'));
     await expect(vink, 'opnieuw geopend: aan').toBeChecked();
     await vink.uncheck();
-    await page.evaluate(() => window.slaLadderInstellingenOp());
+    await instellingenOpslaan(page);
     await expect.poll(async () => (await beheerDb.doc('ladders/mp').get()).data()?.config?.zonderPartijenOnderaan,
       { timeout: 15000, message: 'weer uit in de database' }).toBe(false);
-  });
+  }));
 
   test('SPELVORM-SKINS: bonussen aanvinken, aantikken, en "aanpassen" onthoudt ze', async ({ browser }) => {
     test.setTimeout(240000);
@@ -1329,8 +1363,157 @@ test.describe.serial('Spelvormen', () => {
       const ninaNa = await voor(nina.uid);
       expect(ninaNa.gewonnen, 'Nina boekt een winst').toBe((ninaVoor.gewonnen || 0) + 1);
       expect(ninaNa.rank, 'en staat hoger dan voorheen').toBeLessThan(ninaVoor.rank);
+      // v6.5.7: ook een spelvorm krijgt een snapshot "Vóór partij" (door de server).
+      await expect.poll(async () => (await beheerDb.collection('snapshots')
+        .where('partijId', '==', partij.partijId).get()).docs.map(d => d.data().label),
+        { timeout: 15000, message: 'snapshot bij de Wolf-partij' })
+        .toEqual([expect.stringMatching(/^Vóór partij: /)]);
     } finally {
       await ctx.close();
+    }
+  });
+
+  // ============================================================
+  //  v6.5.6/v6.5.7 — SNAPSHOT BIJ EEN PARTIJ, OOK BIJ EEN GEWONE SPELER
+  // ------------------------------------------------------------
+  //  In de reservekopie van 29 nov 2026 had ongeveer 35 van de 87 MP-partijen
+  //  geen snapshot: bevestigde een gewone speler, dan weigerde de server
+  //  (maakLadderSnapshot, alleen coördinator) en struikelde de terugvalweg in
+  //  de app. Sinds v6.5.7 legt verwerkPartijUitslag de stand VÓÓR de partij
+  //  vast; de app maakt er geen bij. Cees is een gewone speler.
+  // ============================================================
+  test('SNAPSHOT BIJ PARTIJ: gewone speler sluit matchplay af, precies één "Vóór partij"', async ({ browser }) => {
+    test.setTimeout(180000);
+    const ctx = await browser.newContext();
+    const cees = await ctx.newPage();
+    const begin = Date.now();
+    try {
+      await inloggen(cees, 'cees');
+      await expect(cees.locator('#ladder-list-mp')).toContainText('Nina Nieuw', { timeout: 25000 });
+      await cees.click('#nav-partij-btn');
+      await cees.selectOption('#partij-ladder-select', 'mp').catch(() => {});
+      await cees.selectOption('#baan-select', 'De Goyer');
+      await cees.fill('#player-2', 'Nina');
+      await cees.locator('#speler-lijst-2 .speler-zoek-item', { hasText: 'Nina Nieuw' }).first().click();
+      await expect(cees.locator('#slot-2')).toHaveAttribute('data-speler-id', /\S/);
+      await cees.locator('#page-partij button:has-text("Partij starten")').first().click();
+      await expect(cees.locator('#page-ronde')).toHaveClass(/active/, { timeout: 20000 });
+
+      const partij = ((await beheerDb.doc('ladders/mp').get()).data()?.actievePartijen || [])
+        .find(p => (p.spelers || []).some(x => x.naam === 'Cees Speler') && (p.spelers || []).some(x => x.naam === 'Nina Nieuw')
+          && (p.speltype || 'matchplay') === 'matchplay');
+      expect(partij, 'de matchplay-partij loopt').toBeTruthy();
+
+      const standVoor = async () => Object.fromEntries((await beheerDb.collection('ladders/mp/standen').get())
+        .docs.map(d => [d.id, `${d.data().rank}:${d.data().partijen || 0}`]));
+      const voorDePartij = await standVoor();
+      await cees.click('#ronde-afsluiten-btn');
+      await expect(cees.locator('#modal-uitslag')).toHaveClass(/open/, { timeout: 10000 });
+      await cees.click('#win-0-A');
+      await cees.click('#modal-uitslag button:has-text("Uitslag verwerken")');
+      await expect.poll(async () => ((await beheerDb.doc('ladders/mp').get()).data()?.actievePartijen || [])
+        .some(p => p.partijId === partij.partijId), { timeout: 20000, message: 'de partij is afgerond' }).toBe(false);
+
+      // De server maakte hem: hij draagt het partijId en bevat punten.
+      await expect.poll(async () => (await beheerDb.collection('snapshots')
+        .where('partijId', '==', partij.partijId).get()).docs.map(d => [d.data().label, d.data().bevatPunten]),
+        { timeout: 15000, message: 'snapshot bij de partij, door de server' })
+        .toEqual([['Vóór partij: Cees Speler vs Nina Nieuw', true]]);
+      // En het is de stand van VÓÓR de partij.
+      const sn = (await beheerDb.collection('snapshots').where('partijId', '==', partij.partijId).get()).docs[0].data();
+      const inSnap = Object.fromEntries(sn.spelers.map(x => [x.uid, `${x.rank}:${x.partijen || 0}`]));
+      expect(inSnap, 'de snapshot is de stand van vlak vóór de partij').toEqual(voorDePartij);
+      // En de app maakte er geen tweede bij (die zou geen partijId hebben).
+      await cees.waitForTimeout(3000);
+      const sindsBegin = (await beheerDb.collection('snapshots').where('ladderId', '==', 'mp').get()).docs
+        .map(d => d.data()).filter(d => (d.timestamp || 0) >= begin);
+      expect(sindsBegin.map(d => d.label), 'precies één snapshot sinds het begin van deze proef')
+        .toEqual(['Vóór partij: Cees Speler vs Nina Nieuw']);
+    } finally {
+      await ctx.close();
+    }
+  });
+
+  // ============================================================
+  //  v6.5.7 (punt B en C) — TERUGZETTEN: EERST ZIEN WIE ER VERSCHUIFT
+  // ------------------------------------------------------------
+  //  Sierk, 5 dec 2026: "wat heb ik aan snapshots als die niet werken". Hij
+  //  zette een snapshot terug die gelijk was aan de stand; er veranderde niets
+  //  en het venster zei alleen "67 spelers worden teruggezet". Nu: tikken op
+  //  Herstel laat eerst zien wat er gebeurt (en "verandert niets"); pas de
+  //  knop Terugzetten zet de stand terug. Met echte klikken.
+  // ============================================================
+  test('SNAPSHOT TERUGZETTEN: eerst wie verschuift, "verandert niets", pas de knop zet terug', async ({ page }) => {
+    test.setTimeout(180000);
+    const idVan = async (naam) => (await beheerDb.collection('spelers').where('naam', '==', naam).get()).docs[0]?.id;
+    const coordId = await idVan('Coen Coordinator');
+    const begin = Date.now();
+    // Bewaar mp precies zoals hij is; de andere proeven leunen erop.
+    const standenVoor = (await beheerDb.collection('ladders/mp/standen').get()).docs.map(d => [d.id, d.data()]);
+    const puntenVoor  = (await beheerDb.collection('ladders/mp/punten').get()).docs.map(d => [d.id, d.data()]);
+    const leden = ((await beheerDb.doc('ladders/mp').get()).data()?.spelerIds || []);
+    const naamVan = {};
+    for (const d of (await beheerDb.collection('spelers').get()).docs) naamVan[d.id] = d.data().naam;
+    const spelers = standenVoor.map(([uid, st]) => ({ uid, naam: naamVan[uid] || uid, rank: st.rank || 0,
+      partijen: st.partijen || 0, gewonnen: st.gewonnen || 0, score: null, activiteitVerschuiving: 0 }));
+    const opPlek = spelers.filter(x => leden.includes(x.uid)).sort((a, b) => a.rank - b.rank);
+    expect(opPlek.map(x => x.rank), 'voorwaarde: de plekken van mp lopen 1..N').toEqual(opPlek.map((_, i) => i + 1));
+    const [een, twee] = opPlek;
+    const anders = spelers.map(x => x.uid === een.uid ? { ...x, rank: 2 } : x.uid === twee.uid ? { ...x, rank: 1 } : x);
+    const snapGelijk = await beheerDb.collection('snapshots').add({ label: 'Proef gelijk', ladderId: 'mp', ladderNaam: 'MP',
+      timestamp: Date.now() + 60000, datum: 'proef', spelers, bevatPunten: true });
+    const snapAnders = await beheerDb.collection('snapshots').add({ label: 'Proef anders', ladderId: 'mp', ladderNaam: 'MP',
+      timestamp: Date.now() + 61000, datum: 'proef', spelers: anders, bevatPunten: true });
+    await beheerDb.doc(`spelers/${coordId}`).update({ rol: 'beheerder' });
+    // v6.6.1: een verwerkt-stempel ná "Proef anders": het venster moet die
+    // partij noemen als "wordt ongedaan gemaakt".
+    const stempel = beheerDb.doc('ladders/mp/verwerkt/proef_ongedaan');
+    await stempel.set({ partijId: 'proef_ongedaan', verwerktOp: Date.now() + 61500,
+      changes: [{ winnaar: 'René Proef', verliezer: 'Han Proef' }] });
+    const plekVan = async uid => (await beheerDb.doc(`ladders/mp/standen/${uid}`).get()).data()?.rank;
+    try {
+      await inloggen(page, 'coord@MPladder.stb');
+      await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+      await page.click('#nav-admin-btn');
+      await page.click('button:has-text("Bekijk snapshots")');
+      const venster = page.locator('#modal-snapshots');
+      await expect(venster).toHaveClass(/open/);
+      const rij = (label) => page.locator('#snapshots-list > div', { hasText: label });
+      await expect(rij('Proef gelijk')).toBeVisible({ timeout: 15000 });
+
+      // ── Gelijk aan de stand: "verandert niets", geen knop ──
+      await rij('Proef gelijk').locator('button').click();
+      await expect(page.locator('#snapshot-bevestig')).toBeVisible({ timeout: 15000 });
+      await expect(page.locator('#snapshot-bevestig-tekst')).toContainText('Terugzetten verandert niets');
+      await expect(page.locator('#snapshot-terugzetten-knop'), 'geen knop als er niets verandert').toBeHidden();
+      await expect(page.locator('#snapshots-list')).toBeHidden();
+      await page.click('#snapshot-bevestig button:has-text("Terug")');
+      await expect(page.locator('#snapshots-list')).toBeVisible();
+
+      // ── Anders: eerst zien wie verschuift; tikken alleen verandert niets ──
+      await rij('Proef anders').locator('button').click();
+      await expect(page.locator('#snapshot-bevestig-tekst')).toContainText('Bij bevestigen', { timeout: 15000 });
+      await expect(page.locator('#snapshot-verschuivingen')).toContainText(`${twee.naam}: 2 naar 1`);
+      await expect(page.locator('#snapshot-verschuivingen')).toContainText(`${een.naam}: 1 naar 2`);
+      await expect(page.locator('#snapshot-ongedaan'), 'v6.6.1: de latere partij wordt genoemd').toContainText('René Proef – Han Proef');
+      await expect(page.locator('#snapshot-terugzetten-knop')).toBeVisible();
+      expect([await plekVan(een.uid), await plekVan(twee.uid)], 'na alleen tikken is er niets teruggezet').toEqual([1, 2]);
+
+      // ── Pas de knop zet terug ──
+      await page.click('#snapshot-terugzetten-knop');
+      await expect(venster, 'het venster gaat dicht').not.toHaveClass(/open/, { timeout: 20000 });
+      await expect.poll(async () => [await plekVan(een.uid), await plekVan(twee.uid)],
+        { timeout: 20000, message: 'teruggezet naar de snapshot' }).toEqual([2, 1]);
+    } finally {
+      await beheerDb.doc(`spelers/${coordId}`).update({ rol: 'coordinator' });
+      for (const d of (await beheerDb.collection('ladders/mp/standen').get()).docs) await d.ref.delete();
+      for (const [uid, data] of standenVoor) await beheerDb.doc(`ladders/mp/standen/${uid}`).set(data);
+      for (const d of (await beheerDb.collection('ladders/mp/punten').get()).docs) await d.ref.delete();
+      for (const [uid, data] of puntenVoor) await beheerDb.doc(`ladders/mp/punten/${uid}`).set(data);
+      await snapGelijk.delete(); await snapAnders.delete(); await stempel.delete();
+      for (const d of (await beheerDb.collection('snapshots').where('ladderId', '==', 'mp').get()).docs) {
+        if ((d.data().timestamp || 0) >= begin && String(d.data().label).startsWith('Voor herstel')) await d.ref.delete();
+      }
     }
   });
 });
@@ -1356,7 +1539,9 @@ test.describe('Nieuw seizoen', () => {
     await beheerDb.doc(`ladders/${LADDER}`).set({
       naam: 'Proefseizoen', spelerIds: [anna, bram, cees], uitslagen: [], actievePartijen: [],
       betaald: { [anna]: true },
-      config: { laagStijg: 4, laagZak: 2, hoogStijg: 1, hoogZak: 1, drempel: 4, activiteitPeriode: 'maand' },
+      // v6.5.6 (punt D): de regel staat aan, dus het venster moet waarschuwen.
+      config: { laagStijg: 4, laagZak: 2, hoogStijg: 1, hoogZak: 1, drempel: 4, activiteitPeriode: 'maand',
+                zonderPartijenOnderaan: true },
     });
     // Anna staat bovenaan maar won niets; Bram won alles.
     await beheerDb.doc(`ladders/${LADDER}/standen/${anna}`).set({ rank: 1, partijen: 2, gewonnen: 0 });
@@ -1397,6 +1582,10 @@ test.describe('Nieuw seizoen', () => {
       await page.fill('#seizoen-naam', 'Proefseizoen 2027');
       await expect(page.locator('#seizoen-gevolg')).toContainText('Bij bevestigen');
       await expect(page.locator('#seizoen-gevolg')).toContainText('Eindstand Proefseizoen 2027');
+      // v6.5.6 (punt B en D)
+      await expect(page.locator('#seizoen-gevolg')).toContainText('Beginstand Proefseizoen 2027');
+      await expect(page.locator('#seizoen-waarschuwing'), 'waarschuwing: zonder partijen onderaan staat aan').toBeVisible();
+      await expect(page.locator('#seizoen-waarschuwing')).toContainText('komt bovenaan, ook bij verlies');
 
       // Eén tik, geen tussenvraag.
       let vragen = 0;
@@ -1415,10 +1604,17 @@ test.describe('Nieuw seizoen', () => {
       expect(ladderNa.betaald, 'betaald-vinkjes uit').toBeUndefined();
 
       // ── Terugzetpunt staat er, het oude snapshot van deze ladder niet ──
+      // v6.5.6 (punt B): plus een snapshot van de nieuwe beginstand.
       const snaps = (await beheerDb.collection('snapshots').where('ladderId', '==', LADDER).get()).docs.map(d => d.data());
-      expect(snaps.map(s => s.label), 'alleen het terugzetpunt').toEqual(['Eindstand Proefseizoen 2027']);
-      const annaInSnap = (snaps[0].spelers || []).find(s => s.uid === anna);
+      expect(snaps.map(s => s.label).sort(), 'terugzetpunt en beginstand')
+        .toEqual(['Beginstand Proefseizoen 2027', 'Eindstand Proefseizoen 2027']);
+      const eind = snaps.find(s => s.label.startsWith('Eindstand'));
+      const annaInSnap = (eind.spelers || []).find(s => s.uid === anna);
       expect(annaInSnap && [annaInSnap.rank, annaInSnap.partijen], 'het terugzetpunt heeft de oude stand').toEqual([1, 2]);
+      const begin = snaps.find(s => s.label.startsWith('Beginstand'));
+      const plekBegin = Object.fromEntries((begin.spelers || []).map(s => [s.uid, `${s.rank}:${s.partijen}`]));
+      expect([plekBegin[bram], plekBegin[cees], plekBegin[anna]], 'de beginstand is de nieuwe stand, tellers op 0')
+        .toEqual(['1:0', '2:0', '3:0']);
       expect((await oudProef.get()).exists, 'het oude snapshot van deze ladder is weg').toBe(false);
 
       // ── De andere ladder is ongemoeid ──
@@ -1604,4 +1800,128 @@ test.describe('Vaste namenrij', () => {
       }
     }
   });
+});
+
+// ============================================================
+//  v6.6.0 — ROBUUST: GEEN KOPIE VAN DIT TOESTEL OVERSCHRIJFT MEER HET WERK VAN EEN ANDER
+// ------------------------------------------------------------
+//  Gemeten op 5 december 2026 (emulator, echte regels, de code van v6.5.7):
+//  twee spelers die tegelijk bevestigen → de server verwerkte 2 partijen,
+//  maar 1 uitslag bleef over; in een tweede ronde bleef een afgesloten partij
+//  "lopend", waarna niemand van die twee meer kon beginnen. En: een app die al
+//  openstond schreef bij Opslaan de oude ladderinstellingen terug ("zonder
+//  partijen onderaan" weer aan).
+// ============================================================
+test.describe('Robuust (v6.6.0)', () => {
+  const tot = async (pg, login, tegenNaam) => {
+    await inloggen(pg, login);
+    await expect(pg.locator('#ladder-list-mp')).toContainText(tegenNaam, { timeout: 25000 });
+    await pg.click('#nav-partij-btn');
+    await pg.selectOption('#partij-ladder-select', 'mp').catch(() => {});
+    await pg.selectOption('#baan-select', 'De Goyer');
+    await pg.fill('#player-2', tegenNaam.split(' ')[0]);
+    await pg.locator('#speler-lijst-2 .speler-zoek-item', { hasText: tegenNaam }).first().click();
+    await expect(pg.locator('#slot-2')).toHaveAttribute('data-speler-id', /\S/);
+  };
+  const lopend = async () => ((await beheerDb.doc('ladders/mp').get()).data().actievePartijen || []);
+
+  test('TWEE TEGELIJK: tegelijk beginnen en bevestigen, alle uitslagen blijven, niets blijft hangen', async ({ browser }) => {
+    test.setTimeout(300000);
+    // Schone lei: eerdere proeven laten partijen lopen.
+    await beheerDb.doc('ladders/mp').update({ actievePartijen: [] });
+    for (const d of (await beheerDb.collection('ladders/mp/partijen').get()).docs) await beheerDb.recursiveDelete(d.ref);
+    for (const ronde of [1, 2]) {
+      const ca = await browser.newContext(); const a = await ca.newPage();
+      const cb = await browser.newContext(); const b = await cb.newPage();
+      try {
+        await tot(a, 'anna', 'Bram Speler');
+        await tot(b, 'cees', 'Nina Nieuw');
+        // Ronde 2: ook TEGELIJK beginnen.
+        const start = pg => pg.locator('#page-partij button:has-text("Partij starten")').first().click();
+        if (ronde === 2) await Promise.all([start(a), start(b)]);
+        else { await start(a); await start(b); }
+        for (const pg of [a, b]) await expect(pg.locator('#page-ronde')).toHaveClass(/active/, { timeout: 20000 });
+        const ids = (await lopend()).map(p => p.partijId);
+        expect(ids.length, `ronde ${ronde}: beide partijen staan in de lijst`).toBe(2);
+
+        for (const pg of [a, b]) {
+          await pg.click('#ronde-afsluiten-btn');
+          await expect(pg.locator('#modal-uitslag')).toHaveClass(/open/, { timeout: 10000 });
+          await pg.click('#win-0-A');
+        }
+        await Promise.all([a, b].map(pg => pg.click('#modal-uitslag button:has-text("Uitslag verwerken")')));
+
+        await expect.poll(async () => (await lopend()).filter(p => ids.includes(p.partijId)).length,
+          { timeout: 30000, message: `ronde ${ronde}: geen afgesloten partij blijft "lopend"` }).toBe(0);
+        await expect.poll(async () => {
+          const lijst = (await beheerDb.doc('ladders/mp').get()).data().uitslagen || [];
+          return ids.filter(id => lijst.filter(u => u.partijId === id).length === 1).length;
+        }, { timeout: 20000, message: `ronde ${ronde}: beide uitslagen staan er, elk één keer` }).toBe(2);
+      } finally { await ca.close(); await cb.close(); }
+    }
+  });
+
+  test('INSTELLINGEN TWEE TOESTELLEN: een al open app zet niets terug, oud venster geweigerd, logboek', async ({ browser }) => alsBeheerder(async () => {
+    test.setTimeout(240000);
+    await beheerDb.doc('ladders/mp').set({ config: { zonderPartijenOnderaan: true } }, { merge: true });
+    for (const d of (await beheerDb.collection('ladders/mp/instellingenLog').get()).docs) await d.ref.delete();
+    const waarde = async () => (await beheerDb.doc('ladders/mp').get()).data()?.config?.zonderPartijenOnderaan;
+    const ca = await browser.newContext(); const a = await ca.newPage();
+    const cb = await browser.newContext(); const b = await cb.newPage();
+    try {
+      await inloggen(a, 'coord@MPladder.stb');
+      await expect(a.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+      await inloggen(b, 'coord@MPladder.stb');
+      await expect(b.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+
+      // A opent het venster (aan) en laat het open staan.
+      await a.evaluate(() => window.openLadderInstellingen('mp'));
+      await expect(a.locator('#cfg-zonder-partijen-onderaan')).toBeChecked();
+
+      // B zet hem uit: eerst zien wat er verandert, dan bevestigen.
+      await b.evaluate(() => window.openLadderInstellingen('mp'));
+      await b.uncheck('#cfg-zonder-partijen-onderaan');
+      await b.click('#instellingen-acties button:has-text("Opslaan")');
+      await expect(b.locator('#instellingen-wijzigingen')).toHaveText('Spelers zonder partijen onderaan: aan naar uit');
+      expect(await waarde(), 'na alleen Opslaan is er nog niets veranderd').toBe(true);
+      await b.click('#instellingen-bevestig-knop');
+      await expect.poll(waarde, { timeout: 15000 }).toBe(false);
+
+      // A krijgt een melding; Opslaan zonder iets te veranderen zet NIETS terug.
+      await expect(a.locator('#instellingen-intussen'), 'A ziet: intussen gewijzigd').toBeVisible({ timeout: 15000 });
+      await a.click('#instellingen-acties button:has-text("Opslaan")');
+      await expect(a.locator('#modal-ladder-instellingen')).not.toHaveClass(/open/, { timeout: 10000 });
+      await a.waitForTimeout(1500);
+      expect(await waarde(), 'de oude instelling van A is NIET teruggezet').toBe(false);
+
+      // A opent opnieuw: ziet wat er echt staat.
+      await a.evaluate(() => window.openLadderInstellingen('mp'));
+      await expect(a.locator('#cfg-zonder-partijen-onderaan'), 'vers uit de database: uit').not.toBeChecked();
+
+      // Oud venster dat WEL iets verandert: B zet hem weer aan, A (venster van
+      // daarvoor, uit) zet hem ook aan → geweigerd, met wie het deed.
+      await b.evaluate(() => window.openLadderInstellingen('mp'));
+      await b.check('#cfg-zonder-partijen-onderaan');
+      await instellingenOpslaan(b);
+      await expect.poll(waarde, { timeout: 15000 }).toBe(true);
+      await a.check('#cfg-zonder-partijen-onderaan');
+      await a.click('#instellingen-acties button:has-text("Opslaan")');
+      await a.click('#instellingen-bevestig-knop');
+      await expect(a.locator('#instellingen-bevestig-tekst')).toContainText('intussen gewijzigd', { timeout: 15000 });
+      await expect(a.locator('#instellingen-bevestig-tekst')).toContainText('Coen Coordinator');
+      await expect(a.locator('#instellingen-bevestig-knop')).toHaveText('Opnieuw openen');
+      const logVoor = (await beheerDb.collection('ladders/mp/instellingenLog').get()).size;
+      expect(logVoor, 'twee wijzigingen in het logboek, de geweigerde niet').toBe(2);
+
+      // Opnieuw openen: actuele stand en het logboek.
+      await a.click('#instellingen-bevestig-knop');
+      await expect(a.locator('#cfg-zonder-partijen-onderaan')).toBeChecked({ timeout: 15000 });
+      await expect(a.locator('#instellingen-logboek')).toContainText('Spelers zonder partijen onderaan: uit naar aan');
+      await expect(a.locator('#instellingen-logboek')).toContainText('Spelers zonder partijen onderaan: aan naar uit');
+      await expect(a.locator('#instellingen-logboek')).toContainText('Coen Coordinator');
+    } finally {
+      await beheerDb.doc('ladders/mp').set({ config: { zonderPartijenOnderaan: false } }, { merge: true });
+      await ca.close(); await cb.close();
+    }
+  }));
 });

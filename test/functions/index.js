@@ -1569,6 +1569,9 @@ exports.verwerkPartijUitslag = onCall(
     const standenMap = {}; standenSnap.forEach(d => { standenMap[d.id] = d.data(); });
     const naamVanUid = {};
     spelersSnap.forEach((s, i) => { naamVanUid[spelerIds[i]] = s.exists ? (s.data().naam || spelerIds[i]) : spelerIds[i]; });
+    // v6.5.7: profielen voor de snapshot "Vóór partij" (naam en handicap).
+    const profielVanUid = {};
+    spelersSnap.forEach((s, i) => { if (s.exists) profielVanUid[spelerIds[i]] = s.data() || {}; });
 
     // Werklijst: huidige (publieke, dus al activiteits-gecorrigeerde) positie
     // per speler, schoongetrokken naar 1..N.
@@ -1804,6 +1807,30 @@ exports.verwerkPartijUitslag = onCall(
     // — dus ook de standen- en puntenschrijfacties hierboven. Dat is precies de
     // bedoeling: de tweede aanroep schrijft niets. De opvang bij commit() zet
     // die weigering om in hetzelfde "al verwerkt"-antwoord als de tak bovenaan.
+    // v6.5.7 — SNAPSHOT "VÓÓR PARTIJ", IN DEZELFDE SCHRIJFACTIE.
+    // Sierk, 5 dec 2026: "wat heb ik aan snapshots als die niet werken". Om de
+    // eerste partij van seizoen 2027 ongedaan te maken was er geen snapshot van
+    // vlak ervóór: de app maakte er een ná de partij ("Partij: …"), en v6.5.6
+    // ("Na partij: …", door de server) veranderde daar niets aan. Nu legt de
+    // server de stand van VÓÓR deze partij vast — dezelfde standen en punten
+    // waarop hij net gerekend heeft — samen met de verschuiving zelf. Mislukt
+    // de schrijfactie (ook bij een gelijktijdige tweede aanroep: create
+    // hieronder), dan komt er dus ook geen snapshot: precies één per partij.
+    const snapshotRef = fs.collection('snapshots').doc();
+    const snapshotNamen = (partij.spelers || [])
+      .map(sp => sp && (sp.naam || naamVanUid[sp.uid] || sp.uid))
+      .filter(Boolean);
+    batch.set(snapshotRef, {
+      label: 'Vóór partij: ' + snapshotNamen.join(' vs '),
+      ladderId,
+      ladderNaam: ladderData.naam || ladderId,
+      timestamp: Date.now(),
+      datum: new Date().toLocaleString('nl-NL', { timeZone: 'Europe/Amsterdam' }),
+      spelers: _snapshotSpelers(standenMap, puntenVoor, profielVanUid),
+      bevatPunten: true,
+      partijId,
+      gemaaktDoor: auth.uid,
+    });
     batch.create(verwerktRef, {
       partijId,
       verwerktOp: Date.now(),
@@ -1859,7 +1886,11 @@ exports.verwerkPartijUitslag = onCall(
         .map(d => d.ref.delete()));
     } catch (e) { console.warn('spelersprofielen opruimen mislukt:', e?.message); }
 
-    return { success: true, changes, spelerRegels };
+    // v6.5.6 maakte hier na de commit een snapshot "Na partij: …". Sinds
+    // v6.5.7 staat de snapshot "Vóór partij: …" in de schrijfactie hierboven.
+    // snapshotGemaakt blijft in het antwoord: de app van v6.5.6 maakt dan zelf
+    // geen snapshot meer bij.
+    return { success: true, changes, spelerRegels, snapshotGemaakt: true };
   }
 );
 
@@ -1915,6 +1946,51 @@ exports.draaiPartijTerug = onCall(
       throw new HttpsError('not-found', 'Deze partij is niet als verwerkt geregistreerd.');
     }
     const rec = snap.data() || {};
+
+    // v6.6.1 (stap 0) — NIET TERUGDRAAIEN ALS ER DAARNA NOG IETS GEBEURDE.
+    // Dit zet van ÁLLE spelers plek, gespeeld en gewonnen terug naar vlak vóór
+    // deze partij (voorStanden). Gebeurde er daarna nog iets met de stand —
+    // een andere partij, een activiteitsrun, een toernooi, een snapshot
+    // terugzetten, een nieuw seizoen — dan werd dat stilzwijgend mee
+    // teruggedraaid, ook de tellers van die latere partijen, terwijl hun
+    // uitslagen bleven staan (kaart L7; zelfde soort fout als René–Han op
+    // 5 dec 2026). Dan nu weigeren, met de reden. Corrigeren met opnieuw
+    // doorrekenen komt in stap 3 van de route.
+    {
+      const sinds = Number(rec.verwerktOp) || 0;
+      const [latereSnap, ladderSnapT, snapsSnap] = await Promise.all([
+        ladderRef.collection('verwerkt').where('verwerktOp', '>', sinds).get(),
+        ladderRef.get(),
+        fs.collection('snapshots').where('ladderId', '==', ladderId).get(),
+      ]);
+      const redenen = [];
+      const latere = latereSnap.docs.filter(d => d.id !== partijId).map(d => d.data() || {});
+      if (latere.length) {
+        const namen = latere.slice(0, 3).map(r => {
+          const c = (r.changes || [])[0];
+          if (c && c.winnaar && c.verliezer) return `${c.winnaar} – ${c.verliezer}`;
+          const sr = (r.spelerRegels || []).map(x => x.naam).filter(Boolean);
+          return sr.length ? sr.join(' – ') : 'een partij';
+        });
+        redenen.push(`${latere.length} ${latere.length === 1 ? 'latere partij' : 'latere partijen'} (${namen.join(', ')}${latere.length > 3 ? ', …' : ''})`);
+      }
+      const laatsteRun = Number((ladderSnapT.data() || {}).laatsteActiviteitRun) || 0;
+      if (laatsteRun > sinds) redenen.push('een activiteitscorrectie');
+      const soorten = [['Voor herstel', 'een teruggezette snapshot'], ['Vóór toernooi', 'een toernooi'],
+        ['Na toernooi', 'een toernooi'], ['Eindstand', 'een nieuw seizoen'], ['Vóór activiteitscorrectie', 'een activiteitscorrectie']];
+      snapsSnap.docs.map(d => d.data() || {})
+        .filter(x => Number(x.timestamp) > sinds)
+        .forEach(x => {
+          const hit = soorten.find(([begin]) => String(x.label || '').replace(/^🏅 /, '').startsWith(begin));
+          if (hit && !redenen.includes(hit[1])) redenen.push(hit[1]);
+        });
+      if (redenen.length) {
+        throw new HttpsError('failed-precondition',
+          `Niet teruggedraaid: na deze partij is de stand nog veranderd door ${redenen.join(', ')}. ` +
+          'Terugdraaien zou dat ook ongedaan maken. Er is niets veranderd.',
+          { redenen });
+      }
+    }
 
     const batch = fs.batch();
     for (const [uid, st] of Object.entries(rec.voorStanden || {})) {
@@ -2228,6 +2304,30 @@ async function _eisCoordinator(fs, uid) {
   return rol;
 }
 
+// v6.5.7: één vorm voor de spelers in een snapshot, zodat de snapshot die
+// verwerkPartijUitslag maakt ("Vóór partij") precies zo is opgebouwd als die
+// van maakLadderSnapshot en herstelLadderSnapshot. Alle standen-documenten
+// gaan mee, ook van wie niet (meer) in spelerIds staat — zoals altijd.
+function _snapshotSpelers(standenMap, puntenMap, profielen) {
+  return Object.keys(standenMap).map(uid => {
+    const data = standenMap[uid] || {};
+    const prof = profielen[uid] || {};
+    const p = puntenMap[uid] || {};
+    return {
+      uid,
+      naam: prof.naam || uid,
+      hcp: prof.hcp ?? 0,
+      rank: data.rank || 0,
+      partijen: data.partijen || 0,
+      gewonnen: data.gewonnen || 0,
+      // v5.2.0: punten horen bij de stand. Zonder deze twee is een herstel
+      // onvolledig — zie de toelichting bovenaan dit blok.
+      score: p.score ?? null,
+      activiteitVerschuiving: p.activiteitVerschuiving ?? 0,
+    };
+  });
+}
+
 // Leest standen + punten van één ladder. Gebruikt door snapshot en backup.
 async function _leesLadderStaat(fs, ladderId) {
   const ladderRef = fs.collection('ladders').doc(ladderId);
@@ -2238,34 +2338,11 @@ async function _leesLadderStaat(fs, ladderId) {
   ]);
   const profielen = {};
   spelersSnap.forEach(d => { profielen[d.id] = d.data(); });
-
   const punten = {};
-  puntenSnap.forEach(d => {
-    const p = d.data() || {};
-    punten[d.id] = {
-      score: p.score ?? null,
-      basisScore: p.basisScore ?? null,
-      activiteitVerschuiving: p.activiteitVerschuiving ?? 0,
-    };
-  });
-
-  const spelers = standenSnap.docs.map(d => {
-    const data = d.data() || {};
-    const prof = profielen[d.id] || {};
-    return {
-      uid: d.id,
-      naam: prof.naam || d.id,
-      hcp: prof.hcp ?? 0,
-      rank: data.rank || 0,
-      partijen: data.partijen || 0,
-      gewonnen: data.gewonnen || 0,
-      // v5.2.0: punten horen bij de stand. Zonder deze twee is een herstel
-      // onvolledig — zie de toelichting bovenaan dit blok.
-      score: punten[d.id]?.score ?? null,
-      activiteitVerschuiving: punten[d.id]?.activiteitVerschuiving ?? 0,
-    };
-  });
-  return { spelers };
+  puntenSnap.forEach(d => { punten[d.id] = d.data() || {}; });
+  const standen = {};
+  standenSnap.docs.forEach(d => { standen[d.id] = d.data() || {}; });
+  return { spelers: _snapshotSpelers(standen, punten, profielen) };
 }
 
 /**
@@ -2389,6 +2466,144 @@ exports.herstelLadderSnapshot = onCall(
   }
 );
 
+// ============================================================
+//  wijzigLadderInstellingen — v6.6.0
+// ------------------------------------------------------------
+//  Sierk, 5 december 2026: "Spelers zonder partijen onderaan" uitgezet, later
+//  stond hij toch weer aan — "Dit moet echt nog robuuster". Gemeten in de
+//  emulator (met regels): een app die al openstond kende de oude instellingen
+//  nog (de luisteraar werkte `config` niet bij) en schreef bij Opslaan ALLE
+//  instellingen terug, ook die je niet aanraakte. De database liet bovendien
+//  elk ladderlid `config` schrijven, dus ook een oude app-versie.
+//
+//  Nu is dit de enige weg (firestore.rules: `config` is voor de app op slot):
+//   - alleen de velden die je echt veranderde, elk met de waarde die jouw
+//     venster liet zien (`van`) en de nieuwe (`naar`);
+//   - in één transactie: staat een veld in de database niet meer op `van`,
+//     dan wordt er NIETS opgeslagen; het antwoord zegt welk veld en wie het
+//     het laatst veranderde;
+//   - elke wijziging komt in ladders/{id}/instellingenLog (wie, wanneer, van,
+//     naar) — bouwnorm F7.
+//  Alleen de beheerder, net als het venster in de app.
+// ============================================================
+const INSTELLING_TYPES = {
+  laagStijg: 'getal', laagZak: 'getal', hoogStijg: 'getal', hoogZak: 'getal',
+  verliezerNaarWinnaar: 'janee', drempel: 'getal',
+  inactiviteitAan: 'janee', inactiviteitReferentiedatum: 'datum',
+  inactiviteitDrempelWeken: 'getal', inactiviteitModel: ['zacht', 'middel', 'fors'],
+  frequentieBonusAan: 'janee', frequentieBonusPartijen: 'getal', frequentieBonusPlekken: 'getal',
+  diversiteitsBonusAan: 'janee', diversiteitsBonusDrempel: 'getal', diversiteitsBonusPlekken: 'getal',
+  icoonAan: 'janee', zonderPartijenOnderaan: 'janee',
+  activiteitPeriode: ['maand', 'week'],
+  spelvormenZichtbaar: 'spelvormen', spelvormenMee: 'spelvormen',
+};
+const SPELVORM_SLEUTELS = ['matchplay', 'amerikaantje', 'highlow', 'skins', 'stableford', 'nassau', 'sixes', 'wolf', 'bbb'];
+
+function _instellingGeldig(veld, waarde) {
+  const t = INSTELLING_TYPES[veld];
+  if (!t) return false;
+  if (t === 'getal') return Number.isInteger(waarde) && waarde >= 0 && waarde <= 100;
+  if (t === 'janee') return typeof waarde === 'boolean';
+  if (t === 'datum') return typeof waarde === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(waarde);
+  if (Array.isArray(t)) return t.includes(waarde);
+  if (t === 'spelvormen') {
+    return !!waarde && typeof waarde === 'object' && !Array.isArray(waarde)
+      && Object.entries(waarde).every(([k, v]) => SPELVORM_SLEUTELS.includes(k) && typeof v === 'boolean');
+  }
+  return false;
+}
+
+// Twee instellingwaarden gelijk? Ontbreekt = null; volgorde van sleutels telt niet.
+function _gelijkeInstelling(a, b) {
+  const norm = (v) => {
+    if (v === undefined) return null;
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      return Object.keys(v).sort().reduce((o, k) => { o[k] = norm(v[k]); return o; }, {});
+    }
+    return v;
+  };
+  return JSON.stringify(norm(a)) === JSON.stringify(norm(b));
+}
+
+/**
+ * Input:  { ladderId, isTest, wijzigingen: [{ veld, van, naar }] }
+ * Output: { success: true, opgeslagen: [veld], config }
+ * Fout:   failed-precondition met details { conflicten: [veld], door, datum }
+ */
+exports.wijzigLadderInstellingen = onCall(
+  { region: 'europe-west1' },
+  async (request) => {
+    weigerPinSessie(request);
+    weigerRondeSessie(request);
+    const { auth, data } = request;
+    if (!auth?.uid) throw new HttpsError('unauthenticated', 'Je moet ingelogd zijn.');
+    const ladderId = data?.ladderId;
+    const isTest = data?.isTest === true;
+    const wijzigingen = Array.isArray(data?.wijzigingen) ? data.wijzigingen : [];
+    if (!ladderId || typeof ladderId !== 'string') throw new HttpsError('invalid-argument', 'ladderId ontbreekt.');
+    if (wijzigingen.length === 0) throw new HttpsError('invalid-argument', 'Er is niets veranderd.');
+    const gezien = new Set();
+    for (const w of wijzigingen) {
+      if (!w || typeof w.veld !== 'string' || !INSTELLING_TYPES[w.veld]) {
+        throw new HttpsError('invalid-argument', `Onbekende instelling: ${w && w.veld}.`);
+      }
+      if (gezien.has(w.veld)) throw new HttpsError('invalid-argument', `Instelling twee keer: ${w.veld}.`);
+      gezien.add(w.veld);
+      if (!_instellingGeldig(w.veld, w.naar)) throw new HttpsError('invalid-argument', `Ongeldige waarde voor ${w.veld}.`);
+    }
+
+    const fs = fsVoor(isTest);
+    const callerSnap = await fs.collection('spelers').doc(auth.uid).get();
+    const caller = callerSnap.exists ? (callerSnap.data() || {}) : {};
+    if (caller.rol !== 'beheerder') {
+      throw new HttpsError('permission-denied', 'Alleen de beheerder mag de ladderinstellingen wijzigen.');
+    }
+
+    const ladderRef = fs.collection('ladders').doc(ladderId);
+    const logCol = ladderRef.collection('instellingenLog');
+    const nu = Date.now();
+    const datum = new Date(nu).toLocaleString('nl-NL', { timeZone: 'Europe/Amsterdam' });
+
+    const conflicten = await fs.runTransaction(async (tx) => {
+      const snap = await tx.get(ladderRef);
+      if (!snap.exists) throw new HttpsError('not-found', 'Ladder niet gevonden.');
+      const cfg = (snap.data() || {}).config || {};
+      const mis = wijzigingen
+        .filter(w => !_gelijkeInstelling(cfg[w.veld] ?? null, w.van ?? null))
+        .map(w => w.veld);
+      if (mis.length) return mis;
+      const update = {};
+      wijzigingen.forEach(w => { update['config.' + w.veld] = w.naar; });
+      tx.update(ladderRef, update);
+      wijzigingen.forEach(w => {
+        tx.set(logCol.doc(), {
+          veld: w.veld, van: w.van ?? null, naar: w.naar,
+          door: auth.uid, doorNaam: caller.naam || auth.uid, op: nu, datum,
+        });
+      });
+      return [];
+    });
+
+    if (conflicten.length) {
+      // Wie veranderde het laatst? Zonder samengestelde index: de laatste 50
+      // regels op tijd, en daarin zoeken.
+      let door = null, wanneer = null;
+      try {
+        const laatste = await logCol.orderBy('op', 'desc').limit(50).get();
+        const hit = laatste.docs.map(d => d.data())
+          .find(r => conflicten.includes(r.veld) || r.veld === 'alles');
+        if (hit) { door = hit.doorNaam || null; wanneer = hit.datum || null; }
+      } catch (e) { console.warn('instellingenLog lezen mislukt:', e?.message); }
+      throw new HttpsError('failed-precondition',
+        'Niet opgeslagen: een instelling is intussen gewijzigd. Open het venster opnieuw.',
+        { conflicten, door, datum: wanneer });
+    }
+
+    const na = ((await ladderRef.get()).data() || {}).config || {};
+    return { success: true, opgeslagen: wijzigingen.map(w => w.veld), config: na };
+  }
+);
+
 /**
  * Leest de afgeschermde delen van de database voor de backup:
  * per ladder de punten, partijen (incl. scores), verwerkt en teruggedraaid.
@@ -2457,7 +2672,29 @@ exports.importeerBackupExtra = onCall(
     await _eisCoordinator(fs, auth.uid);
 
     const ladders = data?.ladders || {};
+    // v6.6.0: de instellingen (`config`) van een ladder mag de app niet meer
+    // zelf schrijven (firestore.rules). Bij het terugzetten van een
+    // reservekopie stuurt de app ze daarom hierheen; ze komen er in zijn
+    // geheel terug, met één regel in het logboek ("alles").
+    const configs = (data?.configs && typeof data.configs === 'object') ? data.configs : {};
+    const callerSnapCfg = await fs.collection('spelers').doc(auth.uid).get();
+    const callerNaam = callerSnapCfg.exists ? (callerSnapCfg.data().naam || auth.uid) : auth.uid;
     let geschreven = 0;
+    for (const [ladderId, cfg] of Object.entries(configs)) {
+      if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) continue;
+      const ref = fs.collection('ladders').doc(ladderId);
+      const bestaand = await ref.get();
+      if (!bestaand.exists) continue;
+      const nu = Date.now();
+      await ref.update({ config: cfg });
+      await ref.collection('instellingenLog').add({
+        veld: 'alles', van: (bestaand.data() || {}).config ?? null, naar: cfg,
+        door: auth.uid, doorNaam: callerNaam, op: nu,
+        datum: new Date(nu).toLocaleString('nl-NL', { timeZone: 'Europe/Amsterdam' }),
+        reden: 'reservekopie teruggezet',
+      });
+      geschreven++;
+    }
     let batch = fs.batch();
     let inBatch = 0;
     const commitAlsNodig = async (force = false) => {

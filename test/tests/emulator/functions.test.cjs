@@ -43,6 +43,7 @@ async function roepAan(naam, data, idToken) {
   if (!resp.ok || body.error) {
     const e = new Error(body?.error?.message || `status ${resp.status}`);
     e.status = body?.error?.status || resp.status;
+    e.details = body?.error?.details;   // v6.6.0: wie/wat bij "intussen gewijzigd"
     throw e;
   }
   return body.result;
@@ -140,6 +141,25 @@ async function main() {
   R.check('verliezer Anna is twee plekken gezakt', await rang(SPELER_A), 3);
   R.check('Cees is opgeschoven naar de tweede plek', await rang(SPELER_C), 2);
 
+  // v6.5.7 (punt A): de server legt de stand VÓÓR de partij vast, in dezelfde
+  // schrijfactie, ook als een GEWONE speler (Anna) bevestigt. Tot v6.5.5 kwam
+  // er dan geen snapshot (maakLadderSnapshot weigert een speler); v6.5.6
+  // maakte er een NÁ de partij, waar je niets aan hebt om hem ongedaan te maken.
+  {
+    const snaps = (await db.collection('snapshots').where('ladderId', '==', 'mp').get()).docs.map(d => d.data());
+    R.check('v6.5.7: precies één snapshot bij de partij', snaps.length, 1);
+    const sn = snaps[0] || {};
+    R.check('v6.5.7: heet "Vóór partij: Anna vs Bram"', sn.label, 'Vóór partij: Anna vs Bram');
+    R.check('v6.5.7: bevat punten', sn.bevatPunten, true);
+    R.check('v6.5.7: hoort bij partij p1', sn.partijId, 'p1');
+    const plek = Object.fromEntries((sn.spelers || []).map(x => [x.uid, x.rank]));
+    R.check('v6.5.7: het is de stand VÓÓR de partij (Anna 1, Bram 2, Cees 3)',
+      [plek[SPELER_A], plek[SPELER_B], plek[SPELER_C]], [1, 2, 3]);
+    const pa = (sn.spelers || []).find(x => x.uid === SPELER_A) || {};
+    R.check('v6.5.7: met de tellers van vóór de partij (Anna 0 gespeeld)', pa.partijen, 0);
+    R.check('v6.5.7: met de naam uit het profiel', pa.naam, 'Anna');
+  }
+
   // Idempotentie: een tweede aanroep (netwerkhapering, dubbele tik) mag de
   // partij niet nog een keer laten meetellen.
   const voorTweede = { b: await rang(SPELER_B), a: await rang(SPELER_A) };
@@ -148,6 +168,8 @@ async function main() {
   R.check('tweede aanroep meldt "al verwerkt"', tweede.alVerwerkt, true);
   R.check('tweede aanroep verschuift de stand niet',
     { b: await rang(SPELER_B), a: await rang(SPELER_A) }, voorTweede);
+  R.check('v6.5.7: tweede aanroep maakt geen tweede snapshot',
+    (await db.collection('snapshots').where('ladderId', '==', 'mp').get()).size, 1);
 
   await zetLadderKlaar();
   await R.magNiet('onbekend partijId wordt geweigerd',
@@ -231,6 +253,9 @@ async function main() {
   R.check('Cees is één plek opgeschoven', await rang(SPELER_C), 2);
   const stempels = await db.collection('ladders/mp/verwerkt').get();
   R.check('er staat precies één verwerkt-stempel', stempels.size, 1);
+  // v6.5.7: de snapshot zit in dezelfde schrijfactie, dus ook precies één.
+  R.check('v6.5.7: twee gelijktijdige aanroepen geven precies één snapshot',
+    (await db.collection('snapshots').where('partijId', '==', 'p1').get()).size, 1);
 
   // ══ draaiPartijTerug ═══════════════════════════════════════
   await zetLadderKlaar();
@@ -252,6 +277,40 @@ async function main() {
   R.check('tweede keer terugdraaien verschuift niets', await rang(SPELER_A), 1);
   await R.magNiet('een partij die nooit verwerkt is, blijft "niet gevonden"',
     () => roepAan('draaiPartijTerug', { ladderId: 'mp', partijId: 'nooit_verwerkt' }, tokenBeh));
+
+  // ══ v6.6.1 (stap 0): niet terugdraaien als er daarna nog iets gebeurde ══
+  // Tot 6.6.0 zette Terugdraaien van ÁLLE spelers de stand en tellers terug
+  // naar vóór die partij — ook die van latere partijen (kaart L7).
+  {
+    await zetLadderKlaar();
+    await db.doc('ladders/mp/partijen/p2').set({
+      partijId: 'p2', ladderId: 'mp', holes: HOLES, status: 'actief',
+      spelers: [{ uid: SPELER_B, naam: 'Bram', hcp: 10, partijHcp: 10 },
+                { uid: SPELER_C, naam: 'Cees', hcp: 10, partijHcp: 10 }],
+      matchups: [{ id: 'm1', spelerA: { uid: SPELER_B, naam: 'Bram' }, spelerB: { uid: SPELER_C, naam: 'Cees' },
+                   hcpOntvanger: SPELER_C, hcpSlagen: 0 }],
+    });
+    await roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'p1', matchups: matchup }, tokenA);
+    await new Promise(r => setTimeout(r, 20));
+    await roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'p2',
+      matchups: [{ spelerAUid: SPELER_B, spelerBUid: SPELER_C, winnaarUid: SPELER_C }] }, tokenB);
+    const stand = async () => [await rang(SPELER_A), await rang(SPELER_B), await rang(SPELER_C)].join(',');
+    const tel = async uid => (await db.doc(`ladders/mp/standen/${uid}`).get()).data()?.partijen;
+    const voor = await stand();
+    let fout = null;
+    try { await roepAan('draaiPartijTerug', { ladderId: 'mp', partijId: 'p1' }, tokenBeh); }
+    catch (e) { fout = e; }
+    R.check('v6.6.1: de eerste partij terugdraaien wordt geweigerd (er kwam een partij na)', fout?.status, 'FAILED_PRECONDITION');
+    R.check('v6.6.1: de reden noemt de latere partij', /1 latere partij \(Cees – Bram\)/.test(fout?.message || ''), true);
+    R.check('v6.6.1: en er is niets veranderd aan de stand', await stand(), voor);
+    R.check('v6.6.1: ook niet aan de tellers van de latere partij', [await tel(SPELER_B), await tel(SPELER_C)], [2, 1]);
+    await R.magWel('v6.6.1: de laatste partij terugdraaien mag wel',
+      () => roepAan('draaiPartijTerug', { ladderId: 'mp', partijId: 'p2' }, tokenBeh));
+    R.check('v6.6.1: daarna mag ook de eerste weer (er kwam niets meer na)',
+      await (async () => { try { await roepAan('draaiPartijTerug', { ladderId: 'mp', partijId: 'p1' }, tokenBeh); return 'gelukt'; }
+        catch (e) { return e.status; } })(), 'gelukt');
+    R.check('v6.6.1: en dan staat de beginstand er weer (Anna, Bram, Cees)', await stand(), '1,2,3');
+  }
 
   // ══ Activiteit — mag NIET opstapelen ═══════════════════════
   await zetLadderKlaar();
@@ -665,6 +724,10 @@ async function main() {
   R.check('Cees staat nu bovenaan', await rankVan(SPELER_C), 1);
   const cees = (await db.doc(`ladders/mp/standen/${SPELER_C}`).get()).data() || {};
   R.check('en heeft een gewonnen partij', cees.gewonnen, 1);
+  // v6.5.7: ook een spelvorm (eindstand) krijgt een snapshot "Vóór partij".
+  R.check('v6.5.7: skins meldt dat de server de snapshot maakte', skins?.snapshotGemaakt, true);
+  const skinsSnap = (await db.collection('snapshots').where('partijId', '==', 'psk').get()).docs.map(d => d.data());
+  R.check('v6.5.7: skins heeft één snapshot "Vóór partij"', skinsSnap.map(x => x.label.startsWith('Vóór partij: ')), [true]);
 
   // ══ v6.2.0: spelers zonder partijen onderaan ═══════════════
   // Sierk, 30 okt 2026: "iedereen met 0 partijen onder de groep die wel
@@ -689,6 +752,25 @@ async function main() {
     [await rang(SPELER_A), await rang(SPELER_B), await rang(SPELER_C)].sort().join(','), '1,2,3');
   R.check('onderaan: het uitslagbericht noemt dezelfde nieuwe plek',
     (pOnder?.changes || []).every(c => typeof c.wNieuw === 'number' && c.wNieuw <= 2 && c.vNieuw <= 2), true);
+  // v6.5.7 — het geval van Sierk, 5 dec 2026: nieuw seizoen (iedereen 0
+  // partijen), regel aan, eerste partij. Nu zet de snapshot "Vóór partij" de
+  // beginstand terug, mét de tellers op 0. Terugdraaien (Uitslag) doet dat ook.
+  R.check('v6.5.7: server meldt snapshotGemaakt', pOnder?.snapshotGemaakt, true);
+  const tellers = async uid => (await db.doc(`ladders/mp/standen/${uid}`).get()).data()?.partijen;
+  const voorPartij = (await db.collection('snapshots').where('partijId', '==', 'p1').get()).docs[0];
+  R.check('v6.5.7: de snapshot "Vóór partij" van deze partij staat er', !!voorPartij, true);
+  if (voorPartij) {
+    await roepAan('herstelLadderSnapshot', { ladderId: 'mp', snapshotId: voorPartij.id }, tokenBeh);
+    R.check('v6.5.7: "Vóór partij" terugzetten geeft de beginstand (Cees, Anna, Bram)', await volgorde(), 'CAB');
+    R.check('v6.5.7: met de tellers op 0', [await tellers(SPELER_A), await tellers(SPELER_B), await tellers(SPELER_C)], [0, 0, 0]);
+  }
+  // v6.6.1: ná het terugzetten van een snapshot weigert Terugdraaien (de stand
+  // veranderde na de partij); er verandert dan niets.
+  const naHerstel = await (async () => { try { await roepAan('draaiPartijTerug', { ladderId: 'mp', partijId: 'p1' }, tokenBeh); return 'gelukt'; }
+    catch (e) { return e.status; } })();
+  R.check('v6.6.1: Terugdraaien ná een teruggezette snapshot wordt geweigerd', naHerstel, 'FAILED_PRECONDITION');
+  R.check('v6.6.1: en de beginstand blijft staan (Cees, Anna, Bram)', await volgorde(), 'CAB');
+  R.check('v6.6.1: met de tellers op 0', [await tellers(SPELER_A), await tellers(SPELER_B), await tellers(SPELER_C)], [0, 0, 0]);
   await zetLadderKlaar();
   await zetCeesBovenaan(false, 0);
   await roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'p1', matchups: matchup }, tokenA);
@@ -741,6 +823,81 @@ async function main() {
   R.check('onbekend e-mailadres: "al weg", geen fout', weg3?.alWeg ?? weg3?.fout, true);
   await R.magNiet('een account mét profiel mag niet weg',
     () => roepAan('verwijderWeesAccount', { targetUid: SPELER_A }, tokenBeh));
+
+  // ══ v6.6.0: wijzigLadderInstellingen ═══════════════════════
+  // Sierk, 5 dec 2026: "zonder partijen onderaan" uitgezet, later weer aan —
+  // een al open app schreef ALLE (oude) instellingen terug. Nu alleen wat
+  // veranderde, gecontroleerd tegen wat het venster liet zien, met logboek.
+  {
+    const probeerD = async fn => { try { return await fn(); } catch (e) { return { fout: e.status || e.message, details: e.details }; } };
+    await zetLadderKlaar();
+    await db.doc('ladders/mp').update({ 'config.zonderPartijenOnderaan': true });
+    const cfg = async () => (await db.doc('ladders/mp').get()).data().config || {};
+    const log = async () => (await db.collection('ladders/mp/instellingenLog').get()).docs.map(d => d.data());
+    const uit = [{ veld: 'zonderPartijenOnderaan', van: true, naar: false }];
+    await R.magNiet('v6.6.0: speler mag de instellingen niet wijzigen',
+      () => roepAan('wijzigLadderInstellingen', { ladderId: 'mp', wijzigingen: uit }, tokenA));
+    await db.doc(`spelers/${SPELER_C}`).update({ rol: 'coordinator' });
+    await R.magNiet('v6.6.0: coordinator ook niet (het venster is van de beheerder)',
+      () => roepAan('wijzigLadderInstellingen', { ladderId: 'mp', wijzigingen: uit }, tokenC));
+    await db.doc(`spelers/${SPELER_C}`).update({ rol: 'speler' });
+    R.check('v6.6.0: na twee weigeringen staat hij nog aan', (await cfg()).zonderPartijenOnderaan, true);
+
+    const res = await roepAan('wijzigLadderInstellingen', { ladderId: 'mp', wijzigingen: uit }, tokenBeh);
+    R.check('v6.6.0: beheerder zet hem uit', (await cfg()).zonderPartijenOnderaan, false);
+    R.check('v6.6.0: het antwoord noemt wat er is opgeslagen', res?.opgeslagen, ['zonderPartijenOnderaan']);
+    R.check('v6.6.0: de rest van de instellingen is niet aangeraakt', (await cfg()).laagStijg, 4);
+    const l1 = await log();
+    R.check('v6.6.0: één regel in het logboek', l1.length, 1);
+    R.check('v6.6.0: met wie, wat, van en naar',
+      [l1[0]?.door, l1[0]?.doorNaam, l1[0]?.veld, l1[0]?.van, l1[0]?.naar], [BEHEERDER, 'Bea', 'zonderPartijenOnderaan', true, false]);
+
+    // Het geval van Sierk: een toestel met het venster van vóór de wijziging
+    // (dat nog "aan" liet zien) verandert iets — dat wordt geweigerd, en er
+    // wordt NIETS opgeslagen, ook niet het andere veld uit dezelfde aanroep.
+    const oud = await probeerD(() => roepAan('wijzigLadderInstellingen', { ladderId: 'mp', wijzigingen: [
+      { veld: 'zonderPartijenOnderaan', van: true, naar: false },
+      { veld: 'laagStijg', van: 4, naar: 6 }] }, tokenBeh));
+    R.check('v6.6.0: oud venster: geweigerd ("intussen gewijzigd")', oud?.fout, 'FAILED_PRECONDITION');
+    R.check('v6.6.0: het antwoord noemt het veld', oud?.details?.conflicten, ['zonderPartijenOnderaan']);
+    R.check('v6.6.0: en wie het het laatst veranderde', oud?.details?.door, 'Bea');
+    R.check('v6.6.0: niets opgeslagen, ook laagStijg niet', [(await cfg()).zonderPartijenOnderaan, (await cfg()).laagStijg], [false, 4]);
+    R.check('v6.6.0: geen extra regel in het logboek', (await log()).length, 1);
+
+    // Rare invoer
+    await R.magNiet('v6.6.0: onbekend veld (betaald) geweigerd',
+      () => roepAan('wijzigLadderInstellingen', { ladderId: 'mp', wijzigingen: [{ veld: 'betaald', van: null, naar: true }] }, tokenBeh));
+    await R.magNiet('v6.6.0: getal als tekst geweigerd',
+      () => roepAan('wijzigLadderInstellingen', { ladderId: 'mp', wijzigingen: [{ veld: 'laagStijg', van: 4, naar: '6' }] }, tokenBeh));
+    await R.magNiet('v6.6.0: lege lijst geweigerd',
+      () => roepAan('wijzigLadderInstellingen', { ladderId: 'mp', wijzigingen: [] }, tokenBeh));
+    await R.magNiet('v6.6.0: hetzelfde veld twee keer geweigerd',
+      () => roepAan('wijzigLadderInstellingen', { ladderId: 'mp', wijzigingen: [
+        { veld: 'laagStijg', van: 4, naar: 5 }, { veld: 'laagStijg', van: 4, naar: 6 }] }, tokenBeh));
+
+    // Veld dat nog niet in de database stond: van = null.
+    await R.magWel('v6.6.0: nieuw veld (stond er niet): van null',
+      () => roepAan('wijzigLadderInstellingen', { ladderId: 'mp', wijzigingen: [{ veld: 'activiteitPeriode', van: null, naar: 'week' }] }, tokenBeh));
+    R.check('v6.6.0: en dat staat er nu', (await cfg()).activiteitPeriode, 'week');
+
+    // Twee beheerders (of toestellen) tegelijk, zelfde veld, zelfde beginstand:
+    // precies één lukt.
+    const tegelijk2 = await Promise.allSettled([
+      roepAan('wijzigLadderInstellingen', { ladderId: 'mp', wijzigingen: [{ veld: 'laagStijg', van: 4, naar: 5 }] }, tokenBeh),
+      roepAan('wijzigLadderInstellingen', { ladderId: 'mp', wijzigingen: [{ veld: 'laagStijg', van: 4, naar: 7 }] }, tokenBeh),
+    ]);
+    R.check('v6.6.0: tegelijk hetzelfde veld: precies één lukt', tegelijk2.filter(r => r.status === 'fulfilled').length, 1);
+    R.check('v6.6.0: en de waarde is die van de winnaar', [5, 7].includes((await cfg()).laagStijg), true);
+
+    // Reservekopie terugzetten: de instellingen gaan via de server, in hun geheel.
+    await roepAan('importeerBackupExtra', { ladders: {}, configs: { mp: { laagStijg: 3, zonderPartijenOnderaan: true } } }, tokenBeh);
+    R.check('v6.6.0: reservekopie: instellingen in hun geheel terug',
+      await cfg(), { laagStijg: 3, zonderPartijenOnderaan: true });
+    const alles = (await log()).filter(r => r.veld === 'alles');
+    R.check('v6.6.0: reservekopie: één regel "alles" in het logboek', alles.length, 1);
+    await R.magNiet('v6.6.0: speler kan geen instellingen terugzetten via de reservekopie',
+      () => roepAan('importeerBackupExtra', { ladders: {}, configs: { mp: { laagStijg: 9 } } }, tokenA));
+  }
 
   return toonRapport(R);
 }
