@@ -3,7 +3,7 @@
 // ============================================================
 import { db, LADDERS_COL, SNAPSHOTS_COL, ARCHIEF_DOC, esc, escAttr } from './config.js';
 import { store, alleLadders, activeLadderId, huidigeBruiker, alleToernooien, archiefData, DEFAULT_LADDER_CONFIG } from './store.js';
-import { getLadderConfig, getLadderData, isBeheerderRol, isCoordinatorRol, toast, meldFout,
+import { getLadderConfig, getLadderData, isBeheerderRol, isCoordinatorRol, toast, meldFout, zorgVoorLadderListeners,
          markeerOpstartLadder } from './auth.js';
 import { getFirestore, doc, collection, onSnapshot, setDoc, getDoc, updateDoc, deleteDoc, deleteField, getDocs, addDoc, query, where, orderBy } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { renderKnockoutLadderKaart } from './knockout.js';
@@ -634,6 +634,9 @@ async function renderLadder() {
               if (ai === -1) return 1; if (bi === -1) return -1; return ai - bi;
             });
           }
+          // v6.6.0: na een verse inlog startten de luisteraars op de
+          // ladderbladen nooit (zie zorgVoorLadderListeners in js/auth.js).
+          zorgVoorLadderListeners();
         } catch(e) { console.error('Herlaad ladders mislukt:', e); }
         renderLadder();
       }, 1500);

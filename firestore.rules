@@ -175,6 +175,16 @@ service cloud.firestore {
         ? !request.resource.data.keys().hasAny(['betaald'])
         : request.resource.data.get('betaald', {}) == resource.data.get('betaald', {});
     }
+    // v6.6.0: de instellingen van een ladder (`config`) wijzigt alleen de
+    // server (wijzigLadderInstellingen: alleen wat veranderde, met controle en
+    // logboek). Een app die zelf `config` schrijft — ook een oude versie die
+    // nog op een toestel openstaat — wordt geweigerd. Zie de toelichting bij
+    // die functie (Sierk, 5 dec 2026: "Dit moet echt nog robuuster").
+    function configOngewijzigd() {
+      return resource == null
+        ? !request.resource.data.keys().hasAny(['config'])
+        : request.resource.data.get('config', null) == resource.data.get('config', null);
+    }
     function isInLadder(ladderId) {
       return isIngelogd() &&
         exists(/databases/$(database)/documents/ladders/$(ladderId)) &&
@@ -225,9 +235,23 @@ service cloud.firestore {
       // kunnen beschrijven (partij starten), maar dat veld moet dan gelijk
       // blijven — anders vinkt een speler zichzelf via de console aan.
       // Verwijderen blijft precies zoals het was.
-      allow create, update: if !viaBeperkteSessie() && (isCoordinator()
+      // v6.6.0: aanmaken met instellingen mag alleen de coördinator (een nieuwe
+      // ladder krijgt de standaardinstellingen); wijzigen van `config` mag
+      // niemand meer vanuit de app — dat gaat via wijzigLadderInstellingen.
+      allow create: if !viaBeperkteSessie() && (isCoordinator()
+                   || (isIngelogd() && isInLadder(ladderId) && betaaldOngewijzigd() && configOngewijzigd())
+                   || (isIngelogd() && heeftGeldigeInvite(ladderId) && betaaldOngewijzigd() && configOngewijzigd()));
+      allow update: if !viaBeperkteSessie() && configOngewijzigd() && (isCoordinator()
                    || (isIngelogd() && isInLadder(ladderId) && betaaldOngewijzigd())
                    || (isIngelogd() && heeftGeldigeInvite(ladderId) && betaaldOngewijzigd()));
+
+      // v6.6.0: logboek van de instellingen. Alleen de server schrijft
+      // (wijzigLadderInstellingen, importeerBackupExtra); lezen mag de
+      // coördinator en de beheerder.
+      match /instellingenLog/{logId} {
+        allow read:  if isCoordinator();
+        allow write: if false;
+      }
       allow delete: if !viaBeperkteSessie() && (isCoordinator()
                    || (isIngelogd() && isInLadder(ladderId))
                    || (isIngelogd() && heeftGeldigeInvite(ladderId)));

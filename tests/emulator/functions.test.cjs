@@ -43,6 +43,7 @@ async function roepAan(naam, data, idToken) {
   if (!resp.ok || body.error) {
     const e = new Error(body?.error?.message || `status ${resp.status}`);
     e.status = body?.error?.status || resp.status;
+    e.details = body?.error?.details;   // v6.6.0: wie/wat bij "intussen gewijzigd"
     throw e;
   }
   return body.result;
@@ -784,6 +785,81 @@ async function main() {
   R.check('onbekend e-mailadres: "al weg", geen fout', weg3?.alWeg ?? weg3?.fout, true);
   await R.magNiet('een account mét profiel mag niet weg',
     () => roepAan('verwijderWeesAccount', { targetUid: SPELER_A }, tokenBeh));
+
+  // ══ v6.6.0: wijzigLadderInstellingen ═══════════════════════
+  // Sierk, 5 dec 2026: "zonder partijen onderaan" uitgezet, later weer aan —
+  // een al open app schreef ALLE (oude) instellingen terug. Nu alleen wat
+  // veranderde, gecontroleerd tegen wat het venster liet zien, met logboek.
+  {
+    const probeerD = async fn => { try { return await fn(); } catch (e) { return { fout: e.status || e.message, details: e.details }; } };
+    await zetLadderKlaar();
+    await db.doc('ladders/mp').update({ 'config.zonderPartijenOnderaan': true });
+    const cfg = async () => (await db.doc('ladders/mp').get()).data().config || {};
+    const log = async () => (await db.collection('ladders/mp/instellingenLog').get()).docs.map(d => d.data());
+    const uit = [{ veld: 'zonderPartijenOnderaan', van: true, naar: false }];
+    await R.magNiet('v6.6.0: speler mag de instellingen niet wijzigen',
+      () => roepAan('wijzigLadderInstellingen', { ladderId: 'mp', wijzigingen: uit }, tokenA));
+    await db.doc(`spelers/${SPELER_C}`).update({ rol: 'coordinator' });
+    await R.magNiet('v6.6.0: coordinator ook niet (het venster is van de beheerder)',
+      () => roepAan('wijzigLadderInstellingen', { ladderId: 'mp', wijzigingen: uit }, tokenC));
+    await db.doc(`spelers/${SPELER_C}`).update({ rol: 'speler' });
+    R.check('v6.6.0: na twee weigeringen staat hij nog aan', (await cfg()).zonderPartijenOnderaan, true);
+
+    const res = await roepAan('wijzigLadderInstellingen', { ladderId: 'mp', wijzigingen: uit }, tokenBeh);
+    R.check('v6.6.0: beheerder zet hem uit', (await cfg()).zonderPartijenOnderaan, false);
+    R.check('v6.6.0: het antwoord noemt wat er is opgeslagen', res?.opgeslagen, ['zonderPartijenOnderaan']);
+    R.check('v6.6.0: de rest van de instellingen is niet aangeraakt', (await cfg()).laagStijg, 4);
+    const l1 = await log();
+    R.check('v6.6.0: één regel in het logboek', l1.length, 1);
+    R.check('v6.6.0: met wie, wat, van en naar',
+      [l1[0]?.door, l1[0]?.doorNaam, l1[0]?.veld, l1[0]?.van, l1[0]?.naar], [BEHEERDER, 'Bea', 'zonderPartijenOnderaan', true, false]);
+
+    // Het geval van Sierk: een toestel met het venster van vóór de wijziging
+    // (dat nog "aan" liet zien) verandert iets — dat wordt geweigerd, en er
+    // wordt NIETS opgeslagen, ook niet het andere veld uit dezelfde aanroep.
+    const oud = await probeerD(() => roepAan('wijzigLadderInstellingen', { ladderId: 'mp', wijzigingen: [
+      { veld: 'zonderPartijenOnderaan', van: true, naar: false },
+      { veld: 'laagStijg', van: 4, naar: 6 }] }, tokenBeh));
+    R.check('v6.6.0: oud venster: geweigerd ("intussen gewijzigd")', oud?.fout, 'FAILED_PRECONDITION');
+    R.check('v6.6.0: het antwoord noemt het veld', oud?.details?.conflicten, ['zonderPartijenOnderaan']);
+    R.check('v6.6.0: en wie het het laatst veranderde', oud?.details?.door, 'Bea');
+    R.check('v6.6.0: niets opgeslagen, ook laagStijg niet', [(await cfg()).zonderPartijenOnderaan, (await cfg()).laagStijg], [false, 4]);
+    R.check('v6.6.0: geen extra regel in het logboek', (await log()).length, 1);
+
+    // Rare invoer
+    await R.magNiet('v6.6.0: onbekend veld (betaald) geweigerd',
+      () => roepAan('wijzigLadderInstellingen', { ladderId: 'mp', wijzigingen: [{ veld: 'betaald', van: null, naar: true }] }, tokenBeh));
+    await R.magNiet('v6.6.0: getal als tekst geweigerd',
+      () => roepAan('wijzigLadderInstellingen', { ladderId: 'mp', wijzigingen: [{ veld: 'laagStijg', van: 4, naar: '6' }] }, tokenBeh));
+    await R.magNiet('v6.6.0: lege lijst geweigerd',
+      () => roepAan('wijzigLadderInstellingen', { ladderId: 'mp', wijzigingen: [] }, tokenBeh));
+    await R.magNiet('v6.6.0: hetzelfde veld twee keer geweigerd',
+      () => roepAan('wijzigLadderInstellingen', { ladderId: 'mp', wijzigingen: [
+        { veld: 'laagStijg', van: 4, naar: 5 }, { veld: 'laagStijg', van: 4, naar: 6 }] }, tokenBeh));
+
+    // Veld dat nog niet in de database stond: van = null.
+    await R.magWel('v6.6.0: nieuw veld (stond er niet): van null',
+      () => roepAan('wijzigLadderInstellingen', { ladderId: 'mp', wijzigingen: [{ veld: 'activiteitPeriode', van: null, naar: 'week' }] }, tokenBeh));
+    R.check('v6.6.0: en dat staat er nu', (await cfg()).activiteitPeriode, 'week');
+
+    // Twee beheerders (of toestellen) tegelijk, zelfde veld, zelfde beginstand:
+    // precies één lukt.
+    const tegelijk2 = await Promise.allSettled([
+      roepAan('wijzigLadderInstellingen', { ladderId: 'mp', wijzigingen: [{ veld: 'laagStijg', van: 4, naar: 5 }] }, tokenBeh),
+      roepAan('wijzigLadderInstellingen', { ladderId: 'mp', wijzigingen: [{ veld: 'laagStijg', van: 4, naar: 7 }] }, tokenBeh),
+    ]);
+    R.check('v6.6.0: tegelijk hetzelfde veld: precies één lukt', tegelijk2.filter(r => r.status === 'fulfilled').length, 1);
+    R.check('v6.6.0: en de waarde is die van de winnaar', [5, 7].includes((await cfg()).laagStijg), true);
+
+    // Reservekopie terugzetten: de instellingen gaan via de server, in hun geheel.
+    await roepAan('importeerBackupExtra', { ladders: {}, configs: { mp: { laagStijg: 3, zonderPartijenOnderaan: true } } }, tokenBeh);
+    R.check('v6.6.0: reservekopie: instellingen in hun geheel terug',
+      await cfg(), { laagStijg: 3, zonderPartijenOnderaan: true });
+    const alles = (await log()).filter(r => r.veld === 'alles');
+    R.check('v6.6.0: reservekopie: één regel "alles" in het logboek', alles.length, 1);
+    await R.magNiet('v6.6.0: speler kan geen instellingen terugzetten via de reservekopie',
+      () => roepAan('importeerBackupExtra', { ladders: {}, configs: { mp: { laagStijg: 9 } } }, tokenA));
+  }
 
   return toonRapport(R);
 }

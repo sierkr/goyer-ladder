@@ -2421,6 +2421,144 @@ exports.herstelLadderSnapshot = onCall(
   }
 );
 
+// ============================================================
+//  wijzigLadderInstellingen — v6.6.0
+// ------------------------------------------------------------
+//  Sierk, 5 december 2026: "Spelers zonder partijen onderaan" uitgezet, later
+//  stond hij toch weer aan — "Dit moet echt nog robuuster". Gemeten in de
+//  emulator (met regels): een app die al openstond kende de oude instellingen
+//  nog (de luisteraar werkte `config` niet bij) en schreef bij Opslaan ALLE
+//  instellingen terug, ook die je niet aanraakte. De database liet bovendien
+//  elk ladderlid `config` schrijven, dus ook een oude app-versie.
+//
+//  Nu is dit de enige weg (firestore.rules: `config` is voor de app op slot):
+//   - alleen de velden die je echt veranderde, elk met de waarde die jouw
+//     venster liet zien (`van`) en de nieuwe (`naar`);
+//   - in één transactie: staat een veld in de database niet meer op `van`,
+//     dan wordt er NIETS opgeslagen; het antwoord zegt welk veld en wie het
+//     het laatst veranderde;
+//   - elke wijziging komt in ladders/{id}/instellingenLog (wie, wanneer, van,
+//     naar) — bouwnorm F7.
+//  Alleen de beheerder, net als het venster in de app.
+// ============================================================
+const INSTELLING_TYPES = {
+  laagStijg: 'getal', laagZak: 'getal', hoogStijg: 'getal', hoogZak: 'getal',
+  verliezerNaarWinnaar: 'janee', drempel: 'getal',
+  inactiviteitAan: 'janee', inactiviteitReferentiedatum: 'datum',
+  inactiviteitDrempelWeken: 'getal', inactiviteitModel: ['zacht', 'middel', 'fors'],
+  frequentieBonusAan: 'janee', frequentieBonusPartijen: 'getal', frequentieBonusPlekken: 'getal',
+  diversiteitsBonusAan: 'janee', diversiteitsBonusDrempel: 'getal', diversiteitsBonusPlekken: 'getal',
+  icoonAan: 'janee', zonderPartijenOnderaan: 'janee',
+  activiteitPeriode: ['maand', 'week'],
+  spelvormenZichtbaar: 'spelvormen', spelvormenMee: 'spelvormen',
+};
+const SPELVORM_SLEUTELS = ['matchplay', 'amerikaantje', 'highlow', 'skins', 'stableford', 'nassau', 'sixes', 'wolf', 'bbb'];
+
+function _instellingGeldig(veld, waarde) {
+  const t = INSTELLING_TYPES[veld];
+  if (!t) return false;
+  if (t === 'getal') return Number.isInteger(waarde) && waarde >= 0 && waarde <= 100;
+  if (t === 'janee') return typeof waarde === 'boolean';
+  if (t === 'datum') return typeof waarde === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(waarde);
+  if (Array.isArray(t)) return t.includes(waarde);
+  if (t === 'spelvormen') {
+    return !!waarde && typeof waarde === 'object' && !Array.isArray(waarde)
+      && Object.entries(waarde).every(([k, v]) => SPELVORM_SLEUTELS.includes(k) && typeof v === 'boolean');
+  }
+  return false;
+}
+
+// Twee instellingwaarden gelijk? Ontbreekt = null; volgorde van sleutels telt niet.
+function _gelijkeInstelling(a, b) {
+  const norm = (v) => {
+    if (v === undefined) return null;
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      return Object.keys(v).sort().reduce((o, k) => { o[k] = norm(v[k]); return o; }, {});
+    }
+    return v;
+  };
+  return JSON.stringify(norm(a)) === JSON.stringify(norm(b));
+}
+
+/**
+ * Input:  { ladderId, isTest, wijzigingen: [{ veld, van, naar }] }
+ * Output: { success: true, opgeslagen: [veld], config }
+ * Fout:   failed-precondition met details { conflicten: [veld], door, datum }
+ */
+exports.wijzigLadderInstellingen = onCall(
+  { region: 'europe-west1' },
+  async (request) => {
+    weigerPinSessie(request);
+    weigerRondeSessie(request);
+    const { auth, data } = request;
+    if (!auth?.uid) throw new HttpsError('unauthenticated', 'Je moet ingelogd zijn.');
+    const ladderId = data?.ladderId;
+    const isTest = data?.isTest === true;
+    const wijzigingen = Array.isArray(data?.wijzigingen) ? data.wijzigingen : [];
+    if (!ladderId || typeof ladderId !== 'string') throw new HttpsError('invalid-argument', 'ladderId ontbreekt.');
+    if (wijzigingen.length === 0) throw new HttpsError('invalid-argument', 'Er is niets veranderd.');
+    const gezien = new Set();
+    for (const w of wijzigingen) {
+      if (!w || typeof w.veld !== 'string' || !INSTELLING_TYPES[w.veld]) {
+        throw new HttpsError('invalid-argument', `Onbekende instelling: ${w && w.veld}.`);
+      }
+      if (gezien.has(w.veld)) throw new HttpsError('invalid-argument', `Instelling twee keer: ${w.veld}.`);
+      gezien.add(w.veld);
+      if (!_instellingGeldig(w.veld, w.naar)) throw new HttpsError('invalid-argument', `Ongeldige waarde voor ${w.veld}.`);
+    }
+
+    const fs = fsVoor(isTest);
+    const callerSnap = await fs.collection('spelers').doc(auth.uid).get();
+    const caller = callerSnap.exists ? (callerSnap.data() || {}) : {};
+    if (caller.rol !== 'beheerder') {
+      throw new HttpsError('permission-denied', 'Alleen de beheerder mag de ladderinstellingen wijzigen.');
+    }
+
+    const ladderRef = fs.collection('ladders').doc(ladderId);
+    const logCol = ladderRef.collection('instellingenLog');
+    const nu = Date.now();
+    const datum = new Date(nu).toLocaleString('nl-NL', { timeZone: 'Europe/Amsterdam' });
+
+    const conflicten = await fs.runTransaction(async (tx) => {
+      const snap = await tx.get(ladderRef);
+      if (!snap.exists) throw new HttpsError('not-found', 'Ladder niet gevonden.');
+      const cfg = (snap.data() || {}).config || {};
+      const mis = wijzigingen
+        .filter(w => !_gelijkeInstelling(cfg[w.veld] ?? null, w.van ?? null))
+        .map(w => w.veld);
+      if (mis.length) return mis;
+      const update = {};
+      wijzigingen.forEach(w => { update['config.' + w.veld] = w.naar; });
+      tx.update(ladderRef, update);
+      wijzigingen.forEach(w => {
+        tx.set(logCol.doc(), {
+          veld: w.veld, van: w.van ?? null, naar: w.naar,
+          door: auth.uid, doorNaam: caller.naam || auth.uid, op: nu, datum,
+        });
+      });
+      return [];
+    });
+
+    if (conflicten.length) {
+      // Wie veranderde het laatst? Zonder samengestelde index: de laatste 50
+      // regels op tijd, en daarin zoeken.
+      let door = null, wanneer = null;
+      try {
+        const laatste = await logCol.orderBy('op', 'desc').limit(50).get();
+        const hit = laatste.docs.map(d => d.data())
+          .find(r => conflicten.includes(r.veld) || r.veld === 'alles');
+        if (hit) { door = hit.doorNaam || null; wanneer = hit.datum || null; }
+      } catch (e) { console.warn('instellingenLog lezen mislukt:', e?.message); }
+      throw new HttpsError('failed-precondition',
+        'Niet opgeslagen: een instelling is intussen gewijzigd. Open het venster opnieuw.',
+        { conflicten, door, datum: wanneer });
+    }
+
+    const na = ((await ladderRef.get()).data() || {}).config || {};
+    return { success: true, opgeslagen: wijzigingen.map(w => w.veld), config: na };
+  }
+);
+
 /**
  * Leest de afgeschermde delen van de database voor de backup:
  * per ladder de punten, partijen (incl. scores), verwerkt en teruggedraaid.
@@ -2489,7 +2627,29 @@ exports.importeerBackupExtra = onCall(
     await _eisCoordinator(fs, auth.uid);
 
     const ladders = data?.ladders || {};
+    // v6.6.0: de instellingen (`config`) van een ladder mag de app niet meer
+    // zelf schrijven (firestore.rules). Bij het terugzetten van een
+    // reservekopie stuurt de app ze daarom hierheen; ze komen er in zijn
+    // geheel terug, met één regel in het logboek ("alles").
+    const configs = (data?.configs && typeof data.configs === 'object') ? data.configs : {};
+    const callerSnapCfg = await fs.collection('spelers').doc(auth.uid).get();
+    const callerNaam = callerSnapCfg.exists ? (callerSnapCfg.data().naam || auth.uid) : auth.uid;
     let geschreven = 0;
+    for (const [ladderId, cfg] of Object.entries(configs)) {
+      if (!cfg || typeof cfg !== 'object' || Array.isArray(cfg)) continue;
+      const ref = fs.collection('ladders').doc(ladderId);
+      const bestaand = await ref.get();
+      if (!bestaand.exists) continue;
+      const nu = Date.now();
+      await ref.update({ config: cfg });
+      await ref.collection('instellingenLog').add({
+        veld: 'alles', van: (bestaand.data() || {}).config ?? null, naar: cfg,
+        door: auth.uid, doorNaam: callerNaam, op: nu,
+        datum: new Date(nu).toLocaleString('nl-NL', { timeZone: 'Europe/Amsterdam' }),
+        reden: 'reservekopie teruggezet',
+      });
+      geschreven++;
+    }
     let batch = fs.batch();
     let inBatch = 0;
     const commitAlsNodig = async (force = false) => {

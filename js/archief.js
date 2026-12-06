@@ -5,7 +5,7 @@ import { db, auth, LADDERS_COL, TOERNOOIEN_COL, UITSLAGEN_COL, SNAPSHOTS_COL, AR
 // v5.2.1: seizoensreset ruimt ook punten, partijen en verwerkt op (server-side).
 const _resetSeizoenFn = httpsCallable(functions, 'resetLadderSeizoen');
 import { store, huidigeBruiker, archiefData, uitdagingenData, alleLadders, activeLadderId } from './store.js';
-import { slaActievePartijenOp, getLadderData, getLadderConfig, getUsers, saveUsers, isBeheerderRol, isCoordinatorRol, toast, laadUitdagingen } from './auth.js';
+import { getLadderData, getLadderConfig, getUsers, saveUsers, isBeheerderRol, isCoordinatorRol, toast, laadUitdagingen } from './auth.js';
 import { renderAdmin, renderProfiel } from './admin.js';
 import { renderLadder } from './ladder.js';
 import { slaSnapshotOp } from './beheer.js';   // v6.5.0: terugzetpunt vóór een nieuw seizoen

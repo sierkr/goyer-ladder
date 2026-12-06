@@ -1692,7 +1692,18 @@
       </p>
     </div>
 
-    <div class="modal-actions">
+    <!-- v6.6.0: logboek, melding "intussen gewijzigd", en eerst laten zien wat er verandert -->
+    <div class="section-title" style="margin-top:16px">Laatste wijzigingen</div>
+    <div id="instellingen-logboek" style="font-size:12px;color:var(--mid);line-height:1.6;margin-bottom:12px"></div>
+    <p id="instellingen-intussen" style="display:none;font-size:13px;color:var(--alert-text);margin:0 0 12px"></p>
+    <div id="instellingen-bevestig" style="display:none">
+      <div id="instellingen-bevestig-tekst" style="font-size:13px;margin:0 0 8px"></div>
+      <div class="modal-actions">
+        <button class="btn btn-ghost" style="flex:1" onclick="instellingenTerug()">Terug</button>
+        <button class="btn btn-primary" style="flex:2" id="instellingen-bevestig-knop" onclick="bevestigInstellingen()">Bevestigen</button>
+      </div>
+    </div>
+    <div class="modal-actions" id="instellingen-acties">
       <button class="btn btn-ghost" style="flex:1" onclick="closeModal('modal-ladder-instellingen')">Annuleren</button>
       <button class="btn btn-primary" style="flex:2" onclick="slaLadderInstellingenOp()">Opslaan</button>
     </div>

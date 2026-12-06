@@ -35,7 +35,7 @@ import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut,
   from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 import { getFirestore, doc, collection, onSnapshot, setDoc, getDoc, updateDoc,
   deleteDoc, getDocs, addDoc, query, where, orderBy, writeBatch, enableNetwork,
-  getDocFromServer }
+  getDocFromServer, runTransaction }
   from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
 // ============================================================
@@ -1144,33 +1144,100 @@ async function wijzigWachtwoord() {
 // ============================================================
 
 // ============================================================
-//  slaActievePartijdnOp — schrijft actievePartijen van één ladder naar Firestore.
-//  Vervangt de oude slaState() singleton. Elke caller geeft het ladderId mee.
-//  v3.0.0-11.75: gooit de fout door zodat startPartij() weet dat de write
-//  mislukt is en geen lege navigatie naar de ronde-pagina uitvoert.
+//  v6.6.0 — DE TWEE LIJSTEN IN HET LADDERBLAD: NOOIT MEER HELEMAAL TERUGSCHRIJVEN
+// ------------------------------------------------------------
+//  Tot v6.5.7 schreven slaActievePartijenOp() en slaUitslagenOp() de HELE
+//  lijst (lopende partijen, uitslagen) terug vanuit de kopie op dit toestel.
+//  Gemeten op 5 december 2026 in de emulator, met de echte regels, op de code
+//  die toen live stond: twee spelers bevestigen tegelijk elk hun eigen
+//  partij → de server verwerkte er twee, maar in de uitslagenlijst bleef er
+//  één over; in een tweede ronde bleef een al verwerkte partij als "lopend"
+//  staan, en daarna konden die spelers geen partij meer beginnen. Wie het
+//  laatst schreef, won — met een kopie waarin het werk van de ander nog niet
+//  stond.
+//
+//  Nu wijzigt elke actie alleen haar eigen partij of uitslag, in één
+//  transactie tegen de actuele database (Firestore leest, wijzigt en
+//  schrijft; schreef een ander ertussendoor, dan doet hij het opnieuw). Een
+//  uitslag met hetzelfde partijId komt er nooit twee keer in; een partij die
+//  al is afgesloten wordt nooit teruggezet. De kopie op dit toestel volgt
+//  daarna via de luisteraar, zoals altijd.
 // ============================================================
-export async function slaActievePartijenOp(ladderId) {
-  if (!ladderId) return;
-  const ladder = alleLadders.find(l => l.id === ladderId);
-  const actievePartijen = ladder?.actievePartijen || [];
-  try {
-    await setDoc(doc(db, 'ladders', ladderId), { actievePartijen }, { merge: true });
-  } catch(e) {
-    console.error('[slaActievePartijenOp] mislukt voor', ladderId, e);
-    throw e; // laat de aanroeper (startPartij) de fout afhandelen
+async function _wijzigLadderLijst(ladderId, veld, wijzig, pogingen = 3) {
+  if (!ladderId) return null;
+  const ref = doc(db, 'ladders', ladderId);
+  let laatsteFout = null;
+  for (let poging = 1; poging <= pogingen; poging++) {
+    try {
+      let lijst = null;
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists()) throw new Error('Ladder niet gevonden: ' + ladderId);
+        const huidig = Array.isArray(snap.data()[veld]) ? snap.data()[veld] : [];
+        const nieuw = wijzig(huidig.slice());
+        lijst = nieuw || huidig;
+        if (nieuw) tx.update(ref, { [veld]: nieuw });
+      });
+      return lijst;
+    } catch (e) {
+      laatsteFout = e;
+      console.warn(`[lijst ${veld}] poging ${poging} mislukt:`, e?.code || e?.message || e);
+      if (String(e?.message || '').startsWith('Ladder niet gevonden')) break;
+      if (poging < pogingen) await new Promise(r => setTimeout(r, 800 * poging));
+    }
   }
+  throw laatsteFout;
 }
 
-// ============================================================
-//  slaUitslagenOp — schrijft uitslagen van één ladder naar Firestore.
-// ============================================================
-export async function slaUitslagenOp(ladderId) {
-  if (!ladderId) return;
-  try {
-    const ladder = alleLadders.find(l => l.id === ladderId);
-    const uitslagen = ladder?.data?.uitslagen || ladder?.uitslagen || [];
-    await setDoc(doc(db, 'ladders', ladderId), { uitslagen }, { merge: true });
-  } catch(e) { console.error('[slaUitslagenOp] mislukt voor', ladderId, e); }
+// Een nieuwe partij erbij — staat hij er al (dubbele tik), dan niets.
+export async function voegActievePartijToe(ladderId, partij) {
+  return _wijzigLadderLijst(ladderId, 'actievePartijen', (lijst) =>
+    lijst.some(x => x && x.partijId === partij.partijId) ? null : [...lijst, partij]);
+}
+
+// De versie van dit toestel van ÉÉN partij wegschrijven. Staat die partij
+// niet meer in de database (afgesloten of verwijderd), dan niets: nooit een
+// afgesloten partij terugzetten.
+export async function werkActievePartijBij(ladderId, partijId) {
+  const lokaal = (alleLadders.find(l => l.id === ladderId)?.actievePartijen || [])
+    .find(x => x && x.partijId === partijId);
+  if (!lokaal) return null;
+  return _wijzigLadderLijst(ladderId, 'actievePartijen', (lijst) => {
+    const i = lijst.findIndex(x => x && x.partijId === partijId);
+    if (i < 0) return null;
+    lijst[i] = lokaal;
+    return lijst;
+  });
+}
+
+// Eén partij uit de lijst; de andere blijven precies zoals ze in de database staan.
+export async function verwijderActievePartijUitLijst(ladderId, partijId) {
+  return _wijzigLadderLijst(ladderId, 'actievePartijen', (lijst) => {
+    const rest = lijst.filter(x => !(x && x.partijId === partijId));
+    return rest.length === lijst.length ? null : rest;
+  });
+}
+
+// Een uitslag vooraan erbij — met hetzelfde partijId nooit twee keer.
+export async function voegUitslagToe(ladderId, uitslag) {
+  return _wijzigLadderLijst(ladderId, 'uitslagen', (lijst) =>
+    (uitslag && uitslag.partijId && lijst.some(u => u && u.partijId === uitslag.partijId))
+      ? null : [uitslag, ...lijst]);
+}
+
+// De uitslag(en) van één partij als teruggedraaid markeren.
+export async function markeerUitslagTeruggedraaidInLijst(ladderId, partijId) {
+  return _wijzigLadderLijst(ladderId, 'uitslagen', (lijst) => {
+    let gewijzigd = false;
+    const nieuw = lijst.map(u => {
+      if (u && u.partijId === partijId && u.teruggedraaid !== true) {
+        gewijzigd = true;
+        return { ...u, teruggedraaid: true, teltMee: false };
+      }
+      return u;
+    });
+    return gewijzigd ? nieuw : null;
+  });
 }
 
 // ============================================================
@@ -1194,6 +1261,96 @@ async function migratieVasteBanen(huidigeLijst) {
   } catch(e) {
     console.warn('[migratie] migratieVasteBanen mislukt (niet fataal):', e.code || e.message);
     return huidigeLijst; // gebruik wat er al was, app werkt gewoon door
+  }
+}
+
+// ============================================================
+//  zorgVoorLadderListeners — v6.6.0
+// ------------------------------------------------------------
+//  Elke ladder heeft een luisteraar op zijn ladderblad die alleLadders[idx]
+//  bijhoudt (lopende partijen, uitslagen, en sinds v6.6.0 de instellingen).
+//  Die werd alleen in initFirestore() gestart. Na een VERSE inlog met de echte
+//  databaseregels mislukt initFirestore() halverwege (de opstartvraag naar
+//  ladders/ wordt vóór het inloggen geweigerd), en dan startte hij nooit:
+//  de app volgde het ladderblad niet meer tot hij opnieuw werd geopend, en
+//  de actieve ladder bleef leeg. Gemeten 5 december 2026 in de browserproef
+//  met regels (een open instellingenvenster kreeg een wijziging van een ander
+//  toestel niet te zien). Nu ook na het inloggen en na het herladen van de
+//  ladderlijst; per ladder maar één luisteraar. De bijhouding hangt aan
+//  _vasteListeners, zodat uitloggen hem mee opruimt.
+// ============================================================
+function _startLadderDocListener(ladderId) {
+  if (!_vasteListeners._ladderDoc) _vasteListeners._ladderDoc = new Set();
+  if (_vasteListeners._ladderDoc.has(ladderId)) return;
+  _vasteListeners._ladderDoc.add(ladderId);
+  const lijst = _vasteListeners;
+  let eersteGehad = false;
+  lijst.push(onSnapshot(doc(db, 'ladders', ladderId), (snap) => {
+      // v6.6.0: telt vanaf de allereerste levering, ook als die vóór het
+      // inloggen kwam (en hieronder genegeerd wordt) — zie "eerste" verderop.
+      const eerste = !eersteGehad;
+      eersteGehad = true;
+      if (!snap.exists() || !huidigeBruiker) return;
+      const data = snap.data();
+      const idx  = alleLadders.findIndex(l => l.id === ladderId);
+      if (idx < 0) return;
+      // v6.6.0: de EERSTE levering (na het inloggen) zijn de gegevens die net
+      // geladen zijn. Die wel bijhouden, maar het scherm niet opnieuw tekenen:
+      // sinds deze luisteraar ook na een verse inlog start, kwam die levering
+      // soms binnen terwijl iemand op de toernooipagina zijn handicap invulde,
+      // en dan was de invoer weg (browserproef HANDICAP, 2 van 10 rood).
+      // ⚠ Latere leveringen WEL altijd tekenen, ook als dit toestel de
+      // wijziging zelf al had: partij starten en de ronde leunen daarop
+      // (gemeten: met "alleen bij verschil" vielen RONDE-QR, SKINS en
+      // VASTE KOP om). En de teller begint bij de allereerste levering (zie
+      // boven): zonder regels start deze luisteraar vóór het inloggen, en dan
+      // is de eerste levering ná het inloggen al een echte wijziging.
+
+      // v6.6.0: ook de instellingen bijhouden. Tot nu bleef `config` staan
+      // zoals hij bij het opstarten was; een app die al openstond toonde en
+      // schreef dan de oude instellingen (gemeten 5 dec 2026). Vóór de
+      // bewaking hieronder, want die gaat alleen over de lopende partijen.
+      alleLadders[idx].config = data.config || null;
+      try { store._opInstellingenGewijzigd?.(ladderId, data.config || null); }
+      catch (e) { console.warn('instellingen-melding mislukt:', e); }
+
+      const actieveInSnap = data.actievePartijen || [];
+      // v3.0.0-11.75: Guard beschermt ook als snapshot leeg is maar lokaal
+      // nog niet-verwijderde partijen aanwezig zijn (bijv. optimistische
+      // write die server nog niet bevestigd heeft, of Firestore-revert na
+      // rechten-fout). Eerder faalde de guard bij actieveInSnap.length===0
+      // waardoor lokale staat altijd werd overschreven — ook direct na
+      // startPartij() — waarna de partij niet in de ronde verscheen.
+      const lokaalNietVerwijderd = (alleLadders[idx].actievePartijen || [])
+        .some(p => !_verwijderdePartijIds.has(p.partijId));
+      const snapAllesVerwijderd = actieveInSnap.length === 0 ||
+        actieveInSnap.every(p => _verwijderdePartijIds.has(p.partijId));
+      if (lokaalNietVerwijderd && snapAllesVerwijderd) return;
+
+      alleLadders[idx].spelerIds       = data.spelerIds       || [];
+      alleLadders[idx].actievePartijen = actieveInSnap;
+      alleLadders[idx].data            = data;
+      if (eerste) return;   // v6.6.0: zie boven
+
+      const ap = document.querySelector('.page.active')?.id?.replace('page-', '');
+      if (ap === 'ladder')   renderLadder();
+      if (ap === 'uitslagen') renderUitslagen();
+      if (ap === 'admin')    renderAdmin();
+      if (ap === 'ronde')    renderRonde();
+      if (ap === 'profiel')  renderProfiel();
+      if (ap === 'toernooi' && huidigeBruiker) renderToernooi(); // v3.0.0-11.74
+      updateSiteTitel();
+    }, (err) => {
+      // Mislukt (bijvoorbeeld vóór het inloggen): later opnieuw mogen starten.
+      console.warn('ladderblad-luisteraar', ladderId, ':', err?.code || err);
+      lijst._ladderDoc?.delete(ladderId);
+    }));
+}
+
+export function zorgVoorLadderListeners() {
+  (alleLadders || []).forEach(l => { if (l && l.id) _startLadderDocListener(l.id); });
+  if (!activeLadderId && alleLadders.length) {
+    store.activeLadderId = (alleLadders.find(l => l.id === 'mp') || alleLadders[0]).id;
   }
 }
 
@@ -1533,40 +1690,7 @@ async function initFirestore() {
   // ── Live listeners: alle ladders gelijkwaardig ─────────────
   // Elke ladder heeft zijn eigen onSnapshot die alleLadders[idx] bijhoudt.
   // Er is geen "primaire" of "actieve" ladder-listener meer.
-  alleLadders.forEach(ladder => {
-    _vasteListeners.push(onSnapshot(doc(db, 'ladders', ladder.id), (snap) => {
-      if (!snap.exists() || !huidigeBruiker) return;
-      const data = snap.data();
-      const idx  = alleLadders.findIndex(l => l.id === ladder.id);
-      if (idx < 0) return;
-
-      const actieveInSnap = data.actievePartijen || [];
-      // v3.0.0-11.75: Guard beschermt ook als snapshot leeg is maar lokaal
-      // nog niet-verwijderde partijen aanwezig zijn (bijv. optimistische
-      // write die server nog niet bevestigd heeft, of Firestore-revert na
-      // rechten-fout). Eerder faalde de guard bij actieveInSnap.length===0
-      // waardoor lokale staat altijd werd overschreven — ook direct na
-      // startPartij() — waarna de partij niet in de ronde verscheen.
-      const lokaalNietVerwijderd = (alleLadders[idx].actievePartijen || [])
-        .some(p => !_verwijderdePartijIds.has(p.partijId));
-      const snapAllesVerwijderd = actieveInSnap.length === 0 ||
-        actieveInSnap.every(p => _verwijderdePartijIds.has(p.partijId));
-      if (lokaalNietVerwijderd && snapAllesVerwijderd) return;
-
-      alleLadders[idx].spelerIds       = data.spelerIds       || [];
-      alleLadders[idx].actievePartijen = actieveInSnap;
-      alleLadders[idx].data            = data;
-
-      const ap = document.querySelector('.page.active')?.id?.replace('page-', '');
-      if (ap === 'ladder')   renderLadder();
-      if (ap === 'uitslagen') renderUitslagen();
-      if (ap === 'admin')    renderAdmin();
-      if (ap === 'ronde')    renderRonde();
-      if (ap === 'profiel')  renderProfiel();
-      if (ap === 'toernooi' && huidigeBruiker) renderToernooi(); // v3.0.0-11.74
-      updateSiteTitel();
-    }));
-  });
+  zorgVoorLadderListeners();   // v6.6.0: zelfde luisteraar, ook na het inloggen (zie daar)
 
   // v3.0.0-9c: legacy listener op ladder/spelers verwijderd.
   // De spelers/ collectie-listener (na login, zie onAuthStateChanged) is nu de enige bron.
@@ -1670,6 +1794,8 @@ async function initFirestore() {
       }
       // Start standen/ listeners voor alle ladders (fase 9a view-laag)
       startAlleStandenListeners();
+      // v6.6.0: en de luisteraars op de ladderbladen + de actieve ladder.
+      zorgVoorLadderListeners();
 
       // v5.4.5: banen alsnog ophalen als ze bij het opstarten niet betrouwbaar
       // binnenkwamen. initFirestore() draait bij een koude start voordat

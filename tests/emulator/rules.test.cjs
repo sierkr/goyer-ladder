@@ -53,7 +53,9 @@ async function main() {
     await db.doc('spelers/gast_oud').set({ naam: 'Gerda Gast', rol: 'speler', toernooiGast: true });
     await db.doc('toernooien/t2').set({ naam: 'Najaar', status: 'actief' });
 
-    await db.doc('ladders/mp').set({ naam: 'MP', spelerIds: [SPELER, SPELER2, COORDINATOR, PUNTENBAAS] });
+    await db.doc('ladders/mp').set({ naam: 'MP', spelerIds: [SPELER, SPELER2, COORDINATOR, PUNTENBAAS],
+      config: { zonderPartijenOnderaan: false, laagStijg: 4 } });   // v6.6.0
+    await db.doc('ladders/mp/instellingenLog/l1').set({ veld: 'laagStijg', van: 3, naar: 4, door: BEHEERDER, op: 1 });
     await db.doc(`ladders/mp/standen/${SPELER}`).set({ rank: 1, partijen: 3, gewonnen: 2, hcp: 18 });
     await db.doc(`ladders/mp/standen/${SPELER2}`).set({ rank: 2, partijen: 3, gewonnen: 1, hcp: 20 });
     await db.doc(`ladders/mp/punten/${SPELER}`).set({ score: 1000000, basisScore: 1000000, activiteitVerschuiving: 0 });
@@ -165,6 +167,36 @@ async function main() {
     () => speler.doc('ladders/mp').update({ actievePartijen: [] }));
   await R.magWel('coordinator mag alle vinkjes wissen (nieuw seizoen)',
     () => coord.doc('ladders/mp').update({ betaald: {} }));
+
+  // ══ v6.6.0: instellingen (`config`) alleen via de server ═══
+  // Sierk, 5 dec 2026: een app die al openstond schreef de oude instellingen
+  // terug. Nu weigert de database elke instellingswijziging vanuit de app —
+  // ook van een oude versie, en ook van coördinator en beheerder. De server
+  // (wijzigLadderInstellingen) schrijft met beheerrechten.
+  await R.magNiet('v6.6.0: speler kan een instelling NIET wijzigen',
+    () => speler.doc('ladders/mp').update({ 'config.zonderPartijenOnderaan': true }));
+  await R.magNiet('v6.6.0: speler kan de instellingen NIET overschrijven (set+merge)',
+    () => speler.doc('ladders/mp').set({ config: { zonderPartijenOnderaan: true, laagStijg: 4 } }, { merge: true }));
+  await R.magNiet('v6.6.0: coordinator kan een instelling NIET rechtstreeks wijzigen',
+    () => coord.doc('ladders/mp').update({ 'config.zonderPartijenOnderaan': true }));
+  await R.magNiet('v6.6.0: beheerder kan een instelling NIET rechtstreeks wijzigen (alleen via de server)',
+    () => beheer.doc('ladders/mp').update({ 'config.laagStijg': 5 }));
+  await R.magNiet('v6.6.0: beheerder kan de instellingen NIET wissen',
+    () => beheer.doc('ladders/mp').update({ config: {} }));
+  await R.magWel('v6.6.0: dezelfde instellingen terugschrijven verandert niets en mag',
+    () => coord.doc('ladders/mp').set({ config: { zonderPartijenOnderaan: false, laagStijg: 4 } }, { merge: true }));
+  await R.magWel('v6.6.0: speler mag het blad zonder instellingen nog beschrijven',
+    () => speler.doc('ladders/mp').update({ actievePartijen: [] }));
+  await R.magWel('v6.6.0: coordinator mag een nieuwe ladder MET standaardinstellingen maken',
+    () => coord.doc('ladders/nieuw_v660').set({ naam: 'Nieuw', spelerIds: [], config: { laagStijg: 4 } }));
+  await R.magWel('v6.6.0: coordinator mag het logboek lezen',
+    () => coord.doc('ladders/mp/instellingenLog/l1').get());
+  await R.magNiet('v6.6.0: speler mag het logboek NIET lezen',
+    () => speler.doc('ladders/mp/instellingenLog/l1').get());
+  await R.magNiet('v6.6.0: niemand schrijft in het logboek, ook de beheerder niet',
+    () => beheer.doc('ladders/mp/instellingenLog/l2').set({ veld: 'laagStijg', van: 4, naar: 9 }));
+  await R.magNiet('v6.6.0: niemand verandert een logregel',
+    () => beheer.doc('ladders/mp/instellingenLog/l1').update({ door: 'iemand anders' }));
 
   // ══ punten — afgeschermd ═══════════════════════════════════
   await R.magNiet('speler kan punten NIET lezen',

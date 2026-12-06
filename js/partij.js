@@ -3,7 +3,8 @@
 // ============================================================
 import { db, BANEN_DOC, LADDERS_COL, DEFAULT_STATE, esc, escAttr, functions, httpsCallable, laadBanen } from './config.js';
 import { store, alleLadders, activeLadderId, alleToernooien, huidigeBruiker, playerSlotCount, aangepasteBanen } from './store.js';
-import { slaActievePartijenOp, getLadderData, isBeheerderRol, isCoordinatorRol, toast, meldFout, rondeVanSessie } from './auth.js';
+import { getLadderData, isBeheerderRol, isCoordinatorRol, toast, meldFout, rondeVanSessie,
+  voegActievePartijToe, werkActievePartijBij } from './auth.js';   // v6.6.0
 import { objNaarRondes } from './knockout.js';
 import { getLadderSpelers, isInLadder } from './ladder-view.js';
 // v5.0.0 (punt 4): partijen krijgen een eigen document met scores per speler.
@@ -1285,7 +1286,7 @@ async function slaPartijInstellingenOp() {
     // De server controleert de uitslag tegen de matchups in het
     // partij-document, dus dat moet mee.
     await maakPartijDocument(p.ladderId, p);
-    await slaActievePartijenOp(p.ladderId);
+    await werkActievePartijBij(p.ladderId, p.partijId);   // v6.6.0: alleen deze partij
   } catch (e) {
     console.error('[slaPartijInstellingenOp] opslaan mislukt:', e);
     // Draai de lokale wijziging terug, anders staat het scherm iets anders te
@@ -1496,7 +1497,7 @@ async function startPartij() {
     // overgang naast staan, zodat clients die nog niet zijn bijgewerkt de
     // partij blijven zien.
     await maakPartijDocument(partijLadderId, nieuwePartij);
-    await slaActievePartijenOp(partijLadderId);
+    await voegActievePartijToe(partijLadderId, nieuwePartij);   // v6.6.0: alleen deze partij erbij
   } catch(e) {
     // Draai lokale toevoeging terug
     if (ladderIdx >= 0) {

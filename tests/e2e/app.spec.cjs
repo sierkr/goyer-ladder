@@ -34,6 +34,21 @@ const inloggen = async (page, login) => {
   await klikInloggen(page);
 };
 
+// v6.6.0: Opslaan in Ladderinstellingen laat eerst zien wat er verandert;
+// pas Bevestigen stuurt het naar de server. Met echte klikken.
+const instellingenOpslaan = async (page) => {
+  await page.click('#instellingen-acties button:has-text("Opslaan")');
+  await expect(page.locator('#instellingen-bevestig'), 'eerst "Bij bevestigen"').toBeVisible({ timeout: 10000 });
+  await expect(page.locator('#instellingen-bevestig-tekst')).toContainText('Bij bevestigen');
+  await page.click('#instellingen-bevestig-knop');
+  await expect(page.locator('#modal-ladder-instellingen'), 'het venster gaat dicht').not.toHaveClass(/open/, { timeout: 20000 });
+};
+const alsBeheerder = async (fn) => {
+  const id = (await beheerDb.collection('spelers').where('naam', '==', 'Coen Coordinator').get()).docs[0].id;
+  await beheerDb.doc(`spelers/${id}`).update({ rol: 'beheerder' });
+  try { return await fn(); } finally { await beheerDb.doc(`spelers/${id}`).update({ rol: 'coordinator' }); }
+};
+
 // v5.4.7/v5.4.9: gereedschap om te zien wat er werkelijk op het scherm staat.
 // De aanroepen zijn eruit nu de ladder-tests groen zijn; de functies blijven
 // staan zodat ze bij een volgend raadsel meteen inzetbaar zijn — zet een
@@ -1135,7 +1150,7 @@ test.describe('Handleidingen', () => {
 // ============================================================
 test.describe.serial('Spelvormen', () => {
 
-  test('SPELVORM-BEHEER: zichtbaar en telt mee per ladder, matchplay vast', async ({ page }) => {
+  test('SPELVORM-BEHEER: zichtbaar en telt mee per ladder, matchplay vast', async ({ page }) => alsBeheerder(async () => {
     await beheerDb.doc('ladders/mp').set({ config: { spelvormenZichtbaar: {}, spelvormenMee: {} } }, { merge: true });
     await inloggen(page, 'coord@MPladder.stb');
     await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
@@ -1159,7 +1174,7 @@ test.describe.serial('Spelvormen', () => {
     await page.check('#cfg-mee-wolf');
     await page.check('#cfg-zicht-skins');
     await page.uncheck('#cfg-zicht-highlow');
-    await page.evaluate(() => window.slaLadderInstellingenOp());
+    await instellingenOpslaan(page);
     await expect.poll(async () => {
       const c = (await beheerDb.doc('ladders/mp').get()).data()?.config || {};
       return JSON.stringify([c.spelvormenZichtbaar?.wolf, c.spelvormenMee?.wolf, c.spelvormenZichtbaar?.skins,
@@ -1175,28 +1190,28 @@ test.describe.serial('Spelvormen', () => {
     await expect(page.locator('#speltype-stableford-label'), 'Stableford niet').toBeHidden();
     await expect(page.locator('#speltype-highlow-label'), 'High-Low uitgezet').toBeHidden();
     await expect(page.locator('#speltype-matchplay-label'), 'matchplay altijd').toBeVisible();
-  });
+  }));
 
   // v6.2.0: Sierk, 30 okt 2026 — "iedereen met 0 partijen onder de groep die
   // wel gespeeld heeft". Alleen de schakelaar; de server-kant zit in laag 3.
   // Zet hem aan het eind weer uit, zodat de proeven hierna dezelfde ladder zien.
-  test('ZONDER-PARTIJEN-ONDERAAN: schakelaar in Beheer wordt bewaard', async ({ page }) => {
+  test('ZONDER-PARTIJEN-ONDERAAN: schakelaar in Beheer wordt bewaard', async ({ page }) => alsBeheerder(async () => {
     await inloggen(page, 'coord@MPladder.stb');
     await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
     await page.evaluate(() => window.openLadderInstellingen('mp'));
     const vink = page.locator('#cfg-zonder-partijen-onderaan');
     await expect(vink, 'staat eerst uit').not.toBeChecked();
     await vink.check();
-    await page.evaluate(() => window.slaLadderInstellingenOp());
+    await instellingenOpslaan(page);
     await expect.poll(async () => (await beheerDb.doc('ladders/mp').get()).data()?.config?.zonderPartijenOnderaan,
       { timeout: 15000, message: 'aan staat in de database' }).toBe(true);
     await page.evaluate(() => window.openLadderInstellingen('mp'));
     await expect(vink, 'opnieuw geopend: aan').toBeChecked();
     await vink.uncheck();
-    await page.evaluate(() => window.slaLadderInstellingenOp());
+    await instellingenOpslaan(page);
     await expect.poll(async () => (await beheerDb.doc('ladders/mp').get()).data()?.config?.zonderPartijenOnderaan,
       { timeout: 15000, message: 'weer uit in de database' }).toBe(false);
-  });
+  }));
 
   test('SPELVORM-SKINS: bonussen aanvinken, aantikken, en "aanpassen" onthoudt ze', async ({ browser }) => {
     test.setTimeout(240000);
@@ -1779,4 +1794,128 @@ test.describe('Vaste namenrij', () => {
       }
     }
   });
+});
+
+// ============================================================
+//  v6.6.0 — ROBUUST: GEEN KOPIE VAN DIT TOESTEL OVERSCHRIJFT MEER HET WERK VAN EEN ANDER
+// ------------------------------------------------------------
+//  Gemeten op 5 december 2026 (emulator, echte regels, de code van v6.5.7):
+//  twee spelers die tegelijk bevestigen → de server verwerkte 2 partijen,
+//  maar 1 uitslag bleef over; in een tweede ronde bleef een afgesloten partij
+//  "lopend", waarna niemand van die twee meer kon beginnen. En: een app die al
+//  openstond schreef bij Opslaan de oude ladderinstellingen terug ("zonder
+//  partijen onderaan" weer aan).
+// ============================================================
+test.describe('Robuust (v6.6.0)', () => {
+  const tot = async (pg, login, tegenNaam) => {
+    await inloggen(pg, login);
+    await expect(pg.locator('#ladder-list-mp')).toContainText(tegenNaam, { timeout: 25000 });
+    await pg.click('#nav-partij-btn');
+    await pg.selectOption('#partij-ladder-select', 'mp').catch(() => {});
+    await pg.selectOption('#baan-select', 'De Goyer');
+    await pg.fill('#player-2', tegenNaam.split(' ')[0]);
+    await pg.locator('#speler-lijst-2 .speler-zoek-item', { hasText: tegenNaam }).first().click();
+    await expect(pg.locator('#slot-2')).toHaveAttribute('data-speler-id', /\S/);
+  };
+  const lopend = async () => ((await beheerDb.doc('ladders/mp').get()).data().actievePartijen || []);
+
+  test('TWEE TEGELIJK: tegelijk beginnen en bevestigen, alle uitslagen blijven, niets blijft hangen', async ({ browser }) => {
+    test.setTimeout(300000);
+    // Schone lei: eerdere proeven laten partijen lopen.
+    await beheerDb.doc('ladders/mp').update({ actievePartijen: [] });
+    for (const d of (await beheerDb.collection('ladders/mp/partijen').get()).docs) await beheerDb.recursiveDelete(d.ref);
+    for (const ronde of [1, 2]) {
+      const ca = await browser.newContext(); const a = await ca.newPage();
+      const cb = await browser.newContext(); const b = await cb.newPage();
+      try {
+        await tot(a, 'anna', 'Bram Speler');
+        await tot(b, 'cees', 'Nina Nieuw');
+        // Ronde 2: ook TEGELIJK beginnen.
+        const start = pg => pg.locator('#page-partij button:has-text("Partij starten")').first().click();
+        if (ronde === 2) await Promise.all([start(a), start(b)]);
+        else { await start(a); await start(b); }
+        for (const pg of [a, b]) await expect(pg.locator('#page-ronde')).toHaveClass(/active/, { timeout: 20000 });
+        const ids = (await lopend()).map(p => p.partijId);
+        expect(ids.length, `ronde ${ronde}: beide partijen staan in de lijst`).toBe(2);
+
+        for (const pg of [a, b]) {
+          await pg.click('#ronde-afsluiten-btn');
+          await expect(pg.locator('#modal-uitslag')).toHaveClass(/open/, { timeout: 10000 });
+          await pg.click('#win-0-A');
+        }
+        await Promise.all([a, b].map(pg => pg.click('#modal-uitslag button:has-text("Uitslag verwerken")')));
+
+        await expect.poll(async () => (await lopend()).filter(p => ids.includes(p.partijId)).length,
+          { timeout: 30000, message: `ronde ${ronde}: geen afgesloten partij blijft "lopend"` }).toBe(0);
+        await expect.poll(async () => {
+          const lijst = (await beheerDb.doc('ladders/mp').get()).data().uitslagen || [];
+          return ids.filter(id => lijst.filter(u => u.partijId === id).length === 1).length;
+        }, { timeout: 20000, message: `ronde ${ronde}: beide uitslagen staan er, elk één keer` }).toBe(2);
+      } finally { await ca.close(); await cb.close(); }
+    }
+  });
+
+  test('INSTELLINGEN TWEE TOESTELLEN: een al open app zet niets terug, oud venster geweigerd, logboek', async ({ browser }) => alsBeheerder(async () => {
+    test.setTimeout(240000);
+    await beheerDb.doc('ladders/mp').set({ config: { zonderPartijenOnderaan: true } }, { merge: true });
+    for (const d of (await beheerDb.collection('ladders/mp/instellingenLog').get()).docs) await d.ref.delete();
+    const waarde = async () => (await beheerDb.doc('ladders/mp').get()).data()?.config?.zonderPartijenOnderaan;
+    const ca = await browser.newContext(); const a = await ca.newPage();
+    const cb = await browser.newContext(); const b = await cb.newPage();
+    try {
+      await inloggen(a, 'coord@MPladder.stb');
+      await expect(a.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+      await inloggen(b, 'coord@MPladder.stb');
+      await expect(b.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+
+      // A opent het venster (aan) en laat het open staan.
+      await a.evaluate(() => window.openLadderInstellingen('mp'));
+      await expect(a.locator('#cfg-zonder-partijen-onderaan')).toBeChecked();
+
+      // B zet hem uit: eerst zien wat er verandert, dan bevestigen.
+      await b.evaluate(() => window.openLadderInstellingen('mp'));
+      await b.uncheck('#cfg-zonder-partijen-onderaan');
+      await b.click('#instellingen-acties button:has-text("Opslaan")');
+      await expect(b.locator('#instellingen-wijzigingen')).toHaveText('Spelers zonder partijen onderaan: aan naar uit');
+      expect(await waarde(), 'na alleen Opslaan is er nog niets veranderd').toBe(true);
+      await b.click('#instellingen-bevestig-knop');
+      await expect.poll(waarde, { timeout: 15000 }).toBe(false);
+
+      // A krijgt een melding; Opslaan zonder iets te veranderen zet NIETS terug.
+      await expect(a.locator('#instellingen-intussen'), 'A ziet: intussen gewijzigd').toBeVisible({ timeout: 15000 });
+      await a.click('#instellingen-acties button:has-text("Opslaan")');
+      await expect(a.locator('#modal-ladder-instellingen')).not.toHaveClass(/open/, { timeout: 10000 });
+      await a.waitForTimeout(1500);
+      expect(await waarde(), 'de oude instelling van A is NIET teruggezet').toBe(false);
+
+      // A opent opnieuw: ziet wat er echt staat.
+      await a.evaluate(() => window.openLadderInstellingen('mp'));
+      await expect(a.locator('#cfg-zonder-partijen-onderaan'), 'vers uit de database: uit').not.toBeChecked();
+
+      // Oud venster dat WEL iets verandert: B zet hem weer aan, A (venster van
+      // daarvoor, uit) zet hem ook aan → geweigerd, met wie het deed.
+      await b.evaluate(() => window.openLadderInstellingen('mp'));
+      await b.check('#cfg-zonder-partijen-onderaan');
+      await instellingenOpslaan(b);
+      await expect.poll(waarde, { timeout: 15000 }).toBe(true);
+      await a.check('#cfg-zonder-partijen-onderaan');
+      await a.click('#instellingen-acties button:has-text("Opslaan")');
+      await a.click('#instellingen-bevestig-knop');
+      await expect(a.locator('#instellingen-bevestig-tekst')).toContainText('intussen gewijzigd', { timeout: 15000 });
+      await expect(a.locator('#instellingen-bevestig-tekst')).toContainText('Coen Coordinator');
+      await expect(a.locator('#instellingen-bevestig-knop')).toHaveText('Opnieuw openen');
+      const logVoor = (await beheerDb.collection('ladders/mp/instellingenLog').get()).size;
+      expect(logVoor, 'twee wijzigingen in het logboek, de geweigerde niet').toBe(2);
+
+      // Opnieuw openen: actuele stand en het logboek.
+      await a.click('#instellingen-bevestig-knop');
+      await expect(a.locator('#cfg-zonder-partijen-onderaan')).toBeChecked({ timeout: 15000 });
+      await expect(a.locator('#instellingen-logboek')).toContainText('Spelers zonder partijen onderaan: uit naar aan');
+      await expect(a.locator('#instellingen-logboek')).toContainText('Spelers zonder partijen onderaan: aan naar uit');
+      await expect(a.locator('#instellingen-logboek')).toContainText('Coen Coordinator');
+    } finally {
+      await beheerDb.doc('ladders/mp').set({ config: { zonderPartijenOnderaan: false } }, { merge: true });
+      await ca.close(); await cb.close();
+    }
+  }));
 });

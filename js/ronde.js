@@ -3,7 +3,8 @@
 // ============================================================
 import { db, auth, functions, httpsCallable, IS_TEST, LADDERS_COL, TOERNOOIEN_COL, UITSLAGEN_COL, SNAPSHOTS_COL, ARCHIEF_DOC, UITDAGINGEN_DOC, USERS_DOC, INVITE_DOC, BANEN_DOC, DEFAULT_STATE, esc, escAttr, zetVasteKop } from './config.js';
 import { store, alleLadders, activeLadderId, _usersCache, _verwijderdePartijIds, spelvormTeltMee } from './store.js';
-import { slaActievePartijenOp, slaUitslagenOp, getLadderData, getLadderConfig, getUsers, saveUsers, isBeheerderRol, isCoordinatorRol, toast, laadUitdagingen } from './auth.js';
+import { getLadderData, getLadderConfig, getUsers, saveUsers, isBeheerderRol, isCoordinatorRol, toast, laadUitdagingen,
+  werkActievePartijBij, verwijderActievePartijUitLijst, voegUitslagToe } from './auth.js';   // v6.6.0
 import { closeModal } from './admin.js';
 import { kortNaamMap, mijnPartij, renderHcpBlok } from './partij.js';
 // v5.8.0: alle slagentoekenning komt uit een module, niet meer uit losse
@@ -431,7 +432,7 @@ async function _flushScore(ladderId, partijId, uid, holeIdx, waarde) {
     _scoreInVlucht.delete(sleutel);
     _scoreDebounce.delete(sleutel);
   }
-  _planLegacySync(ladderId);
+  _planLegacySync(ladderId, partijId);
 }
 
 /**
@@ -495,11 +496,16 @@ async function updateScore(spelerId, holeIdx, val) {
 const _legacyTimers = new Map();
 const LEGACY_SYNC_MS = 5000;
 
-function _planLegacySync(ladderId) {
-  if (_legacyTimers.has(ladderId)) return;
-  _legacyTimers.set(ladderId, setTimeout(async () => {
-    _legacyTimers.delete(ladderId);
-    try { await slaActievePartijenOp(ladderId); }
+// v6.6.0: alleen DEZE partij bijwerken, tegen de actuele database. Tot nu
+// schreef dit elke 5 seconden de hele lijst van de ladder terug — met de
+// partijen van andere flights zoals dit toestel ze kende (gemeten 5 dec 2026:
+// zo bleef een al afgesloten partij "lopend" staan).
+function _planLegacySync(ladderId, partijId) {
+  const sleutel = `${ladderId}|${partijId}`;
+  if (_legacyTimers.has(sleutel)) return;
+  _legacyTimers.set(sleutel, setTimeout(async () => {
+    _legacyTimers.delete(sleutel);
+    try { await werkActievePartijBij(ladderId, partijId); }
     catch (e) { console.warn('[legacy-sync] actievePartijen bijwerken mislukt:', e?.code || e); }
   }, LEGACY_SYNC_MS));
 }
@@ -1069,7 +1075,7 @@ async function editPartijHcp(spelerId) {
   // v5.0.0: de server controleert de uitslag tegen de matchups in het
   // partij-document, dus die moet mee als de slagen wijzigen.
   await synchroniseerPartijDoc(p);
-  await slaActievePartijenOp(p.ladderId);
+  await werkActievePartijBij(p.ladderId, p.partijId);   // v6.6.0: alleen deze partij
   renderRonde();
   toast(`Handicap ${speler.naam.split(' ')[0]} bijgewerkt ✓`);
   } catch(e) { console.error('editPartijHcp mislukt:', e); }
@@ -1629,7 +1635,11 @@ function _schrijfSpelvormUitslag(p, archief, teltMee) {
     if (!alleLadders[idx].data) alleLadders[idx].data = {};
     if (!alleLadders[idx].data.uitslagen) alleLadders[idx].data.uitslagen = [];
     alleLadders[idx].data.uitslagen.unshift(uitslag);
-    slaUitslagenOp(p.ladderId).catch(e => console.error('uitslag bewaren mislukt:', e));
+    // v6.6.0: alleen deze uitslag erbij, tegen de actuele database.
+    voegUitslagToe(p.ladderId, uitslag).catch(e => {
+      console.error('uitslag bewaren mislukt:', e);
+      toast('De uitslag is verwerkt, maar staat nog niet in de uitslagenlijst — controleer je verbinding', 9000);
+    });
   }
 }
 
@@ -1894,7 +1904,12 @@ async function bevestigUitslag() {
     if (!alleLadders[ladderIdx].data) alleLadders[ladderIdx].data = {};
     if (!alleLadders[ladderIdx].data.uitslagen) alleLadders[ladderIdx].data.uitslagen = [];
     alleLadders[ladderIdx].data.uitslagen.unshift(uitslag);
-    await slaUitslagenOp(p.ladderId);
+    // v6.6.0: alleen deze uitslag erbij, tegen de actuele database.
+    try { await voegUitslagToe(p.ladderId, uitslag); }
+    catch (e) {
+      console.error('uitslag bewaren mislukt:', e);
+      toast('De uitslag is verwerkt, maar staat nog niet in de uitslagenlijst — controleer je verbinding', 9000);
+    }
   }
 
   // Sla volledige scorekaart op als los Firestore document (30 dagen bewaren)
@@ -1958,30 +1973,17 @@ async function verwijderPartijMetRetry(ladderId, partijId, maxPogingen = 3) {
   if (_scoreUnsubPartijId === partijId) ontkoppelScoreListener();
   await verwijderPartijDocument(ladderId, partijId);
 
-  for (let poging = 1; poging <= maxPogingen; poging++) {
-    try {
-      const ladderRef = doc(db, 'ladders', ladderId);
-      const snap = await getDoc(ladderRef);
-      if (!snap.exists()) return;
-      const data = snap.data();
-      const huidige = data.actievePartijen || [];
-      const filtered = huidige.filter(ap => ap.partijId !== partijId);
-      if (filtered.length === huidige.length) {
-        // Partij is al weg, klaar
-        return;
-      }
-      await setDoc(ladderRef, { actievePartijen: filtered }, { merge: true });
-      // v3.0.0-11.32: markeer als verwijderd zodat onSnapshot-guard hem herkent
-      _verwijderdePartijIds.add(partijId);
-      // Verifieer
-      const checkSnap = await getDoc(ladderRef);
-      const nogSteeds = (checkSnap.data().actievePartijen || []).some(ap => ap.partijId === partijId);
-      if (!nogSteeds) return; // success
-    } catch(e) {
-      console.warn('[verwijderPartijMetRetry] poging', poging, 'faalde:', e.code || e.message);
-    }
+  // v6.6.0: in één transactie tegen de actuele database. Tot nu: lezen, dan
+  // de rest van de lijst terugschrijven. Bevestigden twee flights tegelijk,
+  // dan lazen ze allebei de lijst met beide partijen en schreef ieder de
+  // andere terug — gemeten 5 dec 2026: een afgesloten partij bleef "lopend".
+  // v3.0.0-11.32: markeer als verwijderd zodat onSnapshot-guard hem herkent.
+  _verwijderdePartijIds.add(partijId);
+  try {
+    await verwijderActievePartijUitLijst(ladderId, partijId);   // probeert zelf 3 keer
+  } catch (e) {
+    console.error('[verwijderPartijMetRetry] kon partij niet verwijderen na', maxPogingen, 'pogingen:', e?.code || e?.message || e);
   }
-  console.error('[verwijderPartijMetRetry] kon partij niet verwijderen na', maxPogingen, 'pogingen');
 }
 
 function sluitUitslagEnGaNaarLadder() {
