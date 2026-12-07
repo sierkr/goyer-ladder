@@ -586,6 +586,15 @@ function _volgMaat(el) {
   if (!_gevolgd.has(el)) { _maatwachter.observe(el); _gevolgd.add(el); }
 }
 
+// v6.13.1: het in- en uitklappen van de kaarten in Beheer en het toernooi.
+// Stond tot nu (toevallig) in js/knockout.js; dat bestand is weg (route
+// stap 4c, besluit Sierk 7 dec 2026). Ongewijzigd verhuisd.
+export function toggleAdminKaart(header) {
+  header.classList.toggle('ingeklapt');
+  const collapse = header.nextElementSibling;
+  if (collapse) collapse.classList.toggle('ingeklapt');
+}
+
 export function zetVasteKop(tabel) {
   if (!tabel || typeof document === 'undefined') return;
   _zetVastBoven();

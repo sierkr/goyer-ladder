@@ -4383,7 +4383,8 @@ exports.maakLadder = onCall(
     await _eisCoordinator(fs, auth.uid);
     const id = String(data?.id || '');
     const naam = String(data?.naam || '').trim().slice(0, 100);
-    const type = ['ranking', 'knockout'].includes(data?.type) ? data.type : 'ranking';
+    // v6.13.1: de knock-out is weg (besluit Sierk 7 dec 2026); altijd ranking.
+    const type = 'ranking';
     if (!/^[a-z0-9_]{3,140}$/.test(id)) throw new HttpsError('invalid-argument', 'Ongeldige ladder-naam.');
     if (!naam) throw new HttpsError('invalid-argument', 'Geef de ladder een naam.');
     const ref = fs.collection('ladders').doc(id);

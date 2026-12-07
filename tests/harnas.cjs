@@ -2,7 +2,7 @@
 //  Testharnas — laadt de ECHTE functies uit de app
 // ============================================================
 //  De tests draaien niet op een namaakversie van de logica: dit harnas knipt
-//  de functies rechtstreeks uit js/toernooi.js, js/knockout.js en
+//  de functies rechtstreeks uit js/toernooi.js (en tot v6.13.1 js/knockout.js) en
 //  functions/index.js en voert ze uit met gestubde module-afhankelijkheden.
 //  Wijzigt de app, dan wijzigen de tests mee — en breekt er iets, dan valt
 //  een test om in plaats van een toernooi.
@@ -101,13 +101,11 @@ function laadToernooiKern() {
     'teamStand', 'teamsVan', 'teamTellingVan', 'heeftAlleenStrokeplay',
     'teamHoogWint', 'teamScoresPerDag',
   ]);
-  const k = knip('js/knockout.js', ['rondesNaarObj', 'objNaarRondes', 'verwerkKnockoutVoortgang']);
   const bron = `
     let toernooiData = null;
     let _liveScores = {};
     const window = { _bekijkDagNr: undefined, _ranglijstDagNr: undefined };
     ${t}
-    ${k}
     return {
       dagInstelling, dagIsGestart, plaatsPuntenUitTekst, puntenVoorPlaats,
       flightGroottes, knipInBanden, verdeelOmBeurten, verdeelWillekeurig,
@@ -124,7 +122,6 @@ function laadToernooiKern() {
       toernooiIsConcept, toernooiLoopt,
       setupVolgendeStap,
       prijsRegels, prijsRegelToe, prijsRegelWeg, prijsRegelWijzig, prijsSpelers,
-      rondesNaarObj, objNaarRondes, verwerkKnockoutVoortgang,
       _hcpGetal, hcpTekst, spelerExactHcp, hcpWaarschuwing, spelerPlayingHcp,
       hcpWijzigbaar, exactHcpVan, spelersVoorDag, standaardDagNr,
       _zetToernooi: (v) => { toernooiData = v; },
@@ -194,27 +191,8 @@ function laadHcpKern() {
   return { app, server, watch };
 }
 
-// ============================================================
-//  v5.12.6 — DE SCORE IN HET KNOCKOUTSCHEMA
-// ------------------------------------------------------------
-//  knockoutMatchScore() was tot v5.12.5 geen functie maar een blok midden in
-//  verwerkKnockoutUitslag(), en daardoor het enige stuk standberekening zonder
-//  test — het harnas knipt losse functies uit. Hij had bovendien zijn eigen,
-//  ingetikte slagentoekenning die alleen 'laagste SI' kende.
-//
-//  Nu leent hij slagenPerHole() en hcpInstellingen() van js/hcp.js, net als de
-//  rest van de app. Ze worden hier ingespoten in plaats van meegeknipt, zodat
-//  de test aantoont dat het ECHT dezelfde bron is en niet een tweede kopie.
-// ============================================================
-function laadKnockoutScoreKern() {
-  const hcp = laadHcpKern().app;
-  const bron = `
-    ${knip('js/knockout.js', ['knockoutMatchScore'])}
-    return { knockoutMatchScore };
-  `;
-  return new Function('slagenPerHole', 'hcpInstellingen', bron)(
-    hcp.slagenPerHole, hcp.hcpInstellingen);
-}
+// v6.13.1: hier stond laadKnockoutScoreKern(); de knock-out is weg (besluit
+// Sierk 7 dec 2026).
 
 // ============================================================
 //  v5.8.9 — DE MATCHPLAY-SCORE ('4&3')
@@ -629,7 +607,6 @@ function laadAppActiviteitKern() {
 }
 
 module.exports = { laadAppActiviteitKern, laadInstellingenKern, laadStijlKern, laadToernooiKern, laadLadderKern, laadHcpKern, laadScoreKern,
-                   laadKnockoutScoreKern,
                    laadNaamKern, laadMarkerKern, laadGastloginKern, laadQrKern, laadAfsluitKern,
                    laadSnapshotKern,
                    laadSeizoenKern,

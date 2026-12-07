@@ -3,7 +3,7 @@
 // uitrollen.sh leest het versienummer van deze regel en controleert het; het
 // nummer dat daar gecontroleerd wordt is dus precies het nummer dat de service
 // worker gebruikt (zie kiesBron hieronder). Beide ophogen bij elke versie.
-const CACHE_VERSION = 'v360'; const APP_VERSIE = 'v6.13.0';
+const CACHE_VERSION = 'v361'; const APP_VERSIE = 'v6.13.1';
 // v3.0.0-11.33: detecteer test-omgeving via SW-scope URL.
 // Service worker draaiend onder /test/* → aparte cache, voorkomt conflict met productie.
 const IS_TEST_ENV = self.registration && self.registration.scope.includes('/test/');
@@ -26,7 +26,6 @@ const STATIC_ASSETS = [
   './js/archief.js',
   './js/toernooi.js',
   './js/beheer.js',
-  './js/knockout.js',
   './js/scores.js',
   // v5.12.5: hcp.js stond hier niet, terwijl partij.js en ronde.js hem
   // nodig hebben. Hij belandde alleen in de cache als je toevallig een

@@ -60,12 +60,9 @@ import { openLadderInstellingen, slaLadderInstellingenOp, bevestigInstellingen, 
   verwijderLadder, openLadderSpelersModal, slaLadderSpelersOp, openLadderBeheren,
   renderAdminLadders, openSnapshotsModal, slaSnapshotOp,
   herstelSnapshot , draaiActiviteitNu, maakSnapshotNu, bevestigSnapshotHerstel, snapshotTerugNaarLijst } from './beheer.js';
-import { renderKnockoutLadderKaart, openKnockoutIndeling,
-  renderKnockoutIndelingModal, bevestigKnockoutIndeling,
-  verwerkKnockoutVoortgang, verwerkKnockoutUitslag,
-  slaKnockoutWinnaarOp, nieuwKnockoutSeizoen,
-  toggleAdminKaart, koDragStart, koDragOver, koDrop, koDragEnd,
-  koTouchStart, koTouchMove, koTouchEnd, verschuifKoSpeler } from './knockout.js';
+// v6.13.1: de knock-out is weg (besluit Sierk 7 dec 2026); toggleAdminKaart
+// staat nu in config.js.
+import { toggleAdminKaart } from './config.js';
 
 // ─── Window exports ───────────────────────────────────────────
 window.showPage = showPage;
@@ -252,27 +249,12 @@ window.snapshotTerugNaarLijst = snapshotTerugNaarLijst;     // v6.5.7
 window.draaiActiviteitNu = draaiActiviteitNu;
 // v5.2.0: handmatig een snapshot maken (coordinator/beheerder).
 window.maakSnapshotNu = maakSnapshotNu;
-window.renderKnockoutLadderKaart = renderKnockoutLadderKaart;
-window.koDragStart = koDragStart;
-window.koDragOver = koDragOver;
-window.koDrop = koDrop;
-window.koDragEnd = koDragEnd;
-window.koTouchStart = koTouchStart;
-window.koTouchMove = koTouchMove;
-window.koTouchEnd = koTouchEnd;
-window.verschuifKoSpeler = verschuifKoSpeler;
-window.openKnockoutIndeling = openKnockoutIndeling;
-window.bevestigKnockoutIndeling = bevestigKnockoutIndeling;
-window.verwerkKnockoutVoortgang = verwerkKnockoutVoortgang;
-window.verwerkKnockoutUitslag = verwerkKnockoutUitslag;
-window.slaKnockoutWinnaarOp = slaKnockoutWinnaarOp;
-window.nieuwKnockoutSeizoen = nieuwKnockoutSeizoen;
 window.toggleAdminKaart = toggleAdminKaart;
 
 // ─── Versienummer — direct zetten zodat zichtbaar is dat app.js laadt ────────
 // v3.0.0-11.3: TEST-suffix als app draait onder /test/ (maakt productie vs test zichtbaar)
 document.addEventListener('DOMContentLoaded', () => {
-  const VERSION = 'v6.13.0';
+  const VERSION = 'v6.13.1';
   const IS_TEST = location.pathname.includes('/test/');
   const label = VERSION + (IS_TEST ? ' TEST' : '');
   const badge = document.getElementById('versie-badge');
@@ -316,7 +298,7 @@ window.kiesTRankingLadder = kiesTRankingLadder;
 // In plaats daarvan een niet-storende banner met "Update beschikbaar" knop.
 // Zo wordt scoring nooit onderbroken door een automatische reload.
 (function initVersieCheck() {
-  const LOKALE_VERSIE = 'v6.13.0';
+  const LOKALE_VERSIE = 'v6.13.1';
   let _versieCheckBezig = false;
   let _updateBannerZichtbaar = false;
 

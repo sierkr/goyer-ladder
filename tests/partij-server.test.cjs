@@ -156,8 +156,9 @@ module.exports = (async () => {
   // niet over besloten heeft (hij werkt niet: gemeten 7 dec 2026). Het
   // toernooi is stap 5.
   const schrijfBreed = /\b(setDoc|updateDoc|deleteDoc|addDoc|runTransaction|writeBatch|createUserWithEmailAndPassword|updatePassword|deleteUser)\s*\(|\b(batch|b|tx|wb)\.(set|update|delete|create)\s*\(/;
-  const toegestaan = new Set(['slaProfielHcpOp', 'slaEersteLoginOp', 'wijzigWachtwoord', 'schrijfScore',
-    'bevestigKnockoutIndeling', 'slaKnockoutWinnaarOp', 'nieuwKnockoutSeizoen']);
+  // v6.13.1: de knock-out is weg (besluit Sierk 7 dec 2026), dus geen
+  // uitzondering meer.
+  const toegestaan = new Set(['slaProfielHcpOp', 'slaEersteLoginOp', 'wijzigWachtwoord', 'schrijfScore']);
   const plekken = [];
   for (const f of bestanden.filter(x => x !== 'toernooi.js')) {
     let fn = '?';
@@ -168,7 +169,7 @@ module.exports = (async () => {
       if (schrijfBreed.test(r)) plekken.push({ f, i: i + 1, fn });
     });
   }
-  check('buiten het toernooi alleen eigen invoer en de knock-out',
+  check('buiten het toernooi alleen eigen invoer',
     plekken.filter(x => !toegestaan.has(x.fn)).map(x => `${x.f}:${x.i} (${x.fn})`), []);
   check('de eigen invoer staat er nog (handicap, eerste login, wachtwoord, scores)',
     ['slaProfielHcpOp', 'slaEersteLoginOp', 'wijzigWachtwoord', 'schrijfScore'].every(n => plekken.some(x => x.fn === n)), true);
@@ -177,6 +178,11 @@ module.exports = (async () => {
   for (const [f, naam] of weg) check(`${naam} is weg uit ${f}`, new RegExp(`function ${naam}\\(`).test(lees(f)), false);
   check('BANEN_DB_MIGRATIE is weg', /BANEN_DB_MIGRATIE\s*=/.test(lees('js/config.js')), false);
   check('ladders/mp wordt niet meer uit ladder/state gemaakt', /setDoc\(mpRef/.test(lees('js/auth.js')), false);
+  // v6.13.1: de knock-out is helemaal weg.
+  check('js/knockout.js bestaat niet meer', fs.existsSync(path.join(wortel, 'js', 'knockout.js')), false);
+  check('niets laadt nog knockout.js', /knockout\.js['"]/.test(geladen + lees('sw.js')), false);
+  check('het venster Nieuwe ladder kent geen type meer', /nieuwe-ladder-type|value="knockout"/.test(lees('index.html')), false);
+  check('toggleAdminKaart staat in config.js', /export function toggleAdminKaart\(/.test(lees('js/config.js')), true);
   const srv13 = lees('functions/index.js');
   for (const naam of ['voegBaanToe', 'verwijderBaan', 'ruimOudeScorekaartenOp']) {
     check(`server: ${naam} bestaat`, new RegExp(`exports\\.${naam} = onCall`).test(srv13), true);

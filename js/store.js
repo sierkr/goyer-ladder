@@ -83,12 +83,6 @@ export let _standAanpassenLadderId = null;
 export let _standAanpassenSpelers = [];
 export let _ladderSpelersId = null;
 
-// ─── Knockout ────────────────────────────────────────────────
-export let _koLadderId = null;
-export let _koIndelingVolgorde = [];
-export let _koDragIdx = null;
-export let _koTouchClone = null;
-export let _koTouchStartY = 0;
 
 // ─── Listeners ───────────────────────────────────────────────
 export let _vasteListeners = [];
@@ -270,16 +264,6 @@ export const store = {
   get _vasteListeners() { return _vasteListeners; },
   set _toernooiListeners(v) { _toernooiListeners = v; },
   get _toernooiListeners() { return _toernooiListeners; },
-  set _koLadderId(v) { _koLadderId = v; },
-  get _koLadderId() { return _koLadderId; },
-  set _koIndelingVolgorde(v) { _koIndelingVolgorde = v; },
-  get _koIndelingVolgorde() { return _koIndelingVolgorde; },
-  set _koDragIdx(v) { _koDragIdx = v; },
-  get _koDragIdx() { return _koDragIdx; },
-  set _koTouchClone(v) { _koTouchClone = v; },
-  get _koTouchClone() { return _koTouchClone; },
-  set _koTouchStartY(v) { _koTouchStartY = v; },
-  get _koTouchStartY() { return _koTouchStartY; },
   set _standAanpassenSpelers(v) { _standAanpassenSpelers = v; },
   get _standAanpassenSpelers() { return _standAanpassenSpelers; },
   set _ladderSpelersId(v) { _ladderSpelersId = v; },
