@@ -1530,6 +1530,138 @@ async function main() {
     R.check('v6.11.0 seizoen: met een toernooi in het seizoen geweigerd', [metT?.fout, /toernooi/.test(metT?.bericht || '')], ['FAILED_PRECONDITION', true]);
   }
 
+  // ══ v6.12.0 (route stap 4b): spelers, accounts en registreren via de server ══
+  // Wie wat mag blijft zoals de regels het nu toelaten (profielen: de
+  // beheerder). Registreren gaat zonder inlog; de server leest zelf het
+  // beginwachtwoord (op 6.11.0 mislukte dat met de regels aan).
+  {
+    const probeer = async fn => { try { return await fn(); } catch (e) { return { fout: e.status || e.message, bericht: e.message }; } };
+    const inloggenMet = async (email, password) => {
+      const resp = await fetch('http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake-api-key',
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password, returnSecureToken: true }) });
+      return !!(await resp.json()).idToken;
+    };
+    const ladderVan = async (id = 'mp') => (await db.doc(`ladders/${id}`).get()).data() || {};
+    const laatsteLog = async (id = 'mp') => (await db.collection(`ladders/${id}/gebeurtenissen`).get()).docs.map(d => d.data()).sort((a, b) => a.nr - b.nr).at(-1);
+    const bestaatInlog = async (uidOfMail) => !!(await (uidOfMail.includes('@') ? getAuth().getUserByEmail(uidOfMail) : getAuth().getUser(uidOfMail)).catch(() => null));
+    await zetLadderKlaar();
+    await db.doc('ladder/config').set({ initieelWachtwoord: 'begin123', uiStijl: 'club' });
+    await db.doc('ladders/heren').set({ naam: 'Heren', spelerIds: [], uitslagen: [], config: { laagStijg: 4, laagZak: 2, hoogStijg: 1, hoogZak: 1 } });
+    await db.doc(`spelers/${BUITEN}`).update({ rol: 'coordinator' });   // Bas is in dit blok coördinator
+
+    // ── Speler maken (venster "Speler toevoegen") ──
+    const kimIn = { voornaam: 'Kim', achternaam: 'van Nieuw', hcp: 14, ladderIds: ['mp', 'heren', 'bestaat_niet'] };
+    R.check('v6.12.0 speler maken: een speler mag niet', (await probeer(() => roepAan('maakSpeler', kimIn, tokenA)))?.fout, 'PERMISSION_DENIED');
+    R.check('v6.12.0 speler maken: een coördinator mag niet (zoals de regels nu)', (await probeer(() => roepAan('maakSpeler', kimIn, tokenBui)))?.fout, 'PERMISSION_DENIED');
+    R.check('v6.12.0 speler maken: niet in de testomgeving', (await probeer(() => roepAan('maakSpeler', { ...kimIn, isTest: true }, tokenBeh)))?.fout, 'FAILED_PRECONDITION');
+    R.check('v6.12.0 speler maken: na de weigeringen bestaat er geen inlog', await bestaatInlog('kim.vannieuw@mpladder.stb'), false);
+    const sp = await roepAan('maakSpeler', kimIn, tokenBeh);
+    R.check('v6.12.0 speler maken: inlognaam uit de naam, beginwachtwoord terug', [sp?.email, sp?.wachtwoord], ['kim.vannieuw@MPladder.stb', 'begin123']);
+    R.check('v6.12.0 speler maken: in twee ladders, de onbekende gemeld', [sp?.ladders, sp?.mislukt], [2, ['bestaat_niet']]);
+    const kim = (await db.doc(`spelers/${sp.uid}`).get()).data() || {};
+    R.check('v6.12.0 speler maken: het profiel', [kim.uid, kim.naam, kim.rol, kim.hcp, kim.eersteLogin], [sp.uid, 'Kim van Nieuw', 'speler', 14, true]);
+    R.check('v6.12.0 speler maken: inloggen met het beginwachtwoord lukt', await inloggenMet('kim.vannieuw@MPladder.stb', 'begin123'), true);
+    const mpK = await ladderVan();
+    R.check('v6.12.0 speler maken: onderaan in MP, met een logboekregel',
+      [mpK.spelerIds.at(-1), (await db.doc(`ladders/mp/standen/${sp.uid}`).get()).data()?.rank, (await laatsteLog())?.soort], [sp.uid, 4, 'leden']);
+    R.check('v6.12.0 speler maken: dezelfde naam nog eens geweigerd', (await probeer(() => roepAan('maakSpeler', kimIn, tokenBeh)))?.fout, 'ALREADY_EXISTS');
+    R.check('v6.12.0 speler maken: ongeldige handicap geweigerd', (await probeer(() => roepAan('maakSpeler', { voornaam: 'Lo', achternaam: 'Raar', hcp: 99 }, tokenBeh)))?.fout, 'INVALID_ARGUMENT');
+
+    // ── Account maken (venster "Account toevoegen") ──
+    const ac = await roepAan('maakSpeler', { vorm: 'account', email: ' Toon@Voorbeeld.nl ', wachtwoord: 'eigen99', rol: 'coordinator' }, tokenBeh);
+    const toon = (await db.doc(`spelers/${ac.uid}`).get()).data() || {};
+    R.check('v6.12.0 account maken: zoals het venster (naam uit het adres, hcp 0, geen eersteLogin, geen wachtwoord terug)',
+      [toon.naam, toon.email, toon.rol, toon.hcp, toon.eersteLogin, ac.wachtwoord], ['toon', 'toon@voorbeeld.nl', 'coordinator', 0, undefined, undefined]);
+    R.check('v6.12.0 account maken: inloggen met het gekozen wachtwoord', await inloggenMet('toon@voorbeeld.nl', 'eigen99'), true);
+    R.check('v6.12.0 account maken: onbekende rol geweigerd',
+      (await probeer(() => roepAan('maakSpeler', { vorm: 'account', email: 'x@y.nl', wachtwoord: 'eigen99', rol: 'baas' }, tokenBeh)))?.fout, 'INVALID_ARGUMENT');
+
+    // ── Speler wijzigen ──
+    R.check('v6.12.0 wijzigen: een coördinator mag niet', (await probeer(() => roepAan('wijzigSpeler', { uid: SPELER_A, naam: 'X' }, tokenBui)))?.fout, 'PERMISSION_DENIED');
+    await db.doc(`ladders/mp/standen/${SPELER_A}`).set({ hcp: 10 }, { merge: true });
+    const standA = (await db.doc(`ladders/mp/standen/${SPELER_A}`).get()).data();
+    await roepAan('wijzigSpeler', { uid: SPELER_A, naam: 'Anna B', hcp: 7, rol: 'coordinator' }, tokenBeh);
+    const anna = (await db.doc(`spelers/${SPELER_A}`).get()).data() || {};
+    R.check('v6.12.0 wijzigen: naam, handicap en rol', [anna.naam, anna.hcp, anna.rol], ['Anna B', 7, 'coordinator']);
+    R.check('v6.12.0 wijzigen: de handicap ook in de standregel, verder niets', (await db.doc(`ladders/mp/standen/${SPELER_A}`).get()).data(), { ...standA, hcp: 7 });
+    await roepAan('wijzigSpeler', { uid: SPELER_A, hcp: 8 }, tokenBeh);
+    const anna2 = (await db.doc(`spelers/${SPELER_A}`).get()).data() || {};
+    R.check('v6.12.0 wijzigen: alleen het meegegeven veld', [anna2.naam, anna2.hcp, anna2.rol], ['Anna B', 8, 'coordinator']);
+    R.check('v6.12.0 wijzigen: onbekende speler', (await probeer(() => roepAan('wijzigSpeler', { uid: 'bestaat_niet_0000', naam: 'X' }, tokenBeh)))?.fout, 'NOT_FOUND');
+    await db.doc(`spelers/${SPELER_A}`).update({ rol: 'speler', naam: 'Anna' });
+
+    // ── Speler verwijderen (Kim heeft een lopende partij in MP) ──
+    await db.doc('ladders/mp').update({ actievePartijen: [{ partijId: 'p_kim', spelers: [{ uid: sp.uid }, { uid: SPELER_C }] }] });
+    await db.doc('ladders/mp/partijen/p_kim').set({ status: 'actief', spelers: [{ uid: sp.uid }, { uid: SPELER_C }] });
+    R.check('v6.12.0 verwijderen: een coördinator mag niet', (await probeer(() => roepAan('verwijderSpeler', { uid: sp.uid }, tokenBui)))?.fout, 'PERMISSION_DENIED');
+    R.check('v6.12.0 verwijderen: jezelf niet', (await probeer(() => roepAan('verwijderSpeler', { uid: BEHEERDER }, tokenBeh)))?.fout, 'FAILED_PRECONDITION');
+    const weg = await roepAan('verwijderSpeler', { uid: sp.uid }, tokenBeh);
+    R.check('v6.12.0 verwijderen: uit twee ladders', weg?.ladders, 2);
+    const mpW = await ladderVan();
+    R.check('v6.12.0 verwijderen: uit MP, stand weg, de rest 1..3, partij geannuleerd, profiel weg',
+      [mpW.spelerIds.includes(sp.uid), (await db.doc(`ladders/mp/standen/${sp.uid}`).get()).exists,
+        (await db.collection('ladders/mp/standen').get()).docs.map(d => d.data().rank).sort(), (mpW.actievePartijen || []).length,
+        (await db.doc('ladders/mp/partijen/p_kim').get()).data()?.status, (await db.doc(`spelers/${sp.uid}`).get()).exists],
+      [false, false, [1, 2, 3], 0, 'geannuleerd', false]);
+    R.check('v6.12.0 verwijderen: het inlogaccount blijft (dat haalt Sierk zelf weg)', await bestaatInlog(sp.uid), true);
+
+    // ── Gastprofiel opruimen ──
+    const GT = 'gast_toernooi_00000000', GR = 'gast_ronde_000000000000';
+    await db.doc(`spelers/${GT}`).set({ naam: 'Gast T', rol: 'speler', toernooiGast: true, email: 'gast.t@mpladder.stb' });
+    await getAuth().createUser({ uid: GT, email: 'gast.t@mpladder.stb', password: 'gast123' });
+    await db.doc(`spelers/${GR}`).set({ naam: 'Gast R', rol: 'speler', rondeGast: true });
+    R.check('v6.12.0 gast: een clublid is geen gast → er gebeurt niets', (await probeer(() => roepAan('ruimGastProfielOp', { uid: SPELER_C }, tokenBeh)))?.fout, 'FAILED_PRECONDITION');
+    R.check('v6.12.0 gast: een speler mag niet', (await probeer(() => roepAan('ruimGastProfielOp', { uid: GT }, tokenA)))?.fout, 'PERMISSION_DENIED');
+    R.check('v6.12.0 gast: een rondegast niet door de coördinator (zoals de regels)', (await probeer(() => roepAan('ruimGastProfielOp', { uid: GR }, tokenBui)))?.fout, 'PERMISSION_DENIED');
+    await db.doc('ladders/heren').update({ spelerIds: [GR] });
+    R.check('v6.12.0 gast: in een ladder → er gebeurt niets', (await probeer(() => roepAan('ruimGastProfielOp', { uid: GR }, tokenBeh)))?.fout, 'FAILED_PRECONDITION');
+    await db.doc('ladders/heren').update({ spelerIds: [] });
+    const g1 = await roepAan('ruimGastProfielOp', { uid: GT }, tokenBui);
+    R.check('v6.12.0 gast: toernooigast door de coördinator, profiel en inlog weg',
+      [g1?.inlogWeg, (await db.doc(`spelers/${GT}`).get()).exists, await bestaatInlog(GT)], [true, false, false]);
+    const g2 = await roepAan('ruimGastProfielOp', { uid: GR }, tokenBeh);
+    R.check('v6.12.0 gast: rondegast door de beheerder (geen inlog)', [g2?.inlogWeg, (await db.doc(`spelers/${GR}`).get()).exists], [false, false]);
+
+    // ── Clubinstellingen ──
+    R.check('v6.12.0 club: een coördinator mag niet', (await probeer(() => roepAan('zetClubInstelling', { uiStijl: 'papier' }, tokenBui)))?.fout, 'PERMISSION_DENIED');
+    R.check('v6.12.0 club: te kort wachtwoord geweigerd', (await probeer(() => roepAan('zetClubInstelling', { initieelWachtwoord: 'kort' }, tokenBeh)))?.fout, 'INVALID_ARGUMENT');
+    R.check('v6.12.0 club: onbekende stijl geweigerd', (await probeer(() => roepAan('zetClubInstelling', { uiStijl: 'paars' }, tokenBeh)))?.fout, 'INVALID_ARGUMENT');
+    await roepAan('zetClubInstelling', { initieelWachtwoord: ' nieuw456 ' }, tokenBeh);
+    await roepAan('zetClubInstelling', { uiStijl: 'papier' }, tokenBeh);
+    R.check('v6.12.0 club: alleen die velden', (await db.doc('ladder/config').get()).data(), { initieelWachtwoord: 'nieuw456', uiStijl: 'papier' });
+
+    // ── Uitnodiging en registreren ──
+    R.check('v6.12.0 uitnodiging: een speler mag niet', (await probeer(() => roepAan('maakUitnodiging', { ladderId: 'mp' }, tokenA)))?.fout, 'PERMISSION_DENIED');
+    const inv = await roepAan('maakUitnodiging', { ladderId: 'mp' }, tokenBui);
+    const invDoc = (await db.doc('ladder/invite_mp').get()).data() || {};
+    R.check('v6.12.0 uitnodiging: 14 dagen, 10 registraties, teller 0, code van 24 tekens',
+      [invDoc.token === inv.token, inv.token.length, Math.round((invDoc.verloopt - Date.now()) / 86400000), invDoc.maxGebruik, invDoc.gebruik, invDoc.ladderNaam],
+      [true, 24, 14, 10, 0, 'MP']);
+    const reg = (extra = {}) => roepAan('registreerViaUitnodiging', { ladderId: 'mp', token: inv.token, voornaam: 'Rita', achternaam: 'Registreer', akkoord: true, ...extra });
+    R.check('v6.12.0 registreren: verkeerde code geweigerd', (await probeer(() => reg({ token: 'fout' })))?.fout, 'PERMISSION_DENIED');
+    R.check('v6.12.0 registreren: zonder akkoord geweigerd', (await probeer(() => reg({ akkoord: false })))?.fout, 'INVALID_ARGUMENT');
+    R.check('v6.12.0 registreren: na de weigeringen bestaat er geen inlog', await bestaatInlog('rita.registreer@mpladder.stb'), false);
+    const r1 = await reg();   // zonder inlog
+    R.check('v6.12.0 registreren: zonder inlog gelukt, met inlognaam en beginwachtwoord',
+      [r1?.email, r1?.wachtwoord, r1?.inLadder, r1?.ladderNaam], ['rita.registreer@MPladder.stb', 'nieuw456', true, 'MP']);
+    const rita = (await getAuth().getUserByEmail('rita.registreer@mpladder.stb')).uid;
+    const ritaP = (await db.doc(`spelers/${rita}`).get()).data() || {};
+    R.check('v6.12.0 registreren: profiel met eersteLogin en hcp 10', [ritaP.naam, ritaP.rol, ritaP.hcp, ritaP.eersteLogin], ['Rita Registreer', 'speler', 10, true]);
+    R.check('v6.12.0 registreren: inloggen met het beginwachtwoord lukt', await inloggenMet('rita.registreer@MPladder.stb', 'nieuw456'), true);
+    const mpR = await ladderVan();
+    const logR = await laatsteLog();
+    R.check('v6.12.0 registreren: onderaan in MP, teller 1, logboekregel door de nieuwkomer',
+      [mpR.spelerIds.at(-1), (await db.doc(`ladders/mp/standen/${rita}`).get()).data()?.rank, (await db.doc('ladder/invite_mp').get()).data()?.gebruik, logR?.soort, logR?.door, logR?.erbij],
+      [rita, mpR.spelerIds.length, 1, 'leden', rita, [rita]]);
+    R.check('v6.12.0 registreren: dezelfde naam nog eens geweigerd', (await probeer(() => reg()))?.fout, 'ALREADY_EXISTS');
+    await db.doc('ladder/invite_mp').update({ gebruik: 10 });
+    R.check('v6.12.0 registreren: opgebruikte uitnodiging geweigerd', (await probeer(() => reg({ voornaam: 'Sem' })))?.fout, 'PERMISSION_DENIED');
+    await db.doc('ladder/invite_mp').update({ gebruik: 0, verloopt: Date.now() - 1000 });
+    R.check('v6.12.0 registreren: verlopen uitnodiging geweigerd', (await probeer(() => reg({ voornaam: 'Sem' })))?.fout, 'PERMISSION_DENIED');
+    R.check('v6.12.0 registreren: na de weigeringen geen account voor Sem', await bestaatInlog('sem.registreer@mpladder.stb'), false);
+    await db.doc(`spelers/${BUITEN}`).update({ rol: 'speler' });
+  }
+
   return toonRapport(R);
 }
 

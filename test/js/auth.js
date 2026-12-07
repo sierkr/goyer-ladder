@@ -9,7 +9,7 @@ import { db, auth, googleProvider, STATE_DOC, USERS_DOC,
   EMAIL_SUFFIX, DEFAULT_HCP, CONFIG_DOC, IS_TEST, laadInitieelWachtwoord,
   IS_TOERNOOI_APP, toernooiAdres, ladderAdres,
   laadUiStijl, pasUiStijlToe, laadBanen, effectieveStijl, normaliseerClubStijl,
-  genereerEmail, loginNaamVan, functions, httpsCallable,
+  loginNaamVan, functions, httpsCallable,
   isVerbindingGesloten } from './config.js';
 import { store, DEFAULT_LADDER_CONFIG,
   alleLadders, activeLadderId, alleSpelersData, huidigeBruiker,
@@ -30,7 +30,7 @@ import { startAlleStandenListeners, stopAlleStandenListeners,
 import * as S from './store.js';
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut,
   GoogleAuthProvider, signInWithPopup, sendPasswordResetEmail, updatePassword,
-  EmailAuthProvider, reauthenticateWithCredential, createUserWithEmailAndPassword,
+  EmailAuthProvider, reauthenticateWithCredential,
   signInWithCustomToken }
   from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 import { getFirestore, doc, collection, onSnapshot, setDoc, getDoc, updateDoc,
@@ -1904,14 +1904,11 @@ async function genereerInviteLink() {
   try {
     const ladderId = document.getElementById('invite-ladder-select')?.value || activeLadderId;
     const ladder   = alleLadders.find(l => l.id === ladderId);
-    const token    = Math.random().toString(36).substring(2, 10) + Math.random().toString(36).substring(2, 10);
-    const verloopt = Date.now() + 14 * 24 * 60 * 60 * 1000;
-    // v3.0.0-10 fase 10 V-4: expliciete gebruik-limiet. Default 10; kan later via UI aangepast.
-    const maxGebruik = 10;
-    await setDoc(doc(db, 'ladder', `invite_${ladderId}`),
-      { token, verloopt, ladderId, ladderNaam: ladder?.naam || ladderId,
-        aangemaakt: Date.now(), gebruik: 0, maxGebruik });
-    const url = `${location.origin}${location.pathname}?invite=${token}&ladder=${ladderId}`;
+    // v6.12.0 (route stap 4b): de server maakt de uitnodiging (14 dagen,
+    // hoogstens 10 registraties). De app maakt alleen de link.
+    const res = await _maakUitnodigingFn({ ladderId, isTest: IS_TEST });
+    const { token, verloopt, maxGebruik } = res?.data || {};
+    const url = `${location.origin}${location.pathname}?invite=${encodeURIComponent(token)}&ladder=${encodeURIComponent(ladderId)}`;
     document.getElementById('invite-link-text').textContent   = url;
     document.getElementById('invite-link-wrap').style.display = 'block';
     document.getElementById('invite-status').textContent =
@@ -1934,6 +1931,7 @@ async function checkInviteLink() {
   document.getElementById('login-scherm').classList.remove('actief');
   document.getElementById('registratie-scherm').style.display = 'block';
   window._inviteLadderId = ladderId;
+  window._inviteToken = token;   // v6.12.0: de server controleert de code bij het registreren
 
   let geldig = false;
   let opgebruikt = false;
@@ -1971,8 +1969,13 @@ async function checkInviteLink() {
 }
 
 // Registreer nieuwe speler — v3.0.0-11: uniforme flow met admin-create.
-// Auto-genereert email uit voornaam+achternaam, gebruikt store.initieelWachtwoord.
-// Speler wordt bij eerste inlog gedwongen eigen wachtwoord + handicap te kiezen.
+// v6.12.0 (route stap 4b): alles via de server, `registreerViaUitnodiging`.
+// Die controleert de uitnodiging, maakt het inlogaccount (inlognaam uit de
+// naam, het beginwachtwoord leest hij zelf), het profiel (eersteLogin, dus bij
+// de eerste inlog een eigen wachtwoord en handicap) en zet de nieuwkomer
+// onderaan de ladder, met de teller van de uitnodiging in dezelfde
+// transactie. Gemeten op 6.11.0 met de regels aan: dit mislukte, want een
+// nieuwkomer mag het beginwachtwoord niet lezen ("password must be string").
 async function registreerSpeler() {
   const voornaam   = document.getElementById('reg-voornaam').value.trim();
   const achternaam = document.getElementById('reg-achternaam').value.trim();
@@ -1989,67 +1992,29 @@ async function registreerSpeler() {
     fout.style.display = 'block'; return;
   }
 
-  // v3.0.0-11: auto-genereer email + wachtwoord, default hcp
-  const email = genereerEmail(voornaam, achternaam);
-  const pass  = store.initieelWachtwoord;
-  const hcp   = DEFAULT_HCP;
-  const naam  = `${voornaam} ${achternaam}`;
   const targetLadderId = window._inviteLadderId || 'mp';
+  const token = window._inviteToken || new URLSearchParams(location.search).get('invite') || '';
 
   try {
     store._bezigMetRegistratie = true;
-
-    // v3.0.0-10 fase 10 V-4: opnieuw checken of invite niet inmiddels opgebruikt is
-    try {
-      const inviteSnap0 = await getDoc(doc(db, 'ladder', `invite_${targetLadderId}`));
-      if (inviteSnap0.exists()) {
-        const d0 = inviteSnap0.data();
-        if (d0.maxGebruik != null && (d0.gebruik || 0) >= d0.maxGebruik) {
-          store._bezigMetRegistratie = false;
-          fout.textContent = 'Deze uitnodigingslink heeft het maximum aantal registraties bereikt. Vraag de beheerder om een nieuwe link.';
-          fout.style.display = 'block';
-          return;
-        }
-      }
-    } catch(e) { /* read mislukt — door met registratie, teller-write verderop vangt op */ }
-
-    // Stap 1: Firebase Auth account aanmaken
-    const cred = await createUserWithEmailAndPassword(auth, email, pass);
-    const uid  = cred.user.uid;
-
-    // Stap 2: spelers/{uid} aanmaken — eersteLogin:true forceert profielflow
-    await setDoc(doc(db, 'spelers', uid),
-      { uid, naam, email, rol: 'speler', hcp, eersteLogin: true });
-
-    // Stap 3: Ladder data laden
-    const ladderSnap = await getDoc(doc(db, 'ladders', targetLadderId));
-    const ladderData = ladderSnap.exists() ? ladderSnap.data() : {};
-    ladderData.spelerIds = ladderData.spelerIds || [];
-
-    // Stap 4-7: ladder toewijzen — vereist actieve invite of coordinator rechten
-    try {
-      // Stap 4-5 — v6.8.0 (route stap 2a): via de server. Die controleert de
-      // uitnodiging, zet de nieuwe speler onderaan (tellers op 0) en schrijft
-      // een regel in het logboek. Tot nu schreef de app stand en ledenlijst zelf.
-      await wijzigLadderLedenOpServer(targetLadderId, { erbij: [uid], viaUitnodiging: true });
-      if (!ladderData.spelerIds.includes(uid)) ladderData.spelerIds = [...ladderData.spelerIds, uid];
-    } catch(ladderErr) {
-      console.warn('Ladder toewijzing mislukt, account is aangemaakt:', ladderErr.code);
-    }
-
-    const ladderNaam = ladderData.naam || alleLadders.find(l => l.id === targetLadderId)?.naam || targetLadderId;
-
+    const res = await _registreerFn({ ladderId: targetLadderId, token, voornaam, achternaam,
+      akkoord: true, isTest: IS_TEST });
+    const r = res?.data || {};
     store._bezigMetRegistratie = false;
     document.getElementById('reg-formulier').style.display = 'none';
-    const loginTxt = loginNaamVan(email);
+    const loginTxt = loginNaamVan(r.email || '');
+    const ladderNaam = r.ladderNaam || targetLadderId;
+    const ladderZin = r.inLadder === false
+      ? `Je account is aangemaakt, maar je staat nog niet in de <strong>${esc(ladderNaam)}</strong> ladder. Vraag de coördinator om je toe te voegen.`
+      : `Je account is aangemaakt en je staat in de <strong>${esc(ladderNaam)}</strong> ladder.`;
     succes.innerHTML = `
       <strong style="font-size:18px">Welkom ${esc(voornaam)}! 🎉</strong><br><br>
-      Je account is aangemaakt en je staat in de <strong>${esc(ladderNaam)}</strong> ladder.<br><br>
+      ${ladderZin}<br><br>
       <div style="background:var(--info-bg);color:var(--info-text);border-radius:8px;padding:12px;margin-bottom:12px;font-size:13px">
         <strong>Je eerste inloggegevens:</strong><br><br>
         <div style="font-family:'DM Mono',monospace;background:var(--card-bg);color:var(--dark);padding:8px 10px;border-radius:6px;border:1px solid var(--border);margin-bottom:6px">
           login: <strong>${esc(loginTxt)}</strong><br>
-          wachtwoord: <strong>${esc(store.initieelWachtwoord)}</strong>
+          wachtwoord: <strong>${esc(r.wachtwoord || '')}</strong>
         </div>
         <em style="font-size:12px;color:var(--mid)">Bij eerste inlog kies je een eigen wachtwoord en stel je je handicap in.</em>
       </div>
@@ -2066,23 +2031,13 @@ async function registreerSpeler() {
         Inloggen →
       </a>`;
     succes.style.display = 'block';
-
-    try {
-      const inviteRef  = doc(db, 'ladder', `invite_${targetLadderId}`);
-      const inviteSnap = await getDoc(inviteRef);
-      if (inviteSnap.exists()) {
-        const d = inviteSnap.data();
-        await setDoc(inviteRef, { ...d, gebruik: (d.gebruik || 0) + 1 });
-      }
-    } catch(e) { console.error('Invite teller mislukt:', e); }
-
   } catch(e) {
     store._bezigMetRegistratie = false;
-    if (e.code === 'auth/email-already-in-use') {
-      fout.innerHTML = `Er is al een account met deze naam. Neem contact op met de beheerder.`;
-    } else {
-      fout.textContent = 'Registratie mislukt: ' + e.message;
-    }
+    console.error('Registreren mislukt:', e);
+    fout.textContent = (e?.code === 'functions/already-exists' || e?.code === 'functions/permission-denied'
+      || e?.code === 'functions/invalid-argument' || e?.code === 'functions/not-found')
+      ? e.message
+      : 'Registratie mislukt: ' + (e?.message || e);
     fout.style.display = 'block';
   }
 }
@@ -2449,6 +2404,8 @@ function initApp() {
 // verschuifLadderPlek, herstelLadderStand). Hier stond normaliseerLadderRangen:
 // de app hernummerde zelf — ook met de standen van oud-leden erbij.
 const _wijzigLedenFn   = httpsCallable(functions, 'wijzigLadderLeden');
+const _maakUitnodigingFn = httpsCallable(functions, 'maakUitnodiging');            // v6.12.0
+const _registreerFn      = httpsCallable(functions, 'registreerViaUitnodiging');   // v6.12.0
 const _verschuifPlekFn = httpsCallable(functions, 'verschuifLadderPlek');
 const _herstelStandFn  = httpsCallable(functions, 'herstelLadderStand');
 

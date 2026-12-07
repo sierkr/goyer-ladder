@@ -3,11 +3,11 @@
 //  Primaire identifier: uid (Firebase Auth uid)
 //  Bron van waarheid:   spelers/{uid} (profiel), standen/{uid} (ranking)
 // ============================================================
-import { db, auth, firebaseConfig, IS_TEST, LADDERS_COL, TOERNOOIEN_COL, UITSLAGEN_COL,
+import { db, auth, IS_TEST, LADDERS_COL, TOERNOOIEN_COL, UITSLAGEN_COL,
   SNAPSHOTS_COL, ARCHIEF_DOC, UITDAGINGEN_DOC, USERS_DOC,
   INVITE_DOC, BANEN_DOC, DEFAULT_STATE, esc, escAttr,
   EMAIL_SUFFIX, DEFAULT_HCP,
-  genereerEmail, loginNaamVan, pasUiStijlToe,
+  loginNaamVan, pasUiStijlToe,
   functions, httpsCallable,
   leesEigenWeergave, bewaarEigenWeergave, effectieveStijl,
   isVerbindingGesloten } from './config.js';
@@ -48,12 +48,19 @@ import { reageerUitdaging, verwijderUitdaging } from './archief.js';
 import { renderLadder } from './ladder.js';
 
 const _verwijderWeesAccountFn = httpsCallable(functions, 'verwijderWeesAccount');
+// v6.12.0 (route stap 4b): profielen, accounts en clubinstellingen via de
+// server. De app schrijft ze niet meer zelf.
+const _maakSpelerFn       = httpsCallable(functions, 'maakSpeler');
+const _wijzigSpelerFn     = httpsCallable(functions, 'wijzigSpeler');
+const _verwijderSpelerFn  = httpsCallable(functions, 'verwijderSpeler');
+const _ruimGastProfielFn  = httpsCallable(functions, 'ruimGastProfielOp');
+const _zetClubFn          = httpsCallable(functions, 'zetClubInstelling');
 import { getLadderSpelers } from './ladder-view.js';
 // v5.0.0 (punt 3): syncStandenNaBevestigUitslag is verwijderd — standen
 // worden uitsluitend nog server-side geschreven (Cloud Functions).
 import { getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut,
   GoogleAuthProvider, signInWithPopup, sendPasswordResetEmail, updatePassword,
-  EmailAuthProvider, reauthenticateWithCredential, createUserWithEmailAndPassword }
+  EmailAuthProvider, reauthenticateWithCredential }
   from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 import { getFirestore, doc, collection, onSnapshot, setDoc, getDoc, updateDoc,
   deleteDoc, getDocs, addDoc, query, where, orderBy, writeBatch }
@@ -304,13 +311,9 @@ async function verwijderGastProfiel(uid, naam) {
     if (!confirm(`Het tijdelijke account van ${naam || 'deze gast'} opruimen?\n\n`
                + `Ingevulde scores blijven staan; alleen de inlog verdwijnt.`)) return;
 
-    await deleteDoc(doc(db, 'spelers', uid));
-    // Alleen een toernooigast heeft ook een échte inlog. Het profiel van een
-    // ronde-QR bestaat alleen in de database, dus daar valt niets te wissen.
-    if (data.email) {
-      try { await _verwijderWeesAccountFn({ targetUid: uid, isTest: IS_TEST }); }
-      catch (e) { console.warn('inlogaccount opruimen mislukt:', e?.code || e?.message); }
-    }
+    // v6.12.0: via de server, met dezelfde grendels; die ruimt ook de inlog
+    // van een toernooigast op (een ronde-QR-gast heeft geen echte inlog).
+    await _ruimGastProfielFn({ uid, isTest: IS_TEST });
     store._usersCache = null;
     toast(`${naam || 'Gastaccount'} opgeruimd ✓`);
     renderAdminSpelersEnAccounts();
@@ -441,11 +444,8 @@ async function voegAccountToeAlsSpeler(uid, naam) {
     const hcp = Math.round(parseFloat(hcpStr));
     if (isNaN(hcp)) { toast('Ongeldige handicap'); return; }
 
-    // Update hcp in spelers/{uid}
-    const spelersSnap = await getDoc(doc(db, 'spelers', uid));
-    if (spelersSnap.exists()) {
-      await setDoc(doc(db, 'spelers', uid), { ...spelersSnap.data(), hcp });
-    }
+    // v6.12.0: de handicap via de server.
+    await _wijzigSpelerFn({ uid, hcp, isTest: IS_TEST });
 
     // Voeg toe aan geselecteerde ladders
     const geselecteerdeLadders = getGeselecteerdeLadders('new-player-ladders');
@@ -475,53 +475,21 @@ async function saveNewPlayer() {
   if (!voornaam)   { toast('Voer een voornaam in');   return; }
   if (!achternaam) { toast('Voer een achternaam in'); return; }
 
-  // v3.0.0-11: auto-genereer email + wachtwoord
-  const email = genereerEmail(voornaam, achternaam);
-  const pass  = store.initieelWachtwoord;
-
+  // v6.12.0 (route stap 4b): de server maakt het inlogaccount (inlognaam uit
+  // de naam, het beginwachtwoord leest hij zelf), het profiel en het
+  // lidmaatschap van de gekozen ladders. Tot nu deed de app dat zelf, via een
+  // tweede Firebase-verbinding.
   try {
-    const users = await getUsers();
-    if (users.find(u => u.email === email)) { toast('Deze naam (email) is al in gebruik'); return; }
-
-    // Auth account aanmaken via secundaire app (logt beheerder niet uit)
-    let uid = null;
-    try {
-      const { initializeApp: init2, deleteApp } =
-        await import("https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js");
-      const { getAuth: getAuth2, createUserWithEmailAndPassword: createUser } =
-        await import("https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js");
-      const tijdApp  = init2(firebaseConfig, `tmp_${Date.now()}`);
-      const tijdAuth = getAuth2(tijdApp);
-      const cred     = await createUser(tijdAuth, email, pass);
-      uid = cred.user.uid;
-      try { await deleteApp(tijdApp); } catch(e) {}
-    } catch(authErr) {
-      if (authErr.code === 'auth/email-already-in-use') {
-        toast('Account bestaat al. Verwijder eerst via Firebase Console → Authentication.');
-        return;
-      }
-      throw authErr;
-    }
-
-    // spelers/{uid} aanmaken — eersteLogin:true zodat speler verplicht profiel invult
-    await setDoc(doc(db, 'spelers', uid),
-      { uid, naam, email, rol: 'speler', hcp, eersteLogin: true });
-
-    // Voeg toe aan geselecteerde ladders
-    const geselecteerdeLadders = getGeselecteerdeLadders('new-player-ladders');
-    if (geselecteerdeLadders.length > 0) {
-      await voegSpelerToeAanLadders(geselecteerdeLadders, { naam, hcp }, uid);
-    }
-
+    const res = await _maakSpelerFn({ vorm: 'speler', voornaam, achternaam, hcp,
+      ladderIds: getGeselecteerdeLadders('new-player-ladders'), isTest: IS_TEST });
+    const r = res?.data || {};
     closeModal('modal-add-player');
     renderAdmin();
-
+    if (r.mislukt?.length) toast(`Niet gelukt in: ${r.mislukt.join(', ')} — voeg ${naam} daar via Spelers toe`, 9000);
     // v3.0.0-11: toon credentials met copy-knop voor WhatsApp doorgeven
-    const loginTxt = loginNaamVan(email);
-    toonCredentialsModal(naam, loginTxt, pass);
+    toonCredentialsModal(naam, loginNaamVan(r.email), r.wachtwoord);
   } catch(e) {
-    console.error('saveNewPlayer error:', e);
-    toast('Fout bij opslaan: ' + e.message);
+    meldFout('Speler aanmaken', e);
   }
 }
 
@@ -668,28 +636,13 @@ async function saveEditPlayer() {
   if (isNaN(hcp)) { toast('Voer een handicap in'); return; }
 
   try {
-    const snap = await getDoc(doc(db, 'spelers', uid));
-    if (!snap.exists()) { toast('Speler niet gevonden in spelers/ collectie'); return; }
-
-    // Schrijf naar spelers/{uid} — enige bron voor naam/hcp/rol
-    await setDoc(doc(db, 'spelers', uid), { ...snap.data(), naam, hcp, rol });
-
-    // Sync hcp naar standen/{uid} in alle ladders waar speler in zit
-    for (const ladder of alleLadders) {
-      if (!(ladder.spelerIds || []).includes(uid)) continue;
-      try {
-        const standenRef  = doc(db, 'ladders', ladder.id, 'standen', uid);
-        const standenSnap = await getDoc(standenRef);
-        if (standenSnap.exists()) {
-          await setDoc(standenRef, { hcp }, { merge: true });   // v6.8.0: alleen het veld, niet de hele regel
-        }
-      } catch(e) { console.warn('hcp sync standen/', ladder.id, 'mislukt:', e.code); }
-    }
-
+    // v6.12.0: via de server — het profiel, en de handicap ook in de
+    // standregels van de ladders waar hij in staat (alleen dat veld).
+    await _wijzigSpelerFn({ uid, naam, hcp, rol, isTest: IS_TEST });
     closeModal('modal-edit-player');
     renderAdmin();
     toast('Speler bijgewerkt ✓');
-  } catch(e) { console.error('saveEditPlayer mislukt:', e); toast('Fout bij opslaan: ' + e.message); }
+  } catch(e) { meldFout('Speler opslaan', e); }
 }
 
 // ============================================================
@@ -704,27 +657,10 @@ async function removePlayer(uid) {
 
     if (!confirm(`${naam} verwijderen uit alle ladders?\n\nHet Firebase inlogaccount moet je nog handmatig verwijderen in de Firebase Console.`)) return;
 
-    // 1. Verwijder spelers/{uid}
-    await deleteDoc(doc(db, 'spelers', uid));
-
-    // v3.0.0-9c: stap 2 (legacy ladder/spelers master lijst) verwijderd.
-    // spelers/ listener werkt alleSpelersData automatisch bij na de deleteDoc hierboven.
-
-    // 3. Verwijder uit alle ladders
-    for (const ladder of alleLadders) {
-      const ladderSnap = await getDoc(doc(db, 'ladders', ladder.id));
-      if (!ladderSnap.exists()) continue;
-      const data = ladderSnap.data();
-
-      if (!(data.spelerIds || []).includes(uid)) continue;
-
-      const nieuweSpelerIds    = (data.spelerIds       || []).filter(id => id !== uid);
-      // v6.8.0 (route stap 2a): via de server — ledenlijst, stand weg, lopende
-      // partijen geannuleerd en opnieuw nummeren in één keer, met logboek.
-      await wijzigLadderLedenOpServer(ladder.id, { eraf: [uid] });
-
-      ladder.spelerIds = nieuweSpelerIds;
-    }
+    // v6.12.0 (route stap 4b): via de server — eerst uit alle ladders (stand
+    // weg, lopende partijen geannuleerd, logboek), dan het profiel.
+    await _verwijderSpelerFn({ uid, isTest: IS_TEST });
+    alleLadders.forEach(l => { if ((l.spelerIds || []).includes(uid)) l.spelerIds = l.spelerIds.filter(id => id !== uid); });
 
     renderAdmin();
     renderLadder();
@@ -913,13 +849,11 @@ async function saveEditUser() {
   if (pass && pass.length < 6) { toast('Wachtwoord minimaal 6 tekens'); return; }
 
   try {
-    const snap = await getDoc(doc(db, 'spelers', uid));
-    if (!snap.exists()) { toast('Account niet gevonden'); return; }
-    await setDoc(doc(db, 'spelers', uid), { ...snap.data(), naam, rol });
+    await _wijzigSpelerFn({ uid, naam, rol, isTest: IS_TEST });   // v6.12.0: via de server
     closeModal('modal-edit-user');
     renderAdmin();
     toast('Account bijgewerkt ✓');
-  } catch(e) { toast('Fout bij opslaan'); }
+  } catch(e) { meldFout('Account opslaan', e); }
 }
 
 function openAddUser() {
@@ -940,40 +874,15 @@ async function saveNewUser() {
   if (pass.length < 6)               { toast('Wachtwoord minimaal 6 tekens'); return; }
 
   try {
-    const { initializeApp: init2, deleteApp: del2 } =
-      await import("https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js");
-    const { getAuth: getAuth2, createUserWithEmailAndPassword: createUser2 } =
-      await import("https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js");
-    const tijdApp  = init2(firebaseConfig, `tmp_user_${Date.now()}`);
-    const tijdAuth = getAuth2(tijdApp);
-
-    let uid;
-    try {
-      const cred = await createUser2(tijdAuth, email, pass);
-      uid = cred.user.uid;
-      try { await del2(tijdApp); } catch(e) {}
-    } catch(authErr) {
-      try { await del2(tijdApp); } catch(e) {}
-      if (authErr.code === 'auth/email-already-in-use') { toast('Dit e-mailadres is al in gebruik'); return; }
-      if (authErr.code === 'auth/invalid-email')         { toast('Ongeldig e-mailadres'); return; }
-      toast('Fout bij aanmaken: ' + authErr.message); return;
-    }
-
-    const naam = email.split('@')[0].replace(/[^a-z0-9 ]/g, '');
-
-    // Schrijf naar spelers/{uid}
-    await setDoc(doc(db, 'spelers', uid), { uid, naam, email, rol, hcp: 0 });
-
-    // Voeg toe aan ladders als dat gewenst is
-    const geselecteerdeLadders = getGeselecteerdeLadders('new-user-ladders');
-    if (geselecteerdeLadders.length > 0) {
-      await voegSpelerToeAanLadders(geselecteerdeLadders, { naam, hcp: 0 }, uid);
-    }
-
+    // v6.12.0 (route stap 4b): de server maakt inlogaccount, profiel en
+    // lidmaatschap; de app maakt geen accounts meer zelf.
+    const res = await _maakSpelerFn({ vorm: 'account', email, wachtwoord: pass, rol,
+      ladderIds: getGeselecteerdeLadders('new-user-ladders'), isTest: IS_TEST });
+    const r = res?.data || {};
     closeModal('modal-add-user');
     renderAdmin();
-    toast('Account aangemaakt ✓');
-  } catch(e) { toast('Fout bij opslaan: ' + e.message); }
+    toast(r.mislukt?.length ? `Account aangemaakt; niet gelukt in: ${r.mislukt.join(', ')}` : 'Account aangemaakt ✓', 9000);
+  } catch(e) { meldFout('Account aanmaken', e); }
 }
 
 async function removeUser(uid) {
@@ -983,17 +892,9 @@ async function removeUser(uid) {
 
     if (!confirm(`Account van ${naam} verwijderen? De speler wordt ook uit alle ladders verwijderd.`)) return;
 
-    // Verwijder spelers/{uid}
-    await deleteDoc(doc(db, 'spelers', uid));
-
-    // Verwijder uit alle ladders op uid
-    for (const ladder of alleLadders) {
-      if (!(ladder.spelerIds || []).includes(uid)) continue;
-      const nieuweSpelerIds = (ladder.spelerIds || []).filter(id => id !== uid);
-      // v6.8.0 (route stap 2a): via de server, met logboek (zie removePlayer).
-      await wijzigLadderLedenOpServer(ladder.id, { eraf: [uid] });
-      ladder.spelerIds = nieuweSpelerIds;
-    }
+    // v6.12.0 (route stap 4b): via de server, zoals removePlayer.
+    await _verwijderSpelerFn({ uid, isTest: IS_TEST });
+    alleLadders.forEach(l => { if ((l.spelerIds || []).includes(uid)) l.spelerIds = l.spelerIds.filter(id => id !== uid); });
 
     renderAdmin();
     renderLadder();
@@ -1059,8 +960,7 @@ async function slaInitieelWachtwoordOp() {
   if (nieuw.length < 6) { toast('Wachtwoord moet minimaal 6 tekens zijn'); return; }
 
   try {
-    const { doc, setDoc } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js');
-    await setDoc(doc(db, 'ladder', 'config'), { initieelWachtwoord: nieuw }, { merge: true });
+    await _zetClubFn({ initieelWachtwoord: nieuw, isTest: IS_TEST });   // v6.12.0: via de server
     store.initieelWachtwoord = nieuw;
     inp.value = '';
     document.getElementById('admin-wachtwoord-wrap').style.display = 'none';
@@ -1112,8 +1012,7 @@ function renderUiStijlKaart() {
 async function kiesUiStijl(waarde) {
   if (!STIJLNAAM[waarde]) return;
   try {
-    const { doc, setDoc } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js');
-    await setDoc(doc(db, 'ladder', 'config'), { uiStijl: waarde }, { merge: true });
+    await _zetClubFn({ uiStijl: waarde, isTest: IS_TEST });   // v6.12.0: via de server
     store.uiStijl = waarde;
     pasUiStijlToe(waarde);
     renderUiStijlKaart();
