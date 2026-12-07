@@ -2360,3 +2360,115 @@ test.describe('Banen (v6.13.0)', () => {
     }
   });
 });
+
+// ============================================================
+//  v6.13.2 — DE TOTAALRIJ TELT EIGEN INVOER MEETEN MEE
+// ------------------------------------------------------------
+//  Sierk, 7 dec 2026: "Ook de score tijdens de ronde wordt niet meteen goed
+//  opgeteld weergegeven. Je moet de tab verlaten en weer terug voordat deze
+//  klopt." Op 6.13.1 gemeten: na een korte pauze ingetikt, werd de kaart nooit
+//  opnieuw getekend en bleef de totaalrij "—". Deze proef tikt in zonder van
+//  tabblad te wisselen, en kijkt ook dat het doorspringen naar het volgende
+//  vakje blijft werken.
+//
+//  De proeven staan als laatste in de reeks. Ze maken hun spelers eerst vrij
+//  (een speler kan maar in één ronde tegelijk), op eigen proefladders.
+// ============================================================
+test.describe('Rondescherm (v6.13.2)', () => {
+  const uidVan = async naam => (await beheerDb.collection('spelers').where('naam', '==', naam).get()).docs[0].id;
+  const maakVrij = async (uids) => {
+    for (const d of (await beheerDb.collection('ladders').get()).docs) {
+      const lopend = d.data().actievePartijen || [];
+      const blijft = lopend.filter(x => !(x.spelers || []).some(sp => uids.includes(sp?.uid)));
+      if (blijft.length !== lopend.length) await d.ref.update({ actievePartijen: blijft });
+    }
+  };
+  const proefLadder = async (L, uids) => {
+    await beheerDb.doc(`ladders/${L}`).set({ naam: L, spelerIds: uids, uitslagen: [], actievePartijen: [],
+      config: { laagStijg: 4, laagZak: 2, hoogStijg: 1, hoogZak: 1 } });
+    for (const [i, u] of uids.entries()) await beheerDb.doc(`ladders/${L}/standen/${u}`).set({ rank: i + 1, partijen: 0, gewonnen: 0 });
+  };
+  const startRonde = async (page, L, tegen, speltype) => {
+    await page.click('#nav-partij-btn');
+    await page.selectOption('#partij-ladder-select', L);
+    await page.selectOption('#baan-select', 'De Goyer');
+    if (speltype) await page.check(`#speltype-${speltype}`);
+    for (const [i, naam] of tegen.entries()) {
+      const n = i + 2;
+      if (n > 2) await page.click('#add-player-btn');
+      await page.fill(`#player-${n}`, naam.split(' ')[0]);
+      await page.locator(`#speler-lijst-${n} .speler-zoek-item`, { hasText: naam }).first().click();
+      await expect(page.locator(`#slot-${n}`)).toHaveAttribute('data-speler-id', /\S/);
+    }
+    await page.locator('#page-partij button:has-text("Partij starten")').first().click();
+    await expect(page.locator('#page-ronde')).toHaveClass(/active/, { timeout: 20000 });
+    await expect(page.locator('#scorecard-body input[type=number]').first()).toBeVisible({ timeout: 20000 });
+    await page.waitForTimeout(3000);   // zoals op de baan: eerst even niets
+  };
+  // Selectors die ook op 6.13.1 bestaan, zodat de tegenproef het gedrag meet.
+  const totaalrij = (page) => page.locator('#scorecard-body tr:last-child td');
+  const puntenHole1 = (page) => page.locator('#scorecard-body tr:first-child td:last-child');
+
+  test('RONDE-TOTAAL: matchplay — eigen invoer telt meteen mee, zonder tabwissel', async ({ page }) => {
+    test.setTimeout(150000);
+    const cees = await uidVan('Cees Speler'), coen = await uidVan('Coen Coordinator');
+    const L = 'totaalproef';
+    await maakVrij([cees, coen]);
+    await proefLadder(L, [cees, coen]);
+    try {
+      await inloggen(page, 'cees');
+      await expect(page.locator('#ladder-list-mp')).toContainText('Bram Speler', { timeout: 25000 });
+      await startRonde(page, L, ['Coen Coordinator']);
+      const invoer = page.locator('#scorecard-body input[type=number]');
+      await invoer.nth(0).fill('5');
+      await expect(totaalrij(page).nth(1), 'mijn totaal meteen 5').toHaveText('5', { timeout: 2000 });
+      await expect(totaalrij(page).nth(2), 'die van Coen nog leeg').toHaveText('—');
+      expect(await page.evaluate(() => document.activeElement?.id), 'het volgende vakje heeft de focus')
+        .toBe(await invoer.nth(1).getAttribute('id'));
+      await invoer.nth(1).fill('4');
+      await expect(totaalrij(page).nth(2), 'Coen meteen 4').toHaveText('4', { timeout: 2000 });
+      await page.waitForTimeout(2000);
+      await invoer.nth(2).fill('6');
+      await expect(totaalrij(page).nth(1), 'na hole 2 meteen 11').toHaveText('11', { timeout: 2000 });
+      await invoer.nth(2).fill('');
+      await expect(totaalrij(page).nth(1), 'score weggehaald: weer 5').toHaveText('5', { timeout: 2000 });
+    } finally {
+      await beheerDb.recursiveDelete(beheerDb.doc(`ladders/${L}`));
+    }
+  });
+
+  test('RONDE-TOTAAL: Amerikaantje — punten per hole en het puntentotaal meteen, zonder tabwissel', async ({ page }) => {
+    test.setTimeout(150000);
+    const cees = await uidVan('Cees Speler'), coen = await uidVan('Coen Coordinator'), anna = await uidVan('Anna Speler');
+    const L = 'totaalproef2';
+    await maakVrij([cees, coen, anna]);
+    await proefLadder(L, [cees, coen, anna]);
+    try {
+      await inloggen(page, 'cees');
+      await expect(page.locator('#ladder-list-mp')).toContainText('Bram Speler', { timeout: 25000 });
+      await startRonde(page, L, ['Coen Coordinator', 'Anna Speler'], 'amerikaantje');
+      const invoer = page.locator('#scorecard-body input[type=number]');
+      await expect(puntenHole1(page), 'nog geen punten').toHaveText('—');
+      await invoer.nth(0).fill('4');
+      await invoer.nth(1).fill('5');
+      await invoer.nth(2).fill('7');
+      await expect(puntenHole1(page), 'punten van hole 1 meteen').toHaveText(/^\d+(\.\d+)?-\d+(\.\d+)?-\d+(\.\d+)?$/, { timeout: 2000 });
+      const hole1 = await puntenHole1(page).innerText();
+      await expect(totaalrij(page).nth(4), 'het puntentotaal = hole 1').toHaveText(hole1, { timeout: 2000 });
+      await expect(totaalrij(page).nth(1), 'en de slagen').toHaveText('4');
+      // Hole 2 na een pauze: hier bleef het op 6.13.1 staan.
+      await page.waitForTimeout(3000);
+      await invoer.nth(3).fill('6');
+      await invoer.nth(4).fill('4');
+      await invoer.nth(5).fill('5');
+      const puntenHole2 = page.locator('#scorecard-body tr:nth-child(2) td:last-child');
+      await expect(puntenHole2, 'punten van hole 2 meteen').toHaveText(/^\d+(\.\d+)?-\d+(\.\d+)?-\d+(\.\d+)?$/, { timeout: 2000 });
+      const som = (a, b) => a.split('-').map((x, i) => Number(x) + Number(b.split('-')[i])).join('-');
+      await expect(totaalrij(page).nth(4), 'het puntentotaal = hole 1 + hole 2')
+        .toHaveText(som(hole1, await puntenHole2.innerText()), { timeout: 2000 });
+      await expect(totaalrij(page).nth(1), 'en de slagen: 4 + 6').toHaveText('10', { timeout: 2000 });
+    } finally {
+      await beheerDb.recursiveDelete(beheerDb.doc(`ladders/${L}`));
+    }
+  });
+});
