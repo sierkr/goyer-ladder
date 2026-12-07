@@ -1,5 +1,6 @@
 // ============================================================
-//  De partij via de server — automatische tests (v6.7.0, stap 1b; v6.8.0, stap 2a)
+//  De partij via de server — automatische tests (v6.7.0, stap 1b; v6.8.0, stap 2a;
+//  v6.10.0, stap 4a; v6.12.0, stap 4b)
 // ============================================================
 //  Sinds 6.7.0 schrijft alleen de server het partijblad, de lopende lijst en
 //  de uitslagenlijst. Dit legt twee dingen vast die zonder emulator te meten
@@ -106,6 +107,47 @@ module.exports = (async () => {
     if (lichaam) check(`${naam} schrijft niet zelf`, schrijf.test(lichaam), false);
   }
   check('de snapshot-terugval in de app is weg', /_slaSnapshotClientOp/.test(lees('js/beheer.js')), false);
+
+  console.log('\n══ v6.12.0: SPELERS, ACCOUNTS EN REGISTREREN SCHRIJVEN NIET MEER ZELF ══\n');
+  // Route stap 4b. In hun eigen code mag geen schrijfactie meer staan, en de
+  // app maakt geen inlogaccounts meer (geen tweede Firebase-verbinding).
+  const spelersbeheer = [['js/admin.js', 'verwijderGastProfiel'], ['js/admin.js', 'voegAccountToeAlsSpeler'],
+    ['js/admin.js', 'saveNewPlayer'], ['js/admin.js', 'saveEditPlayer'], ['js/admin.js', 'removePlayer'],
+    ['js/admin.js', 'saveEditUser'], ['js/admin.js', 'saveNewUser'], ['js/admin.js', 'removeUser'],
+    ['js/admin.js', 'slaInitieelWachtwoordOp'], ['js/admin.js', 'kiesUiStijl'],
+    ['js/auth.js', 'genereerInviteLink'], ['js/auth.js', 'registreerSpeler']];
+  const maakInlog = /createUser|initializeApp|firebase-app\.js/;
+  for (const [f, naam] of spelersbeheer) {
+    const m = lees(f).match(new RegExp(`^(?:export )?async function ${naam}\\([\\s\\S]*?\\n\\}`, 'm'));
+    const lichaam = m ? m[0].split('\n').filter(r => !r.trim().startsWith('//')).join('\n') : null;
+    check(`${naam} bestaat`, !!lichaam, true);
+    if (lichaam) {
+      check(`${naam} schrijft niet zelf`, schrijf.test(lichaam), false);
+      check(`${naam} maakt geen inlogaccount`, maakInlog.test(lichaam), false);
+    }
+  }
+  const codeZonderCommentaar = (f) => lees(f).split('\n').filter(r => !r.trim().startsWith('//')).join('\n');
+  check('admin.js maakt nergens meer een inlogaccount', /createUser/.test(codeZonderCommentaar('js/admin.js')), false);
+  check('auth.js maakt nergens meer een inlogaccount', /createUserWithEmailAndPassword\s*\(/.test(codeZonderCommentaar('js/auth.js')), false);
+
+  console.log('\n══ v6.12.0: INLOGNAAM, HANDICAP, ROLLEN EN STIJLEN — APP EN SERVER GELIJK ══\n');
+  const srv = lees('functions/index.js');
+  const appEmail = knipFunctie(lees('js/config.js'), 'genereerEmail');
+  const srvEmail = knipFunctie(srv, 'genereerEmail');
+  check('genereerEmail staat op de server', !!srvEmail, true);
+  check('genereerEmail: app en server letterlijk gelijk', appEmail, srvEmail);
+  const waarde = (bron, naam) => (bron.match(new RegExp(`const ${naam}\\s*=\\s*([^;]+);`)) || [])[1]?.trim();
+  check('EMAIL_SUFFIX gelijk', waarde(srv, 'EMAIL_SUFFIX'), waarde(lees('js/config.js'), 'EMAIL_SUFFIX'));
+  check('DEFAULT_HCP gelijk', waarde(srv, 'DEFAULT_HCP'), waarde(lees('js/config.js'), 'DEFAULT_HCP'));
+  const lijst = (t) => JSON.parse((t || '[]').replace(/'/g, '"'));
+  const stijlNamen = Object.keys(new Function('return ' + waarde(lees('js/admin.js'), 'STIJLNAAM'))());
+  check('de stijlen op de server = de stijlen in Beheer', lijst(waarde(srv, 'STIJLEN')), stijlNamen);
+  const html = lees('index.html');
+  for (const id of ['new-user-rol', 'edit-user-rol', 'edit-player-rol']) {
+    const sel = html.match(new RegExp(`id="${id}"[\\s\\S]*?</select>`));
+    const opties = sel ? [...sel[0].matchAll(/value="([a-z]+)"/g)].map(m => m[1]) : null;
+    check(`rollen in ${id} = rollen op de server`, opties, lijst(waarde(srv, 'ROLLEN')));
+  }
 
   return staat;
 })();

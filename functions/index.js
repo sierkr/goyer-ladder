@@ -2513,35 +2513,27 @@ function _uidLijst(v) {
     : [];
 }
 
-/**
- * wijzigLadderLeden — v6.8.0. Input: { ladderId, isTest, erbij: [uid], eraf: [uid], viaUitnodiging }
- * Nieuwe leden onderaan met tellers op 0; van vertrekkers de stand weg en hun
- * lopende partijen geannuleerd (blad bewaard); de leden opnieuw 1..N.
- * Mag: de coördinator, of een nieuw lid dat ZICHZELF toevoegt met een geldige
- * uitnodiging (registreren).
- */
-exports.wijzigLadderLeden = onCall(
-  { region: 'europe-west1' },
-  async (request) => {
-    const { auth, data, ladderId, fs, isCoord, ladderRef } = await _partijContext(request);
-    const erbij = _uidLijst(data?.erbij), eraf = _uidLijst(data?.eraf);
-    if (!erbij.length && !eraf.length) return { success: true, erbij: 0, eraf: 0 };
-    if (erbij.some(u => eraf.includes(u))) throw new HttpsError('invalid-argument', 'Een speler kan niet tegelijk erbij en eraf.');
-    if (!isCoord) {
-      const zelf = data?.viaUitnodiging === true && eraf.length === 0 && erbij.length === 1 && erbij[0] === auth.uid;
-      if (!zelf) throw new HttpsError('permission-denied', 'Alleen een coördinator of beheerder mag dit doen.');
-      const inv = await fs.collection('ladder').doc('invite_' + ladderId).get();
-      const d = inv.exists ? (inv.data() || {}) : null;
-      const geldig = d && Number(d.verloopt) > Date.now() && (d.maxGebruik == null || (Number(d.gebruik) || 0) < Number(d.maxGebruik));
-      if (!geldig) throw new HttpsError('permission-denied', 'De uitnodiging is verlopen of opgebruikt.');
-    }
-    // Alleen bestaande spelers (een profiel) kunnen erbij.
-    const profielen = await Promise.all(erbij.map(u => fs.collection('spelers').doc(u).get()));
-    if (profielen.some(x => !x.exists)) throw new HttpsError('failed-precondition', 'Onbekende speler: er is geen profiel.');
-
-    const res = await fs.runTransaction(async (tx) => {
-      const [lSnap, sSnap] = await Promise.all([tx.get(ladderRef), tx.get(ladderRef.collection('standen'))]);
+// v6.12.0 (route stap 4b): het lid-worden en vertrekken als bouwsteen, zodat
+// het aan- en uitvinken in Beheer, een nieuwe speler, een speler verwijderen en
+// registreren met een uitnodiging precies dezelfde weg gaan (één transactie,
+// met logboek). Letterlijk uit wijzigLadderLeden gehaald.
+function _uitnodigingGeldig(snap, token) {
+  const d = snap && snap.exists ? (snap.data() || {}) : null;
+  if (!d) return false;
+  if (token !== undefined && (typeof token !== 'string' || !token || d.token !== token)) return false;
+  return Number(d.verloopt) > Date.now() && (d.maxGebruik == null || (Number(d.gebruik) || 0) < Number(d.maxGebruik));
+}
+async function _wijzigLeden(fs, ladderRef, ladderId, door, erbij, eraf, { uitnodiging = null } = {}) {
+  return fs.runTransaction(async (tx) => {
+      const [lSnap, sSnap, iSnap] = await Promise.all([tx.get(ladderRef), tx.get(ladderRef.collection('standen')),
+        uitnodiging ? tx.get(uitnodiging.ref) : Promise.resolve(null)]);
       if (!lSnap.exists) throw new HttpsError('not-found', 'Ladder niet gevonden.');
+      // v6.12.0: bij registreren de uitnodiging in dezelfde transactie
+      // controleren en de teller ophogen, zodat twee tegelijk er niet samen
+      // één te veel doorheen komen.
+      if (uitnodiging && !_uitnodigingGeldig(iSnap, uitnodiging.token)) {
+        throw new HttpsError('permission-denied', 'De uitnodiging is verlopen of opgebruikt.');
+      }
       const ladderT = lSnap.data() || {};
       const oud = (ladderT.spelerIds || []).filter(id => typeof id === 'string');
       const echtErbij = erbij.filter(u => !oud.includes(u));
@@ -2568,13 +2560,14 @@ exports.wijzigLadderLeden = onCall(
         const { scores: _w, ...meta } = x;
         tx.set(ladderRef.collection('partijen').doc(x.partijId), {
           ...(b.exists ? {} : { ...meta, ladderId }),
-          status: 'geannuleerd', geannuleerdOp: nu, geannuleerdDoor: auth.uid, reden: 'speler uit de ladder',
+          status: 'geannuleerd', geannuleerdOp: nu, geannuleerdDoor: door, reden: 'speler uit de ladder',
         }, { merge: true });
       });
       _logGebeurtenis(tx, ladderRef, ladderT, {
-        soort: 'leden', door: auth.uid, erbij: echtErbij, eraf: echtEraf,
+        soort: 'leden', door, erbij: echtErbij, eraf: echtEraf,
         geannuleerd: teAnnuleren.map(x => x.partijId), stand: _standRegels(volgorde, standen, echtErbij),
       });
+      if (uitnodiging) tx.update(uitnodiging.ref, { gebruik: FieldValue.increment(1) });
       tx.update(ladderRef, {
         spelerIds: [...blijvers, ...echtErbij],
         ...(teAnnuleren.length ? { actievePartijen: lopend.filter(x => !teAnnuleren.includes(x)) } : {}),
@@ -2582,6 +2575,33 @@ exports.wijzigLadderLeden = onCall(
       });
       return { erbij: echtErbij.length, eraf: echtEraf.length, geannuleerd: teAnnuleren.length };
     });
+}
+
+/**
+ * wijzigLadderLeden — v6.8.0. Input: { ladderId, isTest, erbij: [uid], eraf: [uid], viaUitnodiging }
+ * Nieuwe leden onderaan met tellers op 0; van vertrekkers de stand weg en hun
+ * lopende partijen geannuleerd (blad bewaard); de leden opnieuw 1..N.
+ * Mag: de coördinator, of een nieuw lid dat ZICHZELF toevoegt met een geldige
+ * uitnodiging (registreren).
+ */
+exports.wijzigLadderLeden = onCall(
+  { region: 'europe-west1' },
+  async (request) => {
+    const { auth, data, ladderId, fs, isCoord, ladderRef } = await _partijContext(request);
+    const erbij = _uidLijst(data?.erbij), eraf = _uidLijst(data?.eraf);
+    if (!erbij.length && !eraf.length) return { success: true, erbij: 0, eraf: 0 };
+    if (erbij.some(u => eraf.includes(u))) throw new HttpsError('invalid-argument', 'Een speler kan niet tegelijk erbij en eraf.');
+    if (!isCoord) {
+      const zelf = data?.viaUitnodiging === true && eraf.length === 0 && erbij.length === 1 && erbij[0] === auth.uid;
+      if (!zelf) throw new HttpsError('permission-denied', 'Alleen een coördinator of beheerder mag dit doen.');
+      const inv = await fs.collection('ladder').doc('invite_' + ladderId).get();
+      if (!_uitnodigingGeldig(inv)) throw new HttpsError('permission-denied', 'De uitnodiging is verlopen of opgebruikt.');
+    }
+    // Alleen bestaande spelers (een profiel) kunnen erbij.
+    const profielen = await Promise.all(erbij.map(u => fs.collection('spelers').doc(u).get()));
+    if (profielen.some(x => !x.exists)) throw new HttpsError('failed-precondition', 'Onbekende speler: er is geen profiel.');
+
+    const res = await _wijzigLeden(fs, ladderRef, ladderId, auth.uid, erbij, eraf);
     return { success: true, ...res };
   }
 );
@@ -4760,5 +4780,335 @@ Antwoord ALLEEN met de JSON array, geen uitleg, geen markdown:
       console.error('scanScorekaart fout:', e);
       throw new HttpsError('internal', 'Scan mislukt: ' + e.message);
     }
+  }
+);
+
+// ============================================================
+//  v6.12.0 (route stap 4b) — SPELERS, ACCOUNTS EN REGISTREREN
+// ------------------------------------------------------------
+//  Tot nu schreef de app profielen, de clubinstellingen en de uitnodiging
+//  zelf, en maakte hij inlogaccounts via een tweede Firebase-verbinding in de
+//  app. Nu doet de server dat. Wie wat mag blijft zoals de regels het
+//  toelaten: profielen de beheerder; een toernooigast opruimen ook de
+//  coördinator en de toernooileider; een uitnodiging de coördinator.
+//
+//  Gemeten op 6.11.0 met de regels aan: registreren via een uitnodigingslink
+//  mislukte ("password must be string"). Een nieuwkomer mag het
+//  beginwachtwoord (ladder/config) niet lezen. Hier leest de server het zelf.
+// ============================================================
+const EMAIL_SUFFIX = '@MPladder.stb';
+const DEFAULT_HCP  = 10;
+const ROLLEN  = ['speler', 'coordinator', 'toernooileider', 'beheerder'];
+const STIJLEN = ['club', 'matchcheck', 'papier'];
+
+// Letterlijk gelijk aan genereerEmail in js/config.js (rekentest).
+function genereerEmail(voornaam, achternaam) {
+  const clean = (s) => (s || '').toLowerCase().replace(/\s+/g, '');
+  return `${clean(voornaam)}.${clean(achternaam)}${EMAIL_SUFFIX}`;
+}
+
+const _tekst = (v, max = 80) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
+const _isDocId = (v) => typeof v === 'string' && v.length > 0 && v.length <= 200 && !v.includes('/');
+function _hcpOfFout(v) {
+  const hcp = Math.round(Number(v));
+  if (v === null || v === '' || !Number.isFinite(hcp) || hcp < -10 || hcp > 54) {
+    throw new HttpsError('invalid-argument', 'Ongeldige handicap.');
+  }
+  return hcp;
+}
+function _ladderIdLijst(v) {
+  return Array.isArray(v) ? [...new Set(v.filter(x => _isDocId(x) && x.length <= 140))] : [];
+}
+async function _ingelogdContext(request) {
+  weigerPinSessie(request);
+  weigerRondeSessie(request);
+  const { auth, data } = request;
+  if (!auth?.uid) throw new HttpsError('unauthenticated', 'Je moet ingelogd zijn.');
+  const isTest = data?.isTest === true;
+  return { auth, data, isTest, fs: fsVoor(isTest) };
+}
+// Een speler in de gekozen ladders: dezelfde bouwsteen als Beheer › Spelers.
+async function _zetInLadders(fs, ladderIds, uid, door) {
+  let ladders = 0; const mislukt = [];
+  for (const id of ladderIds) {
+    try {
+      const r = await _wijzigLeden(fs, fs.collection('ladders').doc(id), id, door, [uid], []);
+      ladders += r.erbij || 0;
+    } catch (e) { mislukt.push(id); console.error('in de ladder zetten mislukt:', id, e.message); }
+  }
+  return { ladders, mislukt };
+}
+async function _maakInlog(email, wachtwoord, bezetTekst) {
+  try { return (await getAuth().createUser({ email, password: wachtwoord })).uid; }
+  catch (e) {
+    if (e?.code === 'auth/email-already-exists') throw new HttpsError('already-exists', bezetTekst);
+    if (e?.code === 'auth/invalid-email') throw new HttpsError('invalid-argument', 'Ongeldig e-mailadres: ' + email);
+    if (e?.code === 'auth/invalid-password') throw new HttpsError('invalid-argument', 'Het wachtwoord moet minimaal 6 tekens zijn.');
+    throw new HttpsError('internal', 'Account aanmaken mislukt: ' + e.message);
+  }
+}
+
+/**
+ * maakSpeler — v6.12.0. Beheerder. Eén opdracht voor de twee vensters in Beheer:
+ *  - vorm 'speler' (Speler toevoegen): { voornaam, achternaam, hcp, ladderIds }.
+ *    Inlognaam uit de naam, het beginwachtwoord uit ladder/config, eersteLogin.
+ *  - vorm 'account' (Account toevoegen): { email, wachtwoord, rol, ladderIds }.
+ * Volgorde: inlogaccount, profiel, dan de ladders (met logboek).
+ * Niet in de testomgeving: het inlogaccount is gedeeld met live.
+ */
+exports.maakSpeler = onCall(
+  { region: 'europe-west1' },
+  async (request) => {
+    const { auth, data, isTest, fs } = await _ingelogdContext(request);
+    if (isTest) {
+      throw new HttpsError('failed-precondition',
+        'Spelers aanmaken kan niet in de testomgeving: het inlogaccount is gedeeld met live.');
+    }
+    await _eisBeheerder(fs, auth.uid);
+    const ladderIds = _ladderIdLijst(data?.ladderIds);
+    const alsAccount = data?.vorm === 'account';
+    let email, wachtwoord, profiel;
+    if (alsAccount) {
+      email = _tekst(data?.email, 200).toLowerCase();
+      wachtwoord = typeof data?.wachtwoord === 'string' ? data.wachtwoord : '';
+      if (!email.includes('@')) throw new HttpsError('invalid-argument', 'Voer een geldig e-mailadres in.');
+      if (wachtwoord.length < 6) throw new HttpsError('invalid-argument', 'Wachtwoord minimaal 6 tekens.');
+      if (!ROLLEN.includes(data?.rol)) throw new HttpsError('invalid-argument', 'Onbekende rol.');
+      profiel = { naam: email.split('@')[0].replace(/[^a-z0-9 ]/g, ''), email, rol: data.rol, hcp: 0 };
+    } else {
+      const voornaam = _tekst(data?.voornaam), achternaam = _tekst(data?.achternaam);
+      if (!voornaam) throw new HttpsError('invalid-argument', 'Voer een voornaam in.');
+      if (!achternaam) throw new HttpsError('invalid-argument', 'Voer een achternaam in.');
+      const hcp = (data?.hcp === undefined || data?.hcp === null) ? DEFAULT_HCP : _hcpOfFout(data.hcp);
+      email = genereerEmail(voornaam, achternaam);
+      wachtwoord = await getInitieelWachtwoord(isTest);
+      profiel = { naam: `${voornaam} ${achternaam}`, email, rol: 'speler', hcp, eersteLogin: true };
+    }
+    const bestaand = await fs.collection('spelers').where('email', '==', email).limit(1).get();
+    if (!bestaand.empty) throw new HttpsError('already-exists', 'Deze naam (e-mail) is al in gebruik.');
+    const uid = await _maakInlog(email, wachtwoord, alsAccount
+      ? 'Dit e-mailadres is al in gebruik.'
+      : 'Er bestaat al een inlogaccount met deze naam. Verwijder het eerst in Firebase Console → Authentication.');
+    await fs.collection('spelers').doc(uid).set({ uid, ...profiel });
+    const r = await _zetInLadders(fs, ladderIds, uid, auth.uid);
+    return { success: true, uid, email, naam: profiel.naam, ...(alsAccount ? {} : { wachtwoord }), ...r };
+  }
+);
+
+/**
+ * wijzigSpeler — v6.12.0. Beheerder. Input: { uid, naam?, rol?, hcp?, isTest }.
+ * Alleen de meegegeven velden. De handicap gaat ook naar de standregels van
+ * de ladders waar de speler in staat (alleen het veld hcp), zoals de app deed.
+ */
+exports.wijzigSpeler = onCall(
+  { region: 'europe-west1' },
+  async (request) => {
+    const { auth, data, fs } = await _ingelogdContext(request);
+    await _eisBeheerder(fs, auth.uid);
+    const uid = data?.uid;
+    if (!_isDocId(uid)) throw new HttpsError('invalid-argument', 'uid ontbreekt.');
+    const ref = fs.collection('spelers').doc(uid);
+    const snap = await ref.get();
+    if (!snap.exists) throw new HttpsError('not-found', 'Speler niet gevonden.');
+    const velden = {};
+    if (data?.naam !== undefined) {
+      const naam = _tekst(data.naam);
+      if (!naam) throw new HttpsError('invalid-argument', 'Voer een naam in.');
+      velden.naam = naam;
+    }
+    if (data?.rol !== undefined) {
+      if (!ROLLEN.includes(data.rol)) throw new HttpsError('invalid-argument', 'Onbekende rol.');
+      velden.rol = data.rol;
+    }
+    if (data?.hcp !== undefined) velden.hcp = _hcpOfFout(data.hcp);
+    if (!Object.keys(velden).length) return { success: true, gewijzigd: 0 };
+    await ref.update(velden);
+    if ('hcp' in velden) {
+      const ladders = await fs.collection('ladders').where('spelerIds', 'array-contains', uid).get();
+      for (const l of ladders.docs) {
+        const sRef = l.ref.collection('standen').doc(uid);
+        if ((await sRef.get()).exists) await sRef.set({ hcp: velden.hcp }, { merge: true });
+      }
+    }
+    return { success: true, gewijzigd: Object.keys(velden).length };
+  }
+);
+
+/**
+ * verwijderSpeler — v6.12.0. Beheerder. Input: { uid, isTest }.
+ * Eerst uit alle ladders (zelfde bouwsteen als Beheer: stand weg, lopende
+ * partijen geannuleerd, logboek), dan het profiel. Het inlogaccount blijft;
+ * dat haalt Sierk zelf weg. Jezelf verwijderen kan niet.
+ */
+exports.verwijderSpeler = onCall(
+  { region: 'europe-west1' },
+  async (request) => {
+    const { auth, data, fs } = await _ingelogdContext(request);
+    await _eisBeheerder(fs, auth.uid);
+    const uid = data?.uid;
+    if (!_isDocId(uid)) throw new HttpsError('invalid-argument', 'uid ontbreekt.');
+    if (uid === auth.uid) throw new HttpsError('failed-precondition', 'Je kunt jezelf niet verwijderen.');
+    const ref = fs.collection('spelers').doc(uid);
+    const snap = await ref.get();
+    const ladders = await fs.collection('ladders').where('spelerIds', 'array-contains', uid).get();
+    let uit = 0;
+    for (const l of ladders.docs) {
+      const r = await _wijzigLeden(fs, l.ref, l.id, auth.uid, [], [uid]);
+      uit += r.eraf || 0;
+    }
+    if (snap.exists) await ref.delete();
+    return { success: true, ladders: uit, naam: snap.exists ? (snap.data() || {}).naam || null : null };
+  }
+);
+
+/**
+ * ruimGastProfielOp — v6.12.0. Input: { uid, isTest }.
+ * Dezelfde drie grendels als in de app (v5.40.3): het profiel draagt zelf de
+ * gastvlag, de uid staat in geen enkele ladder, en de app vraagt het eerst.
+ * Mag: de beheerder; een toernooigast ook de coördinator en toernooileider.
+ * Daarna het profiel weg en, bij een toernooigast met e-mail, de inlog. Die
+ * inlog blijft staan als de andere database (test of live) nog een profiel
+ * met deze uid heeft: het inlogaccount is gedeeld.
+ */
+exports.ruimGastProfielOp = onCall(
+  { region: 'europe-west1' },
+  async (request) => {
+    const { auth, data, isTest, fs } = await _ingelogdContext(request);
+    const uid = data?.uid;
+    if (!_isDocId(uid)) throw new HttpsError('invalid-argument', 'uid ontbreekt.');
+    const caller = await fs.collection('spelers').doc(auth.uid).get();
+    const rol = caller.exists ? caller.data().rol : null;
+    const ref = fs.collection('spelers').doc(uid);
+    const snap = await ref.get();
+    if (!snap.exists) return { success: true, alWeg: true };
+    const d = snap.data() || {};
+    if (d.toernooiGast !== true && d.rondeGast !== true) {
+      throw new HttpsError('failed-precondition', 'Dit is geen gastaccount — er gebeurt niets.');
+    }
+    const mag = rol === 'beheerder'
+      || (d.toernooiGast === true && (rol === 'coordinator' || rol === 'toernooileider'));
+    if (!mag) throw new HttpsError('permission-denied', 'Alleen de beheerder mag dit gastaccount opruimen.');
+    const inLadder = await fs.collection('ladders').where('spelerIds', 'array-contains', uid).limit(1).get();
+    if (!inLadder.empty) throw new HttpsError('failed-precondition', 'Deze speler staat in een ladder — er gebeurt niets.');
+    await ref.delete();
+    let inlogWeg = false;
+    if (d.email) {
+      const elders = await fsVoor(!isTest).collection('spelers').doc(uid).get();
+      if (!elders.exists) {
+        try { await getAuth().deleteUser(uid); inlogWeg = true; }
+        catch (e) {
+          if (e?.code === 'auth/user-not-found') inlogWeg = true;
+          else console.warn('inlogaccount opruimen mislukt:', e?.code || e?.message);
+        }
+      }
+    }
+    return { success: true, inlogWeg };
+  }
+);
+
+/**
+ * zetClubInstelling — v6.12.0. Beheerder. Input: { initieelWachtwoord?, uiStijl?, isTest }.
+ * Alleen die velden in ladder/config.
+ */
+exports.zetClubInstelling = onCall(
+  { region: 'europe-west1' },
+  async (request) => {
+    const { auth, data, fs } = await _ingelogdContext(request);
+    await _eisBeheerder(fs, auth.uid);
+    const velden = {};
+    if (data?.initieelWachtwoord !== undefined) {
+      const w = typeof data.initieelWachtwoord === 'string' ? data.initieelWachtwoord.trim() : '';
+      // v5.12.5: Firebase weigert wachtwoorden onder de 6 tekens.
+      if (w.length < 6) throw new HttpsError('invalid-argument', 'Wachtwoord moet minimaal 6 tekens zijn.');
+      velden.initieelWachtwoord = w;
+    }
+    if (data?.uiStijl !== undefined) {
+      if (!STIJLEN.includes(data.uiStijl)) throw new HttpsError('invalid-argument', 'Onbekende stijl.');
+      velden.uiStijl = data.uiStijl;
+    }
+    if (!Object.keys(velden).length) throw new HttpsError('invalid-argument', 'Niets om op te slaan.');
+    await fs.collection('ladder').doc('config').set(velden, { merge: true });
+    return { success: true };
+  }
+);
+
+/**
+ * maakUitnodiging — v6.12.0. Coördinator. Input: { ladderId, isTest }.
+ * Een nieuwe uitnodiging voor de ladder (vervangt de vorige): 14 dagen
+ * geldig, hoogstens 10 registraties. De app maakt de link uit de code.
+ */
+exports.maakUitnodiging = onCall(
+  { region: 'europe-west1' },
+  async (request) => {
+    const { auth, data, fs } = await _ingelogdContext(request);
+    await _eisCoordinator(fs, auth.uid);
+    const ladderId = data?.ladderId;
+    if (!_isDocId(ladderId)) throw new HttpsError('invalid-argument', 'ladderId ontbreekt.');
+    const l = await fs.collection('ladders').doc(ladderId).get();
+    if (!l.exists) throw new HttpsError('not-found', 'Ladder niet gevonden.');
+    const token = crypto.randomBytes(12).toString('hex');
+    const verloopt = Date.now() + 14 * 24 * 60 * 60 * 1000;
+    const maxGebruik = 10;
+    const ladderNaam = (l.data() || {}).naam || ladderId;
+    await fs.collection('ladder').doc('invite_' + ladderId).set({
+      token, verloopt, ladderId, ladderNaam, aangemaakt: Date.now(), gebruik: 0, maxGebruik,
+    });
+    return { success: true, token, verloopt, maxGebruik, ladderNaam };
+  }
+);
+
+/**
+ * registreerViaUitnodiging — v6.12.0. ZONDER inlog. Input:
+ * { ladderId, token, voornaam, achternaam, akkoord: true, isTest }.
+ *  1. de uitnodiging controleren (code, datum, teller);
+ *  2. het inlogaccount (beginwachtwoord uit ladder/config) en het profiel
+ *     (eersteLogin, zodat hij bij de eerste inlog een eigen wachtwoord en
+ *     handicap kiest);
+ *  3. in één transactie: de uitnodiging opnieuw controleren, de teller op,
+ *     lid van de ladder (onderaan), een regel in het logboek.
+ * Geeft de inlognaam en het beginwachtwoord terug voor het welkomstscherm,
+ * zoals dat scherm altijd al deed.
+ */
+exports.registreerViaUitnodiging = onCall(
+  { region: 'europe-west1' },
+  async (request) => {
+    weigerPinSessie(request);
+    weigerRondeSessie(request);
+    const { data } = request;
+    const isTest = data?.isTest === true;
+    const fs = fsVoor(isTest);
+    const ladderId = data?.ladderId, token = data?.token;
+    if (!_isDocId(ladderId) || typeof token !== 'string' || !token) {
+      throw new HttpsError('invalid-argument', 'De uitnodigingslink is onvolledig.');
+    }
+    const voornaam = _tekst(data?.voornaam), achternaam = _tekst(data?.achternaam);
+    if (!voornaam) throw new HttpsError('invalid-argument', 'Vul je voornaam in.');
+    if (!achternaam) throw new HttpsError('invalid-argument', 'Vul je achternaam in.');
+    if (data?.akkoord !== true) throw new HttpsError('invalid-argument', 'Ga akkoord met de voorwaarden om verder te gaan.');
+
+    const invRef = fs.collection('ladder').doc('invite_' + ladderId);
+    if (!_uitnodigingGeldig(await invRef.get(), token)) {
+      throw new HttpsError('permission-denied',
+        'Deze uitnodigingslink is verlopen, opgebruikt of ongeldig. Vraag de beheerder om een nieuwe link.');
+    }
+    const ladderRef = fs.collection('ladders').doc(ladderId);
+    const lSnap = await ladderRef.get();
+    if (!lSnap.exists) throw new HttpsError('not-found', 'Deze ladder bestaat niet meer.');
+
+    const email = genereerEmail(voornaam, achternaam);
+    const wachtwoord = await getInitieelWachtwoord(isTest);
+    const uid = await _maakInlog(email, wachtwoord,
+      'Er is al een account met deze naam. Neem contact op met de beheerder.');
+    await fs.collection('spelers').doc(uid).set({
+      uid, naam: `${voornaam} ${achternaam}`, email, rol: 'speler', hcp: DEFAULT_HCP, eersteLogin: true,
+    });
+    let inLadder = true;
+    try {
+      await _wijzigLeden(fs, ladderRef, ladderId, uid, [uid], [], { uitnodiging: { ref: invRef, token } });
+    } catch (e) {
+      inLadder = false;
+      console.warn('registreren: lid worden mislukt, account is aangemaakt:', ladderId, e.message);
+    }
+    return { success: true, email, wachtwoord, ladderNaam: (lSnap.data() || {}).naam || ladderId, inLadder };
   }
 );

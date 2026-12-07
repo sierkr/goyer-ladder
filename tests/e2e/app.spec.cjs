@@ -2185,3 +2185,133 @@ test.describe('Robuust (v6.6.0)', () => {
     }
   }));
 });
+
+// ============================================================
+//  v6.12.0 (route stap 4b) — SPELERS, ACCOUNTS EN REGISTREREN
+// ------------------------------------------------------------
+//  Met echte klikken. REGISTREREN draait ook met de regels aan: een
+//  nieuwkomer is nog niet ingelogd en mag het beginwachtwoord
+//  (ladder/config) niet lezen.
+// ============================================================
+test.describe('Spelers en accounts (v6.12.0)', () => {
+  const { getAuth } = require('firebase-admin/auth');
+  const ruimAccountOp = async (email) => {
+    try {
+      const u = await getAuth().getUserByEmail(email);
+      await beheerDb.doc(`spelers/${u.uid}`).delete();
+      await getAuth().deleteUser(u.uid);
+    } catch (_) { /* bestond niet */ }
+  };
+
+  test('REGISTREREN: via een uitnodigingslink — account, profiel, lid van de ladder, teller +1', async ({ page }) => {
+    test.setTimeout(120000);
+    const L = 'regproef';
+    const email = 'rita.registreer@mpladder.stb';
+    await ruimAccountOp(email);
+    await beheerDb.doc(`ladders/${L}`).set({ naam: 'Registratieproef', spelerIds: [], uitslagen: [], actievePartijen: [],
+      config: { laagStijg: 4, laagZak: 2, hoogStijg: 1, hoogZak: 1 } });
+    await beheerDb.doc(`ladder/invite_${L}`).set({ token: 'proeftoken123', verloopt: Date.now() + 3600000, ladderId: L,
+      ladderNaam: 'Registratieproef', aangemaakt: Date.now(), gebruik: 0, maxGebruik: 5 });
+    try {
+      await page.goto(`/index.html?invite=proeftoken123&ladder=${L}`);
+      await expect(page.locator('#reg-voornaam')).toBeVisible({ timeout: 20000 });
+      await page.fill('#reg-voornaam', 'Rita');
+      await page.fill('#reg-achternaam', 'Registreer');
+      await page.check('#reg-akkoord');
+      await page.click('#registratie-scherm button:has-text("Registreren")');
+      await expect(page.locator('#reg-succes, #reg-fout').filter({ visible: true }), 'een antwoord op het scherm')
+        .toBeVisible({ timeout: 30000 });
+      await expect(page.locator('#reg-fout'), 'geen foutmelding').toBeHidden();
+      await expect(page.locator('#reg-succes')).toContainText('Registratieproef');
+      await expect(page.locator('#reg-succes')).toContainText('wachtwoord: ' + WACHTWOORD);
+      const uid = (await getAuth().getUserByEmail(email)).uid;
+      const profiel = (await beheerDb.doc(`spelers/${uid}`).get()).data() || {};
+      expect({ naam: profiel.naam, rol: profiel.rol, eersteLogin: profiel.eersteLogin, email: profiel.email },
+        'het profiel').toEqual({ naam: 'Rita Registreer', rol: 'speler', eersteLogin: true, email: 'rita.registreer@MPladder.stb' });
+      expect((await beheerDb.doc(`ladders/${L}`).get()).data().spelerIds, 'lid van de ladder').toEqual([uid]);
+      expect((await beheerDb.doc(`ladders/${L}/standen/${uid}`).get()).data()?.rank, 'onderaan (plek 1 van 1)').toBe(1);
+      await expect.poll(async () => (await beheerDb.doc(`ladder/invite_${L}`).get()).data().gebruik,
+        { timeout: 10000, message: 'de teller van de uitnodiging' }).toBe(1);
+    } finally {
+      await ruimAccountOp(email);
+      await beheerDb.recursiveDelete(beheerDb.doc(`ladders/${L}`));
+      await beheerDb.doc(`ladder/invite_${L}`).delete();
+    }
+  });
+
+  test('SPELERSBEHEER: speler toevoegen, bewerken en verwijderen, beginwachtwoord en clubstijl — via de server', async ({ page }) => alsBeheerder(async () => {
+    test.setTimeout(180000);
+    page.on('dialog', d => d.accept());
+    const email = 'kees.proefnieuw@mpladder.stb';
+    await ruimAccountOp(email);
+    const mp = async () => (await beheerDb.doc('ladders/mp').get()).data() || {};
+    const configVoor = (await beheerDb.doc('ladder/config').get()).data() || {};
+    let uid = null;
+    try {
+      await inloggen(page, 'coord');
+      await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+      await page.click('#nav-admin-btn');
+
+      // ── Toevoegen (venster "+ Speler", handmatig), in MP ──
+      await page.click('#admin-sectie-spelers button:has-text("+ Speler")');
+      await expect(page.locator('#modal-add-player')).toHaveClass(/open/, { timeout: 15000 });
+      await page.click('#modal-add-player button:has-text("Handmatig toevoegen")');
+      await page.fill('#new-player-voornaam', 'Kees');
+      await page.fill('#new-player-achternaam', 'Proefnieuw');
+      await page.fill('#new-player-hcp', '17');
+      await page.locator('#new-player-ladders input[type=checkbox][value="mp"]').check();
+      await page.click('#add-player-save-btn');
+      await expect(page.locator('#modal-credentials'), 'de inloggegevens om door te geven').toBeVisible({ timeout: 30000 });
+      await expect(page.locator('#modal-credentials')).toContainText('kees.proefnieuw');
+      await expect(page.locator('#modal-credentials')).toContainText(WACHTWOORD);
+      uid = (await getAuth().getUserByEmail(email)).uid;
+      const profiel = (await beheerDb.doc(`spelers/${uid}`).get()).data() || {};
+      expect([profiel.naam, profiel.hcp, profiel.rol, profiel.eersteLogin], 'het profiel').toEqual(['Kees Proefnieuw', 17, 'speler', true]);
+      const leden = (await mp()).spelerIds || [];
+      expect(leden.at(-1), 'onderaan in MP').toBe(uid);
+      expect((await beheerDb.doc(`ladders/mp/standen/${uid}`).get()).data()?.rank, 'plek = aantal leden').toBe(leden.length);
+      await page.click('#modal-credentials button:has-text("Sluiten")');
+      await page.click('#admin-sectie-spelers .card-header h2');
+
+      // ── Bewerken ──
+      const rij = page.locator('#admin-player-list > .admin-row', { hasText: 'Kees Proefnieuw' });
+      await expect(rij).toBeVisible({ timeout: 20000 });
+      await rij.locator('button[title="Bewerken"]').click();
+      await expect(page.locator('#modal-edit-player')).toHaveClass(/open/, { timeout: 15000 });
+      await page.fill('#edit-player-name', 'Kees Proef');
+      await page.fill('#edit-player-hcp', '12');
+      await page.click('#modal-edit-player button:has-text("Opslaan")');
+      await expect.poll(async () => { const d = (await beheerDb.doc(`spelers/${uid}`).get()).data() || {}; return [d.naam, d.hcp]; },
+        { timeout: 20000, message: 'naam en handicap bewaard' }).toEqual(['Kees Proef', 12]);
+      expect((await beheerDb.doc(`ladders/mp/standen/${uid}`).get()).data()?.hcp, 'handicap ook in de standregel').toBe(12);
+
+      // ── Verwijderen ──
+      const rij2 = page.locator('#admin-player-list > .admin-row', { hasText: 'Kees Proef' });
+      await expect(rij2).toBeVisible({ timeout: 20000 });
+      await rij2.locator('button[title="Verwijderen"]').click();
+      await expect.poll(async () => (await beheerDb.doc(`spelers/${uid}`).get()).exists,
+        { timeout: 20000, message: 'het profiel is weg' }).toBe(false);
+      expect((await mp()).spelerIds.includes(uid), 'niet meer in MP').toBe(false);
+      expect((await beheerDb.doc(`ladders/mp/standen/${uid}`).get()).exists, 'stand weg').toBe(false);
+
+      // ── Beginwachtwoord en clubstijl ──
+      await page.click('#admin-sectie-wachtwoord .card-header');
+      await page.click('#admin-sectie-wachtwoord button:has-text("Wachtwoord wijzigen")');
+      await page.fill('#admin-nieuw-wachtwoord', 'proef789');
+      await page.click('#admin-sectie-wachtwoord button:has-text("Opslaan")');
+      await expect.poll(async () => (await beheerDb.doc('ladder/config').get()).data()?.initieelWachtwoord,
+        { timeout: 20000, message: 'het beginwachtwoord' }).toBe('proef789');
+      await page.click('#admin-sectie-uistijl .card-header');
+      await page.click('#admin-sectie-uistijl button[data-stijl="papier"]');
+      await expect.poll(async () => (await beheerDb.doc('ladder/config').get()).data()?.uiStijl,
+        { timeout: 20000, message: 'de clubstijl' }).toBe('papier');
+    } finally {
+      await ruimAccountOp(email);
+      if (uid) {
+        await beheerDb.doc('ladders/mp').update({ spelerIds: FieldValue.arrayRemove(uid) }).catch(() => {});
+        await beheerDb.doc(`ladders/mp/standen/${uid}`).delete().catch(() => {});
+      }
+      await beheerDb.doc('ladder/config').set(configVoor);
+    }
+  }));
+});
