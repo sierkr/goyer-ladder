@@ -1636,6 +1636,64 @@ test.describe.serial('Spelvormen', () => {
   });
 
   // ============================================================
+  //  v6.11.0 (route stap 3a) — SEIZOEN DOORREKENEN, MET ECHTE KLIKKEN
+  // ------------------------------------------------------------
+  //  Een eigen proefladder met een beginstand in het logboek en twee
+  //  uitslagen. De beheerder laat de tweede niet meetellen, ziet eerst "Bij
+  //  bevestigen" en pas na Bevestigen verandert de stand.
+  // ============================================================
+  test('SEIZOEN DOORREKENEN: beginstand goedkeuren, een uitslag niet laten meetellen, eerst Bij bevestigen', async ({ page }) => alsBeheerder(async () => {
+    test.setTimeout(180000);
+    page.on('dialog', d => d.accept());
+    const uidVan = async naam => (await beheerDb.collection('spelers').where('naam', '==', naam).get()).docs[0].id;
+    const anna = await uidVan('Anna Speler'), bram = await uidVan('Bram Speler'), cees = await uidVan('Cees Speler');
+    const L = 'doorrekenproef';
+    const start = Date.now() - 3600000;
+    await beheerDb.doc(`ladders/${L}`).set({ naam: 'Doorrekenproef', spelerIds: [anna, bram, cees], actievePartijen: [], standVersie: 1,
+      seizoen: { naam: 'Proef', start },
+      config: { laagStijg: 4, laagZak: 2, hoogStijg: 1, hoogZak: 1, inactiviteitAan: false, frequentieBonusAan: false, diversiteitsBonusAan: false, zonderPartijenOnderaan: false },
+      uitslagen: [
+        { partijId: 'pb', scoreTs: start + 2000, datum: '7-12-2026', spelers: ['Cees Speler', 'Anna Speler'], spelerUids: [cees, anna],
+          matchups: [{ a: 'Cees Speler', b: 'Anna Speler', winnaar: 'Cees Speler' }], matchupUids: [{ a: cees, b: anna, winnaar: cees }] },
+        { partijId: 'pa', scoreTs: start + 1000, datum: '7-12-2026', spelers: ['Bram Speler', 'Anna Speler'], spelerUids: [bram, anna],
+          matchups: [{ a: 'Bram Speler', b: 'Anna Speler', winnaar: 'Bram Speler' }], matchupUids: [{ a: bram, b: anna, winnaar: bram }] },
+      ] });
+    await beheerDb.doc(`ladders/${L}/gebeurtenissen/g1`).set({ nr: 1, op: start, soort: 'seizoen',
+      stand: [{ uid: anna, rank: 1, partijen: 0, gewonnen: 0 }, { uid: bram, rank: 2, partijen: 0, gewonnen: 0 }, { uid: cees, rank: 3, partijen: 0, gewonnen: 0 }] });
+    for (const [uid, r] of [[anna, 1], [bram, 2], [cees, 3]]) await beheerDb.doc(`ladders/${L}/standen/${uid}`).set({ rank: r, partijen: 0, gewonnen: 0 });
+    const stand = async () => Object.fromEntries((await beheerDb.collection(`ladders/${L}/standen`).get()).docs.map(d => [d.id, d.data().rank]));
+    try {
+      await inloggen(page, 'coord');
+      await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+      await page.click('#nav-admin-btn');
+      await page.click('#admin-sectie-ladders .card-header');
+      const rij = page.locator('#admin-ladders-list .admin-row', { hasText: 'Doorrekenproef' });
+      await expect(rij).toBeVisible({ timeout: 20000 });
+      await rij.locator('button:has-text("Beheren")').click();
+      await page.click('#ladder-beheren-knoppen button:has-text("Seizoen doorrekenen")');
+      await expect(page.locator('#modal-seizoen-doorrekenen')).toHaveClass(/open/, { timeout: 15000 });
+      await expect(page.locator('#sd-inhoud')).toContainText('Gevonden in: logboek (nieuw seizoen)', { timeout: 20000 });
+      await expect(page.locator('#sd-knop'), 'zonder "beginstand klopt" kan het niet').toBeDisabled();
+      await page.check('#sd-begin-klopt');
+      await page.locator('[data-sd-telt="1"]').uncheck();   // de tweede (Cees–Anna) telt niet mee
+      await page.click('#sd-knop');
+      await expect(page.locator('#sd-gevolg')).toContainText('Bij bevestigen', { timeout: 20000 });
+      expect(await stand(), 'het voorbeeld verandert niets').toEqual({ [anna]: 1, [bram]: 2, [cees]: 3 });
+      await expect(page.locator('#sd-knop')).toHaveText('Bevestigen');
+      await page.click('#sd-knop');
+      await expect(page.locator('#modal-seizoen-doorrekenen')).not.toHaveClass(/open/, { timeout: 20000 });
+      expect(await stand(), 'alleen Bram–Anna telt: Bram 1, Cees 2, Anna 3').toEqual({ [bram]: 1, [cees]: 2, [anna]: 3 });
+      const lijst = (await beheerDb.doc(`ladders/${L}`).get()).data()?.uitslagen || [];
+      expect(lijst.find(u => u.partijId === 'pb')?.teltMee, 'Cees–Anna staat op "telt niet mee"').toBe(false);
+      expect((await beheerDb.collection(`ladders/${L}/gebeurtenissen`).where('soort', '==', 'doorgerekend').get()).size).toBe(1);
+    } finally {
+      await beheerDb.recursiveDelete(beheerDb.doc(`ladders/${L}`));
+      const sn = await beheerDb.collection('snapshots').where('ladderId', '==', L).get();
+      for (const d of sn.docs) await d.ref.delete();
+    }
+  }));
+
+  // ============================================================
   //  v6.5.7 (punt B en C) — TERUGZETTEN: EERST ZIEN WIE ER VERSCHUIFT
   // ------------------------------------------------------------
   //  Sierk, 5 dec 2026: "wat heb ik aan snapshots als die niet werken". Hij
@@ -1883,14 +1941,15 @@ test.describe('Ladders beheren', () => {
       await open('mp');
       await expect(page.locator('#ladder-beheren-titel')).toHaveText('MP');
       expect(await page.locator('#ladder-beheren-knoppen button').allTextContents(), 'MP: geen verwijderen')
-        .toEqual(['Spelers', 'Instellingen', 'Nieuw seizoen']);
+        .toEqual(['Spelers', 'Instellingen', 'Nieuw seizoen', 'Seizoen doorrekenen']);   // v6.11.0
       await page.click('#modal-ladder-beheren button:has-text("Sluiten")');
       await expect(venster).not.toHaveClass(/open/);
 
-      // Een andere ladder: alle vier, en elke knop opent het juiste venster.
+      // Een andere ladder: alle vijf (v6.11.0: Seizoen doorrekenen erbij), en
+      // elke knop opent het juiste venster.
       await open(LADDER);
       expect(await page.locator('#ladder-beheren-knoppen button').allTextContents())
-        .toEqual(['Spelers', 'Instellingen', 'Nieuw seizoen', 'Ladder verwijderen']);
+        .toEqual(['Spelers', 'Instellingen', 'Nieuw seizoen', 'Seizoen doorrekenen', 'Ladder verwijderen']);
       await knop('Spelers').click();
       await expect(venster).not.toHaveClass(/open/);
       await expect(page.locator('#modal-ladder-spelers'), 'Spelers opent de spelerslijst').toHaveClass(/open/);

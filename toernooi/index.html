@@ -1877,6 +1877,19 @@
 
 <!-- Nieuw seizoen modal — v6.5.0: per ladder, met een keuze voor de beginstand
      en de nieuwe stand meteen als lijst. Zie js/archief.js. -->
+<!-- v6.11.0 (route stap 3a): het seizoen opnieuw doorrekenen -->
+<div class="modal-overlay" id="modal-seizoen-doorrekenen" style="align-items:center">
+  <div class="modal" style="border-radius:16px;max-height:90vh;overflow-y:auto">
+    <h3 id="sd-titel">Seizoen doorrekenen</h3>
+    <div id="sd-inhoud" style="font-size:13px"></div>
+    <div id="sd-gevolg" style="display:none;margin-top:12px;padding:10px 12px;border-radius:8px;background:var(--gold-pale);font-size:13px"></div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" style="flex:1" onclick="closeModal('modal-seizoen-doorrekenen')">Sluiten</button>
+      <button class="btn btn-primary" style="flex:2" id="sd-knop" onclick="seizoenDoorrekenenStap()">Doorrekenen</button>
+    </div>
+  </div>
+</div>
+
 <div class="modal-overlay" id="modal-nieuw-seizoen" style="align-items:center">
   <div class="modal" style="border-radius:16px;max-height:90vh;overflow-y:auto">
     <h3 id="seizoen-titel">Nieuw seizoen</h3>
