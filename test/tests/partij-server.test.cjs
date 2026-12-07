@@ -97,7 +97,8 @@ module.exports = (async () => {
   // eigen code mag geen schrijfactie meer staan.
   const ladderbeheer = [['js/archief.js', 'bevestigNieuwSeizoen'], ['js/archief.js', 'verwijderArchiefSeizoen'],
     ['js/beheer.js', 'maakNieuweLadder'], ['js/beheer.js', 'verschuifLadder'], ['js/beheer.js', 'verwijderLadder'],
-    ['js/beheer.js', 'slaSnapshotOp'], ['js/beheer.js', 'zetBackupTerug'], ['js/ladder.js', '_slaBetaaldOp']];
+    ['js/beheer.js', 'slaSnapshotOp'], ['js/beheer.js', 'zetBackupTerug'], ['js/ladder.js', '_slaBetaaldOp'],
+    ['js/beheer.js', 'seizoenDoorrekenenStap'], ['js/beheer.js', 'openSeizoenDoorrekenen']];   // v6.11.0
   for (const [f, naam] of ladderbeheer) {
     const m = lees(f).match(new RegExp(`^(?:export )?async function ${naam}\\([\\s\\S]*?\\n\\}`, 'm'));
     const lichaam = m ? m[0].split('\n').filter(r => !r.trim().startsWith('//')).join('\n') : null;

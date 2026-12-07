@@ -1404,6 +1404,132 @@ async function main() {
     R.check('v6.10.0 ladder weg: blad en narekenen', [(await db.doc('ladders/heren_1').get()).exists, (await db.doc('ladders/heren_1/narekenen/2026-12-07').get()).exists], [false, false]);
   }
 
+  // ══ v6.11.0 (route stap 3a): het seizoen opnieuw doorrekenen ══
+  // Bootst het seizoen MP van 5 dec 2026 na: de partij van Erik (daarna
+  // teruggedraaid), René–Han (door een teruggezette snapshot uit de stand), de
+  // correctie Erik–Leo, en Piet Hein. Met Sierks keuzes moet de stand precies
+  // uitkomen op een losse hertelling.
+  {
+    const probeer = async fn => { try { return await fn(); } catch (e) { return { fout: e.status || e.message, bericht: e.message }; } };
+    const N = { E: 'Erik', L: 'Leo', S: 'Simone', R: 'René', H: 'Han', P: 'Piet Hein', D: 'Richard', K: 'Kenneth' };
+    const U = Object.fromEntries(Object.keys(N).map(k => [k, `uid_seizoen_${k}_000000000000`]));
+    const T = Object.fromEntries(Object.keys(N).map(k => [k, null]));
+    await wisAlles();
+    await db.doc(`spelers/${BEHEERDER}`).set({ naam: 'Bea', rol: 'beheerder', hcp: 10 });
+    for (const k of Object.keys(N)) { await db.doc(`spelers/${U[k]}`).set({ naam: N[k], rol: 'speler', hcp: 10 }); T[k] = await tokenVoor(U[k]); }
+    const beginVolgorde = ['R', 'H', 'P', 'D', 'K', 'E', 'L', 'S'];
+    const start = Date.now() - 3600000;
+    await db.doc('ladder/archief').set({ seizoenen: [{ naam: 'Seizoen 2027', ladderId: 'mp', timestamp: start }] });
+    await db.doc('ladders/mp').set({ naam: 'MP', spelerIds: beginVolgorde.map(k => U[k]), uitslagen: [], actievePartijen: [],
+      config: { laagStijg: 4, laagZak: 2, hoogStijg: 1, hoogZak: 1, verliezerNaarWinnaar: false, drempel: 4,
+                inactiviteitAan: false, frequentieBonusAan: false, diversiteitsBonusAan: false, zonderPartijenOnderaan: true } });
+    for (const [i, k] of beginVolgorde.entries()) await db.doc(`ladders/mp/standen/${U[k]}`).set({ rank: i + 1, partijen: 0, gewonnen: 0 });
+    const P = (id, ks) => ({ partijId: id, ladderId: 'mp', baan: 'X', holes: HOLES.slice(0, 9),
+      spelers: ks.map(k => ({ uid: U[k], naam: N[k], hcp: 10, partijHcp: 10 })),
+      matchups: ks.flatMap((a, i) => ks.slice(i + 1).map(b => ({ id: `${a}${b}`, spelerA: { uid: U[a], naam: N[a] }, spelerB: { uid: U[b], naam: N[b] }, hcpOntvanger: U[b], hcpSlagen: 0 }))) });
+    const won = (a, b, w) => ({ spelerAUid: U[a], spelerBUid: U[b], winnaarUid: U[w] });
+    const wacht = () => new Promise(r => setTimeout(r, 30));
+    // 1. Erik–Leo–Simone, daarna teruggedraaid.
+    await roepAan('startLadderPartij', { ladderId: 'mp', partij: P('pz_erik', ['E', 'L', 'S']) }, T.E);
+    await roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'pz_erik', matchups: [won('E', 'L', 'L'), won('E', 'S', 'E'), won('L', 'S', 'L')] }, T.E);
+    await wacht();
+    await roepAan('draaiPartijTerug', { ladderId: 'mp', partijId: 'pz_erik' }, tokenBeh);
+    await wacht();
+    // 2. René–Han, en dan een snapshot van daarvóór terugzetten.
+    const snapVoor = await roepAan('maakLadderSnapshot', { ladderId: 'mp', label: 'proef vóór René' }, tokenBeh);
+    await roepAan('startLadderPartij', { ladderId: 'mp', partij: P('pz_rene', ['R', 'H']) }, T.R);
+    await roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'pz_rene', matchups: [won('R', 'H', 'R')], weergave: { scores: ['2 up'] } }, T.R);
+    await wacht();
+    await roepAan('herstelLadderSnapshot', { snapshotId: snapVoor.snapshotId }, tokenBeh);
+    await wacht();
+    // 3. De correctie Erik–Leo (Erik wint), 4. Piet Hein wint van Richard en Kenneth.
+    await roepAan('startLadderPartij', { ladderId: 'mp', partij: P('pz_corr', ['E', 'L']) }, T.E);
+    await roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'pz_corr', matchups: [won('E', 'L', 'E')] }, T.E);
+    await wacht();
+    await roepAan('startLadderPartij', { ladderId: 'mp', partij: { ...P('pz_piet', ['P', 'D', 'K']), matchups: [
+      { id: 'pd', spelerA: { uid: U.P, naam: N.P }, spelerB: { uid: U.D, naam: N.D }, hcpOntvanger: U.D, hcpSlagen: 0 },
+      { id: 'pk', spelerA: { uid: U.P, naam: N.P }, spelerB: { uid: U.K, naam: N.K }, hcpOntvanger: U.K, hcpSlagen: 0 }] } }, T.P);
+    await roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'pz_piet', matchups: [won('P', 'D', 'P'), won('P', 'K', 'P')] }, T.P);
+    await wacht();
+
+    // Overzicht.
+    R.check('v6.11.0 seizoen: een speler mag niet', (await probeer(() => roepAan('seizoenOverzicht', { ladderId: 'mp' }, T.E)))?.fout, 'PERMISSION_DENIED');
+    const ov = await roepAan('seizoenOverzicht', { ladderId: 'mp' }, tokenBeh);
+    R.check('v6.11.0 seizoen: beginstand gevonden vlak vóór de eerste partij', [ov?.bron, ov?.begin?.map(r => r.naam)],
+      ['de stand vlak vóór de eerste partij van het seizoen', beginVolgorde.map(k => N[k])]);
+    R.check('v6.11.0 seizoen: de vier uitslagen, Erik standaard niet meetellend (teruggedraaid)',
+      (ov?.uitslagen || []).map(u => `${u.partijId}:${u.telt}`), ['pz_erik:false', 'pz_rene:true', 'pz_corr:true', 'pz_piet:true']);
+    R.check('v6.11.0 seizoen: de teruggezette snapshot wordt overgeslagen', (ov?.overgeslagen || []).some(x => x.soort === 'snapshot'), true);
+
+    // Een losse hertelling van Sierks keuzes (zonder partijen onderaan uit).
+    const herteld = (() => {
+      let v = beginVolgorde.slice(); const t = Object.fromEntries(v.map(k => [k, { p: 0, g: 0 }]));
+      const zet = (w, l) => {
+        const n = v.length, wr = v.indexOf(w) + 1, lr = v.indexOf(l) + 1;
+        let nw, nl;
+        if (wr > lr) { nw = Math.max(1, wr - 4); nl = lr + 2; } else { nw = Math.max(1, wr - 1); nl = lr + 1; }
+        nw = Math.min(n, Math.max(1, nw)); nl = Math.min(n, Math.max(1, nl));
+        if (nw === nl) { if (nl < n) nl++; else if (nw > 1) nw--; }
+        const rest = v.filter(x => x !== w && x !== l); const uit = new Array(n);
+        uit[nw - 1] = w; uit[nl - 1] = l; let j = 0;
+        for (let i = 0; i < n; i++) if (!uit[i]) uit[i] = rest[j++];
+        v = uit; t[w].p++; t[l].p++; t[w].g++;
+      };
+      zet('L', 'E'); zet('E', 'S'); zet('L', 'S');   // Erik telt mee
+      zet('R', 'H');                                 // René–Han telt mee
+      zet('P', 'D'); zet('P', 'K');                  // Piet Hein
+      return v.map((k, i) => `${N[k]}:${i + 1}:${t[k].p}:${t[k].g}`);
+    })();
+    const keuzes = { pz_erik: { telt: true }, pz_rene: { telt: true }, pz_corr: { telt: false }, pz_piet: { telt: true } };
+    const vb = await roepAan('seizoenDoorrekenen', { ladderId: 'mp', keuzes, zonderPartijenOnderaan: false }, tokenBeh);
+    const alsTekst = (stand) => (stand || []).slice().sort((a, b) => a.nieuw - b.nieuw).map(r => `${r.naam}:${r.nieuw}:${r.partijen}:${r.gewonnen}`);
+    R.check('v6.11.0 seizoen: voorbeeld = losse hertelling', alsTekst(vb?.stand), herteld);
+    const standVoor = JSON.stringify((await db.collection('ladders/mp/standen').get()).docs.map(d => [d.id, d.data().rank]).sort());
+    R.check('v6.11.0 seizoen: het voorbeeld verandert niets', JSON.stringify((await db.collection('ladders/mp/standen').get()).docs.map(d => [d.id, d.data().rank]).sort()), standVoor);
+    R.check('v6.11.0 seizoen: verkeerde standVersie → geweigerd',
+      (await probeer(() => roepAan('seizoenDoorrekenen', { ladderId: 'mp', keuzes, zonderPartijenOnderaan: false, bevestig: true, standVersie: -1 }, tokenBeh)))?.fout, 'FAILED_PRECONDITION');
+    const bev = await roepAan('seizoenDoorrekenen', { ladderId: 'mp', keuzes, zonderPartijenOnderaan: false, bevestig: true, standVersie: vb.standVersie }, tokenBeh);
+    R.check('v6.11.0 seizoen: bevestigd', bev?.bevestigd, true);
+    const echt = (await db.collection('ladders/mp/standen').get()).docs.map(d => ({ uid: d.id, ...d.data() }))
+      .sort((a, b) => a.rank - b.rank).map(r => `${N[Object.keys(U).find(k => U[k] === r.uid)]}:${r.rank}:${r.partijen}:${r.gewonnen}`);
+    R.check('v6.11.0 seizoen: de echte stand = losse hertelling', echt, herteld);
+    const lijst = (await db.doc('ladders/mp').get()).data()?.uitslagen || [];
+    const van = id => lijst.find(u => u.partijId === id) || {};
+    R.check('v6.11.0 seizoen: uitslagenlijst volgens de keuzes',
+      [van('pz_erik').teltMee, van('pz_erik').teruggedraaid, van('pz_rene').teltMee, van('pz_corr').teltMee, van('pz_piet').teltMee],
+      [undefined, false, undefined, false, undefined]);
+    R.check('v6.11.0 seizoen: regel "doorgerekend" in het logboek',
+      (await db.collection('ladders/mp/gebeurtenissen').where('soort', '==', 'doorgerekend').get()).size, 1);
+    R.check('v6.11.0 seizoen: snapshot "Vóór doorrekenen seizoen"',
+      (await db.collection('snapshots').where('label', '==', 'Vóór doorrekenen seizoen').get()).size, 1);
+    R.check('v6.11.0 seizoen: narekenen daarna zonder verschil', (await roepAan('narekenenNu', { ladderId: 'mp' }, tokenBeh))?.verslag?.aantalVerschillen, 0);
+    const terug = await probeer(() => roepAan('draaiPartijTerug', { ladderId: 'mp', partijId: 'pz_piet' }, tokenBeh));
+    R.check('v6.11.0 seizoen: terugdraaien van een partij van vóór de doorrekening geweigerd',
+      [terug?.fout, /doorrekening van het seizoen/.test(terug?.bericht || '')], ['FAILED_PRECONDITION', true]);
+
+    // Omdraaien en een vergeten partij toevoegen.
+    const vb2 = await roepAan('seizoenDoorrekenen', { ladderId: 'mp', zonderPartijenOnderaan: false,
+      keuzes: { ...keuzes, pz_rene: { telt: true, omdraaien: [0] } },
+      toegevoegd: [{ scoreTs: Date.now() - 1000, a: U.S, b: U.K, winnaar: U.S }] }, tokenBeh);
+    const plekVan = (st, naam) => (st || []).find(r => r.naam === naam)?.nieuw;
+    R.check('v6.11.0 seizoen: René–Han omgedraaid → Han boven René', plekVan(vb2?.stand, 'Han') < plekVan(vb2?.stand, 'René'), true);
+    await roepAan('seizoenDoorrekenen', { ladderId: 'mp', zonderPartijenOnderaan: false,
+      keuzes: { ...keuzes, pz_rene: { telt: true, omdraaien: [0] } },
+      toegevoegd: [{ scoreTs: Date.now() - 1000, a: U.S, b: U.K, winnaar: U.S }], bevestig: true, standVersie: vb2.standVersie }, tokenBeh);
+    const lijst2 = (await db.doc('ladders/mp').get()).data()?.uitslagen || [];
+    const rene2 = lijst2.find(u => u.partijId === 'pz_rene') || {};
+    R.check('v6.11.0 seizoen: omgedraaid in de uitslag, zonder de oude scoretekst',
+      [rene2.matchups?.[0]?.winnaar, rene2.matchups?.[0]?.score, rene2.matchupUids?.[0]?.winnaar], ['Han', undefined, U.H]);
+    R.check('v6.11.0 seizoen: de vergeten partij staat in de uitslagenlijst', lijst2.some(u => u.toegevoegd && u.matchupUids?.[0]?.winnaar === U.S), true);
+    R.check('v6.11.0 seizoen: een toegevoegde partij met een niet-lid geweigerd',
+      (await probeer(() => roepAan('seizoenDoorrekenen', { ladderId: 'mp', toegevoegd: [{ scoreTs: Date.now(), a: U.S, b: BUITEN, winnaar: U.S }] }, tokenBeh)))?.fout, 'INVALID_ARGUMENT');
+
+    // Een toernooi in het seizoen: weigeren.
+    await roepAan('verwerkToernooiStanden', { ladderId: 'mp', standen: beginVolgorde.map((k, i) => ({ uid: U[k], rank: i + 1 })) }, tokenBeh);
+    const metT = await probeer(() => roepAan('seizoenDoorrekenen', { ladderId: 'mp', keuzes }, tokenBeh));
+    R.check('v6.11.0 seizoen: met een toernooi in het seizoen geweigerd', [metT?.fout, /toernooi/.test(metT?.bericht || '')], ['FAILED_PRECONDITION', true]);
+  }
+
   return toonRapport(R);
 }
 

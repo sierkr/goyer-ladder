@@ -709,6 +709,8 @@ function openLadderBeheren(ladderId) {
   if (isBeheerder) {
     knoppen.push(`<button class="btn btn-ghost btn-block" onclick="closeModal('modal-ladder-beheren');openLadderInstellingen('${id}')">Instellingen</button>`);
     if (!knockout) knoppen.push(`<button class="btn btn-ghost btn-block" onclick="closeModal('modal-ladder-beheren');openNieuwSeizoenModal('${id}')">Nieuw seizoen</button>`);
+    // v6.11.0 (route stap 3a): het seizoen opnieuw doorrekenen.
+    if (!knockout) knoppen.push(`<button class="btn btn-ghost btn-block" onclick="closeModal('modal-ladder-beheren');openSeizoenDoorrekenen('${id}')">Seizoen doorrekenen</button>`);
     if (l.id !== 'mp') knoppen.push(`<button class="btn btn-block" style="background:#fde8e8;color:var(--red);border:none" onclick="closeModal('modal-ladder-beheren');verwijderLadder('${id}')">Ladder verwijderen</button>`);
   }
   document.getElementById('ladder-beheren-knoppen').innerHTML = knoppen.join('');
@@ -1277,3 +1279,183 @@ window.kiesBackupBestand = kiesBackupBestand;
 // ============================================================
 
 export { openLadderBeheren, openLadderInstellingen, slaLadderInstellingenOp, bevestigInstellingen, instellingenTerug, openNieuweLadderModal, maakNieuweLadder, verschuifLadder, verwijderLadder, openLadderSpelersModal, slaLadderSpelersOp, puntenVeldGewijzigd, renderAdminLadders, openSnapshotsModal, slaSnapshotOp, laadSnapshots, herstelSnapshot , draaiActiviteitNu , maakSnapshotNu, bevestigSnapshotHerstel, snapshotTerugNaarLijst };
+
+// ============================================================
+//  v6.11.0 (route stap 3a) — HET SEIZOEN OPNIEUW DOORREKENEN
+// ------------------------------------------------------------
+//  Wens Sierk, 7 dec 2026: een uitslag aanpassen en alles daarna opnieuw
+//  doorrekenen "zodat de stand helemaal klopt". De server zoekt de beginstand
+//  op en geeft de uitslagen van het seizoen; hier kies je per uitslag of hij
+//  meetelt, draai je een winnaar om of voeg je een vergeten partij toe. Eerst
+//  "Doorrekenen" (alleen tonen, "Bij bevestigen"), pas dan "Bevestigen".
+//  Alles rekent en schrijft de server (seizoenOverzicht, seizoenDoorrekenen).
+// ============================================================
+const _seizoenOverzichtFn   = httpsCallable(functions, 'seizoenOverzicht');
+const _seizoenDoorrekenenFn = httpsCallable(functions, 'seizoenDoorrekenen');
+let _sd = null;   // { ladderId, ov, toegevoegd: [], voorbeeld }
+
+function _sdTijd(ms) {
+  return ms ? new Date(ms).toLocaleString('nl-NL', { timeZone: 'Europe/Amsterdam', weekday: 'short', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
+}
+
+async function openSeizoenDoorrekenen(ladderId) {
+  const l = alleLadders.find(x => x.id === ladderId);
+  _sd = { ladderId, ov: null, toegevoegd: [], voorbeeld: null };
+  document.getElementById('sd-titel').textContent = `Seizoen doorrekenen — ${l?.naam || ladderId}`;
+  document.getElementById('sd-inhoud').innerHTML = '<p style="color:var(--mid)">Seizoen laden…</p>';
+  document.getElementById('sd-gevolg').style.display = 'none';
+  document.getElementById('sd-knop').textContent = 'Doorrekenen';
+  document.getElementById('sd-knop').disabled = true;
+  document.getElementById('modal-seizoen-doorrekenen').classList.add('open');
+  try {
+    const res = await _seizoenOverzichtFn({ ladderId, isTest: IS_TEST });
+    _sd.ov = res?.data || null;
+  } catch (e) {
+    document.getElementById('sd-inhoud').innerHTML = `<p style="color:#c0392b">${esc(e?.message || 'Laden mislukt')}</p>`;
+    return;
+  }
+  tekenSeizoenDoorrekenen();
+}
+
+function tekenSeizoenDoorrekenen() {
+  const ov = _sd?.ov;
+  if (!ov) return;
+  const uit = document.getElementById('sd-inhoud');
+  if (ov.toernooiInSeizoen) {
+    uit.innerHTML = '<p style="color:#c0392b">In dit seizoen telde een toernooi mee. Doorrekenen over een toernooi heen kan pas later (route stap 5).</p>';
+    document.getElementById('sd-knop').disabled = true;
+    return;
+  }
+  const beginRijen = ov.begin.map(r => `<tr><td style="padding:2px 8px 2px 0;text-align:right">${r.plek}</td><td>${esc(r.naam)}</td></tr>`).join('');
+  const partijen = (ov.uitslagen || []).map((u, ui) => {
+    const regels = (u.matchups || []).map((m, mi) => `
+      <div style="margin:2px 0 2px 18px">${esc(m.a)} – ${esc(m.b)}: <strong data-sd-winnaar="${ui}-${mi}">${esc(m.winnaar)}</strong> won
+        <label style="margin-left:8px;font-size:12px"><input type="checkbox" data-sd-omdraaien="${ui}-${mi}" onchange="sdGewijzigd()"> winnaar omdraaien</label></div>`).join('');
+    return `<div style="padding:8px 0;border-bottom:1px solid var(--border)">
+      <label><input type="checkbox" data-sd-telt="${ui}" ${u.telt ? 'checked' : ''} ${u.tellenKan ? '' : 'disabled'} onchange="sdGewijzigd()">
+        <strong>${esc(_sdTijd(u.scoreTs))}</strong> — ${esc((u.spelers || []).join(', '))}${u.speltype && u.speltype !== 'matchplay' ? ' (' + esc(u.speltype) + ')' : ''}
+        ${u.standaard ? '' : '<span style="color:var(--mid)">(stond op: telt niet mee)</span>'}</label>${regels}
+      ${u.tellenKan ? '' : '<div style="margin-left:18px;color:#c0392b">Kan niet worden doorgerekend: wie won staat niet in de uitslag.</div>'}</div>`;
+  }).join('') || '<p style="color:var(--mid)">Nog geen uitslagen in dit seizoen.</p>';
+  const opties = (ov.leden || []).slice().sort((a, b) => a.naam.localeCompare(b.naam))
+    .map(x => `<option value="${escAttr(x.uid)}">${esc(x.naam)}</option>`).join('');
+  const toegevoegd = (_sd.toegevoegd || []).map((x, i) => {
+    const n = (uid) => (ov.leden || []).find(l => l.uid === uid)?.naam || uid;
+    return `<div style="padding:4px 0">${esc(_sdTijd(x.scoreTs))}: ${esc(n(x.a))} – ${esc(n(x.b))}, ${esc(n(x.winnaar))} won
+      <button class="btn btn-sm btn-ghost" onclick="sdVerwijderToegevoegd(${i})">weghalen</button></div>`;
+  }).join('');
+  const overgeslagen = (ov.overgeslagen || []).length
+    ? `<p style="color:var(--mid)">Wordt overgeslagen (dat waren reparaties): ${(ov.overgeslagen || []).map(x => esc(x.soort) + ' ' + esc(_sdTijd(x.op))).join('; ')}.</p>` : '';
+  uit.innerHTML = `
+    <p>Seizoen sinds ${esc(_sdTijd(ov.start))}. De server rekent vanaf de beginstand alle partijen hieronder opnieuw door, in volgorde.</p>
+    <h4 style="margin:10px 0 4px">Beginstand</h4>
+    <p style="color:var(--mid);margin:0 0 4px">Gevonden in: ${esc(ov.bron)}.</p>
+    <details><summary>Toon de beginstand (${ov.begin.length} spelers)</summary><table style="font-size:12px;margin-top:4px">${beginRijen}</table></details>
+    ${(ov.nieuwOnderaan || []).length ? `<p>Komen onderaan bij (nu lid, niet in de beginstand): ${(ov.nieuwOnderaan).map(x => esc(x.naam)).join(', ')}.</p>` : ''}
+    ${(ov.vertrokken || []).length ? `<p>Gaan eruit (geen lid meer): ${(ov.vertrokken).map(x => esc(x.naam)).join(', ')}.</p>` : ''}
+    <label style="display:block;margin:6px 0"><input type="checkbox" id="sd-begin-klopt" onchange="sdGewijzigd()"> De beginstand klopt</label>
+    <label style="display:block;margin:6px 0"><input type="checkbox" id="sd-onderaan" ${ov.zonderPartijenOnderaan ? 'checked' : ''} onchange="sdGewijzigd()"> Spelers zonder partijen onderaan</label>
+    <h4 style="margin:12px 0 4px">Partijen</h4>
+    ${partijen}
+    <h4 style="margin:12px 0 4px">Vergeten partij toevoegen</h4>
+    ${toegevoegd}
+    <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+      <input type="datetime-local" id="sd-nieuw-tijd" style="font-size:13px">
+      <select id="sd-nieuw-a" style="font-size:13px">${opties}</select>
+      <select id="sd-nieuw-b" style="font-size:13px">${opties}</select>
+      <select id="sd-nieuw-winnaar" style="font-size:13px"><option value="a">eerste won</option><option value="b">tweede won</option></select>
+      <button class="btn btn-sm btn-ghost" onclick="sdVoegToe()">toevoegen</button>
+    </div>
+    ${overgeslagen}`;
+  sdGewijzigd();
+}
+
+function _sdKeuzes() {
+  const keuzes = {};
+  (_sd?.ov?.uitslagen || []).forEach((u, ui) => {
+    if (!u.partijId) return;
+    const telt = !!document.querySelector(`[data-sd-telt="${ui}"]`)?.checked;
+    const omdraaien = (u.matchups || []).map((_, mi) => mi).filter(mi => document.querySelector(`[data-sd-omdraaien="${ui}-${mi}"]`)?.checked);
+    keuzes[u.partijId] = { telt, omdraaien };
+  });
+  return keuzes;
+}
+
+// Elke wijziging in het venster maakt een eerder voorbeeld ongeldig: eerst
+// opnieuw doorrekenen, dan pas Bevestigen.
+function sdGewijzigd() {
+  if (!_sd) return;
+  _sd.voorbeeld = null;
+  document.getElementById('sd-gevolg').style.display = 'none';
+  const knop = document.getElementById('sd-knop');
+  knop.textContent = 'Doorrekenen';
+  knop.disabled = !document.getElementById('sd-begin-klopt')?.checked;
+}
+
+// Bij opnieuw tekenen (na toevoegen of weghalen) blijven de vinkjes staan.
+function _sdHerteken() {
+  const keuzes = _sdKeuzes();
+  const klopt = !!document.getElementById('sd-begin-klopt')?.checked;
+  const onderaan = !!document.getElementById('sd-onderaan')?.checked;
+  tekenSeizoenDoorrekenen();
+  (_sd?.ov?.uitslagen || []).forEach((u, ui) => {
+    const k = keuzes[u.partijId];
+    if (!k) return;
+    const vak = document.querySelector(`[data-sd-telt="${ui}"]`);
+    if (vak && !vak.disabled) vak.checked = k.telt;
+    (k.omdraaien || []).forEach(mi => { const o = document.querySelector(`[data-sd-omdraaien="${ui}-${mi}"]`); if (o) o.checked = true; });
+  });
+  const kv = document.getElementById('sd-begin-klopt'); if (kv) kv.checked = klopt;
+  const ov = document.getElementById('sd-onderaan'); if (ov) ov.checked = onderaan;
+  sdGewijzigd();
+}
+
+function sdVoegToe() {
+  const tijd = document.getElementById('sd-nieuw-tijd')?.value;
+  const a = document.getElementById('sd-nieuw-a')?.value, b = document.getElementById('sd-nieuw-b')?.value;
+  const w = document.getElementById('sd-nieuw-winnaar')?.value;
+  if (!tijd || !a || !b || a === b) { toast('Kies een datum en twee verschillende spelers'); return; }
+  _sd.toegevoegd.push({ scoreTs: new Date(tijd).getTime(), a, b, winnaar: w === 'a' ? a : b });
+  _sdHerteken();
+}
+function sdVerwijderToegevoegd(i) { _sd.toegevoegd.splice(i, 1); _sdHerteken(); }
+
+async function seizoenDoorrekenenStap() {
+  if (!_sd?.ov) return;
+  const knop = document.getElementById('sd-knop');
+  const invoer = { ladderId: _sd.ladderId, isTest: IS_TEST, keuzes: _sdKeuzes(), toegevoegd: _sd.toegevoegd,
+    zonderPartijenOnderaan: !!document.getElementById('sd-onderaan')?.checked };
+  knop.disabled = true;
+  try {
+    if (!_sd.voorbeeld) {
+      const res = await _seizoenDoorrekenenFn(invoer);
+      _sd.voorbeeld = res?.data || null;
+      const v = _sd.voorbeeld;
+      const rijen = (v?.stand || []).filter(r => r.oud !== r.nieuw || r.partijenOud !== r.partijen)
+        .sort((a, b) => a.nieuw - b.nieuw)
+        .map(r => `<tr><td>${esc(r.naam)}</td><td style="text-align:right">${r.oud ?? '–'}</td><td>naar</td><td>${r.nieuw}</td><td style="color:var(--mid)">${r.partijen} gespeeld</td></tr>`).join('');
+      const g = document.getElementById('sd-gevolg');
+      g.innerHTML = `<strong>Bij bevestigen</strong> wordt dit de stand: ${v?.gewijzigd || 0} ${v?.gewijzigd === 1 ? 'speler verandert' : 'spelers veranderen'} van plek of tellers.
+        Eerst komt er een snapshot "Vóór doorrekenen seizoen".
+        ${rijen ? `<table style="font-size:12px;margin-top:6px">${rijen}</table>` : '<p>De stand verandert niet.</p>'}`;
+      g.style.display = '';
+      knop.textContent = 'Bevestigen';
+      knop.disabled = false;
+      return;
+    }
+    await _seizoenDoorrekenenFn({ ...invoer, bevestig: true, standVersie: _sd.voorbeeld.standVersie });
+    closeModal('modal-seizoen-doorrekenen');
+    toast('Seizoen doorgerekend — de stand is bijgewerkt', 7000);
+    if (typeof renderLadder === 'function') renderLadder();
+  } catch (e) {
+    toast(e?.message && e.code !== 'internal' ? e.message : 'Doorrekenen mislukt — er is niets veranderd', 9000);
+    sdGewijzigd();
+  }
+}
+
+window.openSeizoenDoorrekenen = openSeizoenDoorrekenen;
+window.seizoenDoorrekenenStap = seizoenDoorrekenenStap;
+window.sdGewijzigd = sdGewijzigd;
+window.sdVoegToe = sdVoegToe;
+window.sdVerwijderToegevoegd = sdVerwijderToegevoegd;
+
