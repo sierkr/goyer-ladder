@@ -1,7 +1,10 @@
 // ============================================================
 //  partij.js — Partij aanmaken, banen, naam helpers
 // ============================================================
-import { db, BANEN_DOC, LADDERS_COL, DEFAULT_STATE, esc, escAttr, functions, httpsCallable, laadBanen } from './config.js';
+import { db, BANEN_DOC, LADDERS_COL, DEFAULT_STATE, esc, escAttr, functions, httpsCallable, laadBanen, IS_TEST } from './config.js';
+// v6.13.0 (route stap 4c): banen via de server.
+const _voegBaanToeFn  = httpsCallable(functions, 'voegBaanToe');
+const _verwijderBaanFn = httpsCallable(functions, 'verwijderBaan');
 import { store, alleLadders, activeLadderId, alleToernooien, huidigeBruiker, playerSlotCount, aangepasteBanen } from './store.js';
 import { getLadderData, isBeheerderRol, isCoordinatorRol, toast, meldFout, rondeVanSessie } from './auth.js';
 import { objNaarRondes } from './knockout.js';
@@ -725,26 +728,12 @@ async function slaAangepasteBaanOp(context) {
     aangemaakt_door: huidigeBruiker.gebruikersnaam || huidigeBruiker.email || huidigeBruiker.uid || 'onbekend'
   };
   try {
-    // v5.4.5 — WAT HIER MIS WAS, EN WAAROM HET ERNSTIG WAS.
-    //
-    // Tot nu toe stond hier: setDoc(BANEN_DOC, { lijst: aangepasteBanen }).
-    // Dat schrijft de VOLLEDIGE lijst uit het geheugen van deze telefoon over
-    // het document heen. Was die lijst leeg of onvolledig — bijvoorbeeld omdat
-    // het ophalen bij het opstarten was misgegaan — dan wiste één klik op
-    // "opslaan" alle banen van alle spelers, permanent. Er was geen enkele
-    // controle die dat tegenhield.
-    //
-    // Nu halen we eerst de actuele lijst van de server (nadrukkelijk niet uit
-    // de eigen kopie op het toestel) en zetten daar alleen de nieuwe baan bij.
-    // Lukt dat ophalen niet, dan schrijven we niets. Liever niets opgeslagen
-    // dan andermans banen gewist.
-    const serverSnap  = await getDocFromServer(BANEN_DOC);
-    const serverLijst = serverSnap.exists() ? (serverSnap.data().lijst || []) : [];
-    if (serverLijst.some(b => (b.naam || '').toLowerCase() === naam.toLowerCase())) {
-      toast('Er bestaat al een baan met deze naam'); return;
-    }
-    const nieuweLijst = [...serverLijst, nieuweBaan];
-    await setDoc(BANEN_DOC, { lijst: nieuweLijst });
+    // v5.4.5: hier schreef de app eerst de VOLLEDIGE lijst uit zijn geheugen
+    // terug, wat bij een onvolledige lijst alle banen van iedereen wiste; daarna
+    // las hij eerst vers van de server. v6.13.0 (route stap 4c): de server zet
+    // alleen deze ene baan erbij, in een transactie, en geeft de lijst terug.
+    const res = await _voegBaanToeFn({ naam, holes, isTest: IS_TEST });
+    const nieuweLijst = res?.data?.lijst || [...aangepasteBanen, nieuweBaan];
     store.aangepasteBanen = nieuweLijst;
     toast(`${naam} opgeslagen`);
     if (isTDag || context === 'toernooi') {
@@ -897,17 +886,14 @@ async function verwijderAangepasteBaan() {
   if (!confirm(`"${baanNaam}" verwijderen?`)) return;
 
   try {
-    // v5.4.5: zelfde reden als bij opslaan — eerst de actuele lijst van de
-    // server, daar deze ene baan uit halen, en die terugschrijven. Nooit de
-    // lijst uit het geheugen over het document heen zetten.
-    const serverSnap  = await getDocFromServer(BANEN_DOC);
-    const serverLijst = serverSnap.exists() ? (serverSnap.data().lijst || []) : [];
-    const nieuweLijst = serverLijst.filter(b => b.naam !== baanNaam);
-    if (nieuweLijst.length === serverLijst.length) {
-      store.aangepasteBanen = serverLijst;
+    // v6.13.0 (route stap 4c): de server haalt alleen deze ene baan eruit
+    // (coördinator), in een transactie, en geeft de lijst terug.
+    const res = await _verwijderBaanFn({ naam: baanNaam, isTest: IS_TEST });
+    const nieuweLijst = res?.data?.lijst || [];
+    if (res?.data?.gevonden === false) {
+      store.aangepasteBanen = nieuweLijst;
       toast('Die baan staat er niet (meer) in'); initPartijForm(); return;
     }
-    await setDoc(BANEN_DOC, { lijst: nieuweLijst });
     store.aangepasteBanen = nieuweLijst;
     toast('Baan verwijderd');
     initPartijForm();

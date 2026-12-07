@@ -2315,3 +2315,48 @@ test.describe('Spelers en accounts (v6.12.0)', () => {
     }
   }));
 });
+
+// ============================================================
+//  v6.13.0 (route stap 4c) — BANEN VIA DE SERVER
+// ------------------------------------------------------------
+//  Met echte klikken: een gewone speler slaat een baan op "voor iedereen",
+//  de coördinator verwijdert hem weer. De lijst wordt nooit meer vanaf het
+//  toestel teruggeschreven; andere banen blijven staan.
+// ============================================================
+test.describe('Banen (v6.13.0)', () => {
+  test('BANEN: een speler voegt een baan toe, de coördinator verwijdert hem — via de server', async ({ browser }) => {
+    test.setTimeout(180000);
+    const NAAM = 'Proefbaan Vier';
+    const lijst = async () => ((await beheerDb.doc('ladder/banen').get()).data()?.lijst || []).map(b => b.naam);
+    const voor = await lijst();
+    const ca = await browser.newContext(), cb = await browser.newContext();
+    const speler = await ca.newPage(), coord = await cb.newPage();
+    speler.on('dialog', d => d.accept()); coord.on('dialog', d => d.accept());
+    try {
+      await inloggen(speler, 'anna');
+      await expect(speler.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+      await speler.click('#nav-partij-btn');
+      await speler.selectOption('#baan-select', 'Handmatig invoeren');
+      await expect(speler.locator('#baan-naam-nieuw')).toBeVisible({ timeout: 10000 });
+      await speler.fill('#baan-naam-nieuw', NAAM);
+      for (let i = 1; i <= 9; i++) { await speler.fill(`#mpar-${i}`, '4'); await speler.fill(`#msi-${i}`, String(i)); }
+      await speler.click('#baan-handmatig button:has-text("Baan opslaan voor iedereen")');
+      await expect.poll(lijst, { timeout: 20000, message: 'de baan staat in de lijst, de andere ook' }).toEqual([...voor, NAAM]);
+      const baan = ((await beheerDb.doc('ladder/banen').get()).data().lijst || []).find(b => b.naam === NAAM);
+      expect([baan.holes.length, baan.holes[0], baan.aangemaakt_door], 'negen holes, door Anna').toEqual([9, { par: 4, si: 1 }, 'Anna Speler']);
+      await expect(speler.locator('#baan-select'), 'en hij is meteen gekozen').toHaveValue(NAAM);
+
+      await inloggen(coord, 'coord');
+      await expect(coord.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+      await coord.click('#nav-partij-btn');
+      await expect(coord.locator(`#baan-select option[value="${NAAM}"]`)).toHaveCount(1, { timeout: 20000 });
+      await coord.selectOption('#baan-select', NAAM);
+      await coord.click('#baan-beheer-wrap button:has-text("Baan verwijderen")');
+      await expect.poll(lijst, { timeout: 20000, message: 'weer zoals ervoor' }).toEqual(voor);
+    } finally {
+      const rest = ((await beheerDb.doc('ladder/banen').get()).data()?.lijst || []).filter(b => b.naam !== NAAM);
+      await beheerDb.doc('ladder/banen').set({ lijst: rest }, { merge: true });
+      await ca.close(); await cb.close();
+    }
+  });
+});

@@ -20,16 +20,8 @@ import { leesScores } from './scores.js';   // v6.7.0
 //  UITSLAGEN
 // ============================================================
 
-async function verwijderOudeUitslagen() {
-  // Verwijder scorekaarten ouder dan 30 dagen
-  const dertigDagenGelden = Date.now() - (30 * 24 * 60 * 60 * 1000);
-  try {
-    const q = query(UITSLAGEN_COL, where('timestamp', '<', dertigDagenGelden));
-    const snap = await getDocs(q);
-    snap.forEach(async d => await deleteDoc(d.ref));
-    // oude scorekaarten opgeschoond
-  } catch(e) { console.error('Opschonen mislukt:', e); }
-}
+// v6.13.0: hier stond een tweede, ongebruikte kopie van verwijderOudeUitslagen
+// (de echte staat in archief.js en gaat via de server).
 
 // v5.7.0: de regels onder een uitslag.
 //

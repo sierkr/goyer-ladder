@@ -258,10 +258,13 @@ check('de kopie wordt vers gevuld (cache: reload)', /addAll\(STATIC_ASSETS\.map\
 // gestart vóór de eerste keer dat er op de database gewacht wordt.
 const _init = _authBron.match(/^async function initFirestore[\s\S]*?\n\}/m)[0];
 const _eersteWacht = _init.indexOf('await Promise.all([');
-['laadInitieelWachtwoord(store)', 'laadUiStijl(store)', 'getDocs(LADDERS_COL)', 'getDoc(STATE_DOC)'].forEach(naam => {
+['laadInitieelWachtwoord(store)', 'laadUiStijl(store)', 'getDocs(LADDERS_COL)'].forEach(naam => {
   const plek = _init.indexOf(naam);
   check(`${naam} start vóór het eerste wachten`, plek >= 0 && plek < _eersteWacht, true);
 });
+// v6.13.0 (route stap 4c): ladder/state werd alleen gelezen voor de oude
+// omzetting naar ladders/mp; die is weg, en de vraag ook.
+check('ladder/state wordt bij het opstarten niet meer gelezen', _init.includes('getDoc(STATE_DOC)'), false);
 
 // Het regeltje onderaan Beheer.
 const _ops = new Function(

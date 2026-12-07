@@ -44,7 +44,6 @@ function _blokkeerInTest(actie) {
   return false;
 }
 import { openNieuweLadderModal, renderAdminLadders } from './beheer.js';
-import { reageerUitdaging, verwijderUitdaging } from './archief.js';
 import { renderLadder } from './ladder.js';
 
 const _verwijderWeesAccountFn = httpsCallable(functions, 'verwijderWeesAccount');

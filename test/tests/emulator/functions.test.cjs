@@ -1662,6 +1662,47 @@ async function main() {
     await db.doc(`spelers/${BUITEN}`).update({ rol: 'speler' });
   }
 
+  // ══ v6.13.0 (route stap 4c): banen en oude scorekaarten via de server ══
+  {
+    const probeer = async fn => { try { return await fn(); } catch (e) { return { fout: e.status || e.message, bericht: e.message }; } };
+    await zetLadderKlaar();
+    await db.doc(`spelers/${BUITEN}`).update({ rol: 'coordinator' });   // Bas is in dit blok coördinator
+    const H18 = Array.from({ length: 18 }, (_, i) => ({ par: 4, si: i + 1 }));
+    await db.doc('ladder/banen').set({ lijst: [{ naam: 'De Goyer', holes: H18, aangemaakt_door: 'systeem' }], extra: 'blijft' });
+    const banen = async () => ((await db.doc('ladder/banen').get()).data() || {});
+
+    // ── Baan toevoegen: iedere ingelogde speler ──
+    R.check('v6.13.0 baan: zonder inlog geweigerd', (await probeer(() => roepAan('voegBaanToe', { naam: 'X', holes: H18 })))?.fout, 'UNAUTHENTICATED');
+    const b1 = await roepAan('voegBaanToe', { naam: 'Proefbaan', holes: H18.slice(0, 9) }, tokenA);
+    const na1 = await banen();
+    R.check('v6.13.0 baan: een speler voegt er één toe, de rest blijft',
+      [na1.lijst.map(b => b.naam), na1.lijst[1].holes.length, na1.lijst[1].aangemaakt_door, na1.extra, b1?.lijst?.length], [['De Goyer', 'Proefbaan'], 9, 'Anna', 'blijft', 2]);
+    R.check('v6.13.0 baan: dezelfde naam (andere hoofdletters) geweigerd', (await probeer(() => roepAan('voegBaanToe', { naam: 'proefBAAN', holes: H18 }, tokenB)))?.fout, 'ALREADY_EXISTS');
+    R.check('v6.13.0 baan: zonder naam geweigerd', (await probeer(() => roepAan('voegBaanToe', { naam: ' ', holes: H18 }, tokenA)))?.fout, 'INVALID_ARGUMENT');
+    R.check('v6.13.0 baan: ongeldige par geweigerd', (await probeer(() => roepAan('voegBaanToe', { naam: 'Raar', holes: [{ par: 9, si: 1 }] }, tokenA)))?.fout, 'INVALID_ARGUMENT');
+    R.check('v6.13.0 baan: 19 holes geweigerd', (await probeer(() => roepAan('voegBaanToe', { naam: 'Lang', holes: [...H18, { par: 4, si: 1 }] }, tokenA)))?.fout, 'INVALID_ARGUMENT');
+    // Twee tegelijk: allebei erbij, niets overschreven.
+    await Promise.all([roepAan('voegBaanToe', { naam: 'Tegelijk 1', holes: H18 }, tokenA), roepAan('voegBaanToe', { naam: 'Tegelijk 2', holes: H18 }, tokenB)]);
+    R.check('v6.13.0 baan: twee tegelijk toegevoegd, allebei bewaard', (await banen()).lijst.map(b => b.naam).sort(), ['De Goyer', 'Proefbaan', 'Tegelijk 1', 'Tegelijk 2']);
+
+    // ── Baan verwijderen: de coördinator ──
+    R.check('v6.13.0 baan weg: een speler mag niet', (await probeer(() => roepAan('verwijderBaan', { naam: 'Proefbaan' }, tokenA)))?.fout, 'PERMISSION_DENIED');
+    const w1 = await roepAan('verwijderBaan', { naam: 'Proefbaan' }, tokenBui);
+    R.check('v6.13.0 baan weg: alleen die ene', [w1?.gevonden, (await banen()).lijst.map(b => b.naam).sort(), (await banen()).extra], [true, ['De Goyer', 'Tegelijk 1', 'Tegelijk 2'], 'blijft']);
+    const w2 = await roepAan('verwijderBaan', { naam: 'Bestaat niet' }, tokenBui);
+    R.check('v6.13.0 baan weg: onbekende naam verandert niets', [w2?.gevonden, (await banen()).lijst.length], [false, 3]);
+
+    // ── Oude scorekaarten ──
+    const dag = 24 * 60 * 60 * 1000;
+    await db.doc('uitslagen/kaart_oud').set({ ladderId: 'mp', timestamp: Date.now() - 31 * dag });
+    await db.doc('uitslagen/kaart_nieuw').set({ ladderId: 'mp', timestamp: Date.now() - 29 * dag });
+    R.check('v6.13.0 scorekaarten: een speler mag niet', (await probeer(() => roepAan('ruimOudeScorekaartenOp', {}, tokenA)))?.fout, 'PERMISSION_DENIED');
+    const r1 = await roepAan('ruimOudeScorekaartenOp', {}, tokenBui);
+    R.check('v6.13.0 scorekaarten: ouder dan 30 dagen weg, jonger blijft',
+      [r1?.verwijderd, (await db.doc('uitslagen/kaart_oud').get()).exists, (await db.doc('uitslagen/kaart_nieuw').get()).exists], [1, false, true]);
+    await db.doc(`spelers/${BUITEN}`).update({ rol: 'speler' });
+  }
+
   return toonRapport(R);
 }
 
