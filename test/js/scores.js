@@ -182,11 +182,17 @@ export async function leesPartijDocument(ladderId, partijId) {
  *
  * Retourneert de unsubscribe-functie.
  */
-export function luisterOpScores(ladderId, partijId, partijObj, onWijziging) {
+// v6.14.0 (B): `onWachtrij(bezig)` hoort of Firestore voor deze partij nog
+// schrijfacties in de wachtrij heeft (hasPendingWrites), ook na een herstart.
+// Daarvoor luistert hij ook naar metadata; de vergelijking hieronder zorgt dat
+// `onWijziging` alleen bij echte nieuwe scores komt.
+export function luisterOpScores(ladderId, partijId, partijObj, onWijziging, onWachtrij) {
   const aantalHoles = (partijObj?.holes || []).length;
   return onSnapshot(
     scoresCol(ladderId, partijId),
+    { includeMetadataChanges: true },
     (snap) => {
+      if (typeof onWachtrij === 'function') { try { onWachtrij(snap.metadata.hasPendingWrites === true); } catch (_) {} }
       if (!partijObj) return;
       if (!partijObj.scores) partijObj.scores = {};
       let gewijzigd = false;

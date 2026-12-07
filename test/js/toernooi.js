@@ -4,7 +4,7 @@
 //  v11.106: live/-subcollectie als bron van waarheid; scorekaart bovenaan voor spelers
 //  Datastructuur: t.dagen[dagNr-1].{datum,baan,holes,flights,scores,afgerond}
 // ============================================================
-import { db, auth, LADDERS_COL, TOERNOOIEN_COL, UITSLAGEN_COL, SNAPSHOTS_COL, ARCHIEF_DOC, UITDAGINGEN_DOC, USERS_DOC, INVITE_DOC, BANEN_DOC, DEFAULT_STATE, esc, escAttr, functions, httpsCallable, IS_TEST, IS_EMULATOR, EMAIL_SUFFIX, firebaseConfig, loginNaamVan, toernooiAdres, zetVasteKop } from './config.js';
+import { db, auth, LADDERS_COL, TOERNOOIEN_COL, UITSLAGEN_COL, SNAPSHOTS_COL, ARCHIEF_DOC, UITDAGINGEN_DOC, USERS_DOC, INVITE_DOC, BANEN_DOC, DEFAULT_STATE, esc, escAttr, functions, httpsCallable, IS_TEST, IS_EMULATOR, EMAIL_SUFFIX, firebaseConfig, loginNaamVan, toernooiAdres, zetVasteKop, scoreInvoerStap, SCORE_WACHT_MS } from './config.js';
 // v5.2.1: toernooi-uitslag schrijft standen en punten samen weg (server-side).
 const _verwerkToernooiStandenFn = httpsCallable(functions, 'verwerkToernooiStanden');
 // v5.10.0: verwijdert een Auth-account waarvan het profiel al weg is. Bestond
@@ -5635,14 +5635,33 @@ function selecteerFlightTab(fi) {
 // ============================================================
 //  SCORE BIJWERKEN
 // ============================================================
+// v6.14.0 (evaluatie 7 dec 2026, A): dezelfde regel als het rondescherm,
+// scoreInvoerStap() in config.js. Tot nu sprong de kaart na elk eerste cijfer
+// door, zodat "10" een 1 hier en een 0 in het volgende vakje werd (gemeten op
+// het rondescherm; hier gelezen, dezelfde code). Een 0 wordt niet opgeslagen.
+let _tScoreWachtTimer = null;
 function updateTScoreAndAdvance(spelerId, holeIdx, tabIdx, val) {
+  const stap = scoreInvoerStap(val);
+  clearTimeout(_tScoreWachtTimer);
+  _tScoreWachtTimer = null;
+  if (stap === 'leeg') {
+    const veld = document.querySelector(`input[tabindex="${tabIdx}"]`);
+    if (veld) veld.value = '';
+    updateTScore(spelerId, holeIdx, '');
+    return;
+  }
   updateTScore(spelerId, holeIdx, val);
+  const spring = () => {
+    const next = document.querySelector(`input[tabindex="${tabIdx + 1}"]`);
+    if (next) { next.focus(); next.select(); }
+  };
   // v3.0.0-11.73: auto-advance voor zowel coordinator als speler
-  if (val.length > 0) {
-    setTimeout(() => {
-      const next = document.querySelector(`input[tabindex="${tabIdx + 1}"]`);
-      if (next) { next.focus(); next.select(); }
-    }, 50);
+  if (stap === 'door') setTimeout(spring, 50);
+  else if (stap === 'wacht') {
+    _tScoreWachtTimer = setTimeout(() => {
+      _tScoreWachtTimer = null;
+      if (document.activeElement?.getAttribute('tabindex') === String(tabIdx)) spring();
+    }, SCORE_WACHT_MS);
   }
 }
 

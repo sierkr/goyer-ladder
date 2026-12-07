@@ -586,6 +586,29 @@ function _volgMaat(el) {
   if (!_gevolgd.has(el)) { _maatwachter.observe(el); _gevolgd.add(el); }
 }
 
+// ============================================================
+//  v6.14.0 (evaluatie 7 dec 2026, A) — WAT TE DOEN NA HET INTIKKEN
+// ------------------------------------------------------------
+//  Gemeten op 6.13.3: "10" intikken gaf 1 in het eigen vakje en 0 in dat van
+//  de tegenstander, want na elk eerste cijfer sprong de app door. Nu:
+//   - 'niets'  het vakje is leeg;
+//   - 'leeg'   geen geldige score (0, iets anders dan cijfers, meer dan twee
+//              cijfers): vakje leegmaken, niets opslaan;
+//   - 'wacht'  een 1: misschien komt er een tweede cijfer (10–19); een 1 kan
+//              ook (hole-in-one), dus na een korte pauze toch door;
+//   - 'door'   2–9 of twee cijfers: opslaan en naar het volgende vakje.
+//  Puur, zodat de rekentest hem kan nalopen; het rondescherm en de
+//  toernooikaart gebruiken allebei deze ene.
+// ============================================================
+export function scoreInvoerStap(tekst) {
+  const t = String(tekst ?? '').trim();
+  if (t === '') return 'niets';
+  if (!/^[0-9]{1,2}$/.test(t) || t.startsWith('0')) return 'leeg';
+  if (t === '1') return 'wacht';
+  return 'door';
+}
+export const SCORE_WACHT_MS = 1000;
+
 // v6.13.1: het in- en uitklappen van de kaarten in Beheer en het toernooi.
 // Stond tot nu (toevallig) in js/knockout.js; dat bestand is weg (route
 // stap 4c, besluit Sierk 7 dec 2026). Ongewijzigd verhuisd.

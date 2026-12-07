@@ -9,6 +9,7 @@ const suites = [
   ['Partijverwerking (ladder)',  './partij.test.cjs'],
   ['Toernooi',                   './toernooi.test.cjs'],
   ['Weergavestijl',               './stijl.test.cjs'],
+  ['Evaluatie 7 dec (v6.14.0)',   './evaluatie.test.cjs'],
   ['Korte unieke namen',         './namen.test.cjs'],
   ['Twee paar ogen & scorelagen', './marker.test.cjs'],
   ['Gastlogins',                 './gastlogin.test.cjs'],

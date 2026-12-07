@@ -17,7 +17,7 @@ import { initPartijForm, addPlayerSlot, voegGastSpelerToeAanPartij, removeSlot, 
   sluitSpelerLijst, slaAangepasteBaanOp, verwijderAangepasteBaan,
   refreshPlayerSlotOptions, slaPartijFormulierOp, scanScorekaartFoto,
   onHcpOptieChange, bewerkPartijInstellingen, annuleerPartijBewerken } from './partij.js';
-import { renderRonde, renderScorecard, updateScore, toggleScorecard,
+import { renderRonde, renderScorecard, updateScore, scoreVakInvoer, toggleScorecard,
   openUitslagModal, bevestigUitslag, setWinnaar, skipMatchup,
   editPartijHcp, sluitUitslagEnGaNaarLadder, showLadderChanges,
   zetAmerikaaanjePositie, zetHighlowWinnaar, toonEindstandKeuze,
@@ -135,6 +135,7 @@ window.kijkAlsSpeler = function kijkAlsSpeler(aan) {
   window.updateNuEnHerlaad();
 };
 window.updateScore = updateScore;
+window.scoreVakInvoer = scoreVakInvoer;   // v6.14.0 (A)
 window.toggleScorecard = toggleScorecard;
 window.openUitslagModal = openUitslagModal;
 window.bevestigUitslag = bevestigUitslag;
@@ -254,7 +255,7 @@ window.toggleAdminKaart = toggleAdminKaart;
 // ─── Versienummer — direct zetten zodat zichtbaar is dat app.js laadt ────────
 // v3.0.0-11.3: TEST-suffix als app draait onder /test/ (maakt productie vs test zichtbaar)
 document.addEventListener('DOMContentLoaded', () => {
-  const VERSION = 'v6.13.3';
+  const VERSION = 'v6.14.0';
   const IS_TEST = location.pathname.includes('/test/');
   const label = VERSION + (IS_TEST ? ' TEST' : '');
   const badge = document.getElementById('versie-badge');
@@ -298,7 +299,7 @@ window.kiesTRankingLadder = kiesTRankingLadder;
 // In plaats daarvan een niet-storende banner met "Update beschikbaar" knop.
 // Zo wordt scoring nooit onderbroken door een automatische reload.
 (function initVersieCheck() {
-  const LOKALE_VERSIE = 'v6.13.3';
+  const LOKALE_VERSIE = 'v6.14.0';
   let _versieCheckBezig = false;
   let _updateBannerZichtbaar = false;
 

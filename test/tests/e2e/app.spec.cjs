@@ -2472,3 +2472,148 @@ test.describe('Rondescherm (v6.13.2)', () => {
     }
   });
 });
+
+// ============================================================
+//  v6.14.0 (evaluatie 7 dec 2026) — SCORE-INVOER, WACHT OP BEREIK, GEEN BEREIK
+// ------------------------------------------------------------
+//  A: "10" werd op 6.13.3 een 1 in het eigen vakje en een 0 bij de
+//     tegenstander (gemeten). B: zonder bereik toont de app nu welke scores
+//     nog niet verzonden zijn, en sluit hij niet af voordat alles bij de
+//     server is. C: zonder bereik een gewone zin in plaats van "internal".
+//  Eigen proefladders; de spelers worden eerst vrijgemaakt (een speler kan
+//  maar in één ronde tegelijk), net als bij RONDE-TOTAAL.
+// ============================================================
+test.describe('Evaluatie (v6.14.0)', () => {
+  const uidVan = async naam => (await beheerDb.collection('spelers').where('naam', '==', naam).get()).docs[0].id;
+  const maakVrij = async (uids) => {
+    for (const d of (await beheerDb.collection('ladders').get()).docs) {
+      const lopend = d.data().actievePartijen || [];
+      const blijft = lopend.filter(x => !(x.spelers || []).some(sp => uids.includes(sp?.uid)));
+      if (blijft.length !== lopend.length) await d.ref.update({ actievePartijen: blijft });
+    }
+  };
+  const proefLadder = async (L, uids) => {
+    await beheerDb.doc(`ladders/${L}`).set({ naam: L, spelerIds: uids, uitslagen: [], actievePartijen: [],
+      config: { laagStijg: 4, laagZak: 2, hoogStijg: 1, hoogZak: 1 } });
+    for (const [i, u] of uids.entries()) await beheerDb.doc(`ladders/${L}/standen/${u}`).set({ rank: i + 1, partijen: 0, gewonnen: 0 });
+  };
+  const kiesTegenstander = async (page, L, naam) => {
+    await page.click('#nav-partij-btn');
+    await page.selectOption('#partij-ladder-select', L);
+    await page.selectOption('#baan-select', 'De Goyer');
+    await page.fill('#player-2', naam.split(' ')[0]);
+    await page.locator('#speler-lijst-2 .speler-zoek-item', { hasText: naam }).first().click();
+    await expect(page.locator('#slot-2')).toHaveAttribute('data-speler-id', /\S/);
+  };
+  const startRonde = async (page, L, naam) => {
+    await kiesTegenstander(page, L, naam);
+    await page.locator('#page-partij button:has-text("Partij starten")').first().click();
+    await expect(page.locator('#page-ronde')).toHaveClass(/active/, { timeout: 20000 });
+    await expect(page.locator('#scorecard-body input[type=number]').first()).toBeVisible({ timeout: 20000 });
+  };
+  const scoresOpServer = async (L) => {
+    const p = (await beheerDb.collection(`ladders/${L}/partijen`).get()).docs[0];
+    const uit = {};
+    if (p) for (const d of (await p.ref.collection('scores').get()).docs) uit[d.id] = d.data().holes || {};
+    return { partijId: p?.id, uit };
+  };
+
+  test('SCORE-INVOER: "10" blijft 10, een 1 wacht even, een 0 wordt niet opgeslagen', async ({ page }) => {
+    test.setTimeout(150000);
+    const cees = await uidVan('Cees Speler'), coen = await uidVan('Coen Coordinator');
+    const L = 'invoerproef';
+    await maakVrij([cees, coen]); await proefLadder(L, [cees, coen]);
+    try {
+      await inloggen(page, 'cees');
+      await expect(page.locator('#ladder-list-mp')).toContainText('Bram Speler', { timeout: 25000 });
+      await startRonde(page, L, 'Coen Coordinator');
+      const v = page.locator('#scorecard-body input[type=number]');
+      await v.nth(0).click();
+      await page.keyboard.type('10');
+      await expect(v.nth(0), 'mijn vakje houdt 10').toHaveValue('10');
+      await expect(v.nth(1), 'het vakje van Coen blijft leeg').toHaveValue('');
+      expect(await page.evaluate(() => document.activeElement?.id), 'de cursor staat bij Coen').toBe(await v.nth(1).getAttribute('id'));
+      await page.keyboard.type('1');
+      await page.waitForTimeout(400);
+      expect(await page.evaluate(() => document.activeElement?.id), 'na een 1 wacht de cursor nog').toBe(await v.nth(1).getAttribute('id'));
+      await page.waitForTimeout(1300);
+      expect(await page.evaluate(() => document.activeElement?.id), 'na de pauze springt hij door').toBe(await v.nth(2).getAttribute('id'));
+      await page.keyboard.type('0');
+      await expect(v.nth(2), 'een 0 wordt leeggemaakt').toHaveValue('');
+      await page.keyboard.type('12');
+      await expect(v.nth(2), 'en 12 kan').toHaveValue('12');
+      await expect.poll(async () => { const u = (await scoresOpServer(L)).uit; return [u[cees]?.['0'], u[coen]?.['0'], u[cees]?.['1']]; },
+        { timeout: 15000, message: 'op de server: 10, 1 en 12' }).toEqual([10, 1, 12]);
+      await expect(page.locator('#scorecard-body tr:last-child td').nth(1), 'totaal Cees 22').toHaveText('22');
+    } finally {
+      await beheerDb.recursiveDelete(beheerDb.doc(`ladders/${L}`));
+    }
+  });
+
+  test('WACHT-OP-BEREIK: zonder bereik zichtbaar, niet afsluiten, daarna wel en met alle scores', async ({ browser }) => {
+    test.setTimeout(200000);
+    const cees = await uidVan('Cees Speler'), coen = await uidVan('Coen Coordinator');
+    const L = 'bereikproef';
+    await maakVrij([cees, coen]); await proefLadder(L, [cees, coen]);
+    const ctx = await browser.newContext(); const page = await ctx.newPage();
+    page.on('dialog', d => d.accept());
+    try {
+      await inloggen(page, 'cees');
+      await expect(page.locator('#ladder-list-mp')).toContainText('Bram Speler', { timeout: 25000 });
+      await startRonde(page, L, 'Coen Coordinator');
+      const v = page.locator('#scorecard-body input[type=number]');
+      await v.nth(0).fill('4'); await v.nth(1).fill('5');
+      await page.waitForTimeout(4500);
+      await expect(page.locator('#score-verzendstatus'), 'met bereik geen melding').toBeHidden();
+      await ctx.setOffline(true);
+      await v.nth(2).fill('3');
+      await page.waitForTimeout(1500);
+      await expect(page.locator('#score-verzendstatus'), 'niet meteen (geen vals alarm)').toBeHidden();
+      await expect(page.locator('#score-verzendstatus'), 'na 3 s: wacht op bereik').toContainText('Wacht op bereik', { timeout: 8000 });
+      await expect(v.nth(2), 'dat vakje heeft de wachtrand').toHaveClass(/score-wacht/);
+      // Afsluiten zonder bereik: niet doen, en dat zeggen.
+      await page.click('#ronde-afsluiten-btn');
+      await expect(page.locator('#modal-uitslag')).toHaveClass(/open/, { timeout: 10000 });
+      await page.click('#modal-uitslag button:has-text("Uitslag verwerken")');
+      await expect(page.locator('#toast'), 'de melding').toContainText('Geen bereik — je scores staan veilig', { timeout: 30000 });
+      const { partijId } = await scoresOpServer(L);
+      expect((await beheerDb.doc(`ladders/${L}/partijen/${partijId}`).get()).data()?.status ?? 'actief', 'de partij loopt nog').not.toBe('afgerond');
+      // Bereik terug: de melding gaat weg en afsluiten lukt, met de score van zonder bereik.
+      await ctx.setOffline(false);
+      await expect(page.locator('#score-verzendstatus'), 'bereik terug: melding weg').toBeHidden({ timeout: 20000 });
+      await expect(v.nth(2)).not.toHaveClass(/score-wacht/);
+      await page.click('#ronde-afsluiten-btn').catch(() => {});
+      if (!(await page.locator('#modal-uitslag.open').count())) await page.click('#ronde-afsluiten-btn');
+      await expect(page.locator('#modal-uitslag')).toHaveClass(/open/, { timeout: 10000 });
+      await page.click('#modal-uitslag button:has-text("Uitslag verwerken")');
+      await expect.poll(async () => (await beheerDb.doc(`ladders/${L}/partijen/${partijId}`).get()).data()?.status,
+        { timeout: 30000, message: 'nu afgerond' }).toBe('afgerond');
+      const kaart = (await beheerDb.doc(`uitslagen/${partijId}`).get()).data() || {};
+      expect(kaart.scores?.[cees]?.slice(0, 2), 'de score van zonder bereik staat op de scorekaart').toEqual([4, 3]);
+    } finally {
+      await ctx.close();
+      await beheerDb.recursiveDelete(beheerDb.doc(`ladders/${L}`));
+    }
+  });
+
+  test('GEEN-BEREIK: een partij starten zonder bereik zegt dat in gewone woorden', async ({ browser }) => {
+    test.setTimeout(120000);
+    const cees = await uidVan('Cees Speler'), coen = await uidVan('Coen Coordinator');
+    const L = 'geenbereikproef';
+    await maakVrij([cees, coen]); await proefLadder(L, [cees, coen]);
+    const ctx = await browser.newContext(); const page = await ctx.newPage();
+    try {
+      await inloggen(page, 'cees');
+      await expect(page.locator('#ladder-list-mp')).toContainText('Bram Speler', { timeout: 25000 });
+      await kiesTegenstander(page, L, 'Coen Coordinator');
+      await ctx.setOffline(true);
+      await page.locator('#page-partij button:has-text("Partij starten")').first().click();
+      await expect(page.locator('#toast.show'), 'een gewone zin').toContainText('Geen bereik — probeer het zo opnieuw', { timeout: 20000 });
+      await expect(page.locator('#toast')).not.toContainText('internal');
+    } finally {
+      await ctx.close();
+      await beheerDb.recursiveDelete(beheerDb.doc(`ladders/${L}`));
+    }
+  });
+});
+

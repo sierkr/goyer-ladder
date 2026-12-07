@@ -32,7 +32,9 @@ import {
   wijzigPartijOpServer, annuleerPartijOpServer   // v6.7.0: partij via de server
 } from './scores.js';
 import { getFirestore, doc, collection, onSnapshot, setDoc, getDoc, updateDoc, deleteDoc, getDocs, addDoc, query, where, orderBy } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
-import { autoAdvance, rondeVanSessie } from './auth.js';
+import { autoAdvance, rondeVanSessie, serverFoutTekst } from './auth.js';
+import { scoreInvoerStap, SCORE_WACHT_MS } from './config.js';   // v6.14.0 (A)
+import { waitForPendingWrites } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";   // v6.14.0 (B)
 import { renderUitslagen } from './uitslagen.js';
 
 
@@ -105,7 +107,7 @@ function koppelScoreListener(p) {
       if (zichtbaar) renderScorecard();
       renderMatchOverview();
     } catch (e) { console.warn('score-update renderen mislukt:', e); }
-  });
+  }, zetWachtrij);   // v6.14.0 (B): Firestore meldt of er nog iets in de wachtrij staat
 }
 
 function ontkoppelScoreListener() {
@@ -400,7 +402,7 @@ function renderScorecard() {
         min="1" max="12"
         tabindex="${tabIdx}"
         value="${val !== null ? val : ''}"
-        onfocus="this.select();setTimeout(()=>this.scrollIntoView({behavior:'smooth',block:'center'}),300)" oninput="updateScore('${escAttr(s.uid)}',${holeIdx},this.value);if(this.value.length>0)autoAdvance(this)"
+        onfocus="this.select();setTimeout(()=>this.scrollIntoView({behavior:'smooth',block:'center'}),300)" oninput="scoreVakInvoer(this,'${escAttr(s.uid)}',${holeIdx})"
         style="width:38px;padding:3px;text-align:center;font-size:13px;font-family:'DM Mono',monospace;border:1.5px solid #e0ddd4;border-radius:5px"
       ></td>`;
     });
@@ -421,6 +423,7 @@ function renderScorecard() {
 
   scorecardBody.innerHTML = bodyHtml;
   zetVasteKop(document.getElementById('scorecard-table'));   // v6.5.4
+  tekenVerzendStatus();   // v6.14.0 (B): de randen opnieuw na het tekenen
 
   // Herstel focus als die binnen de scorecard stond
   if (focusIsBinnenScorecard && focusedId) {
@@ -451,7 +454,10 @@ function renderScorecard() {
 // corrigeert, zonder dat een score ooit langer dan een halve seconde blijft
 // hangen. Bij het afsluiten van de partij wordt de buffer eerst geleegd.
 const _scoreDebounce = new Map(); // sleutel -> timeoutId
-const _scoreInVlucht = new Set(); // sleutels die nog wachten op wegschrijven
+// v6.14.0 (B): per sleutel sinds wanneer hij openstaat en hoeveel
+// schrijfacties onderweg zijn; een sleutel gaat pas weg als alles bevestigd is
+// en er geen nieuwe score voor hetzelfde vakje meer wacht.
+const _scoreInVlucht = new Map(); // sleutel -> { sinds, open }
 const SCORE_DEBOUNCE_MS = 400;
 
 function _scoreSleutel(ladderId, partijId, uid, holeIdx) {
@@ -460,6 +466,9 @@ function _scoreSleutel(ladderId, partijId, uid, holeIdx) {
 
 async function _flushScore(ladderId, partijId, uid, holeIdx, waarde) {
   const sleutel = _scoreSleutel(ladderId, partijId, uid, holeIdx);
+  const info = _scoreInVlucht.get(sleutel) || { sinds: Date.now(), open: 0 };
+  info.open++;
+  _scoreInVlucht.set(sleutel, info);
   try {
     await schrijfScore(ladderId, partijId, uid, holeIdx, waarde);
   } catch (e) {
@@ -467,26 +476,113 @@ async function _flushScore(ladderId, partijId, uid, holeIdx, waarde) {
     console.error('[updateScore] opslaan mislukt:', e?.code || e);
     toast('Score kon niet worden opgeslagen — controleer je verbinding');
   } finally {
-    _scoreInVlucht.delete(sleutel);
-    _scoreDebounce.delete(sleutel);
+    info.open--;
+    if (info.open <= 0 && !_scoreDebounce.has(sleutel)) _scoreInVlucht.delete(sleutel);
+    tekenVerzendStatus();
   }
 }
 
 /**
- * Wacht tot alle openstaande scores zijn weggeschreven. Wordt aangeroepen
- * vóór het afsluiten van een partij, zodat de laatste hole gegarandeerd
- * meetelt in de uitslagcontrole van de Cloud Function.
+ * Wacht tot alle openstaande scores bij de server zijn. Wordt aangeroepen vóór
+ * het afsluiten van een partij, zodat de laatste hole gegarandeerd meetelt in
+ * de uitslagcontrole en op de scorekaart van de server.
+ *
+ * v6.14.0 (evaluatie 7 dec 2026, B): tot nu wachtte dit op scores die al
+ * onderweg waren hoogstens 1 seconde, en op een score die nog moest vertrekken
+ * eindeloos (zonder bereik bleef "Uitslag verwerken" dan hangen). Nu: alles
+ * meteen versturen, dan wachten tot de server alles heeft (ook wat Firestore
+ * na een herstart nog in de wachtrij heeft), hoogstens `maxMs`. Lukt dat niet,
+ * dan NIET afsluiten (false) en dat zeggen; na het afsluiten weigert de
+ * database scores die later binnenkomen (regel sinds 6.7.0).
  */
-async function wachtOpScoreOpslag() {
-  // Alle lopende debounces meteen uitvoeren.
+const GEEN_BEREIK_AFSLUITEN = 'Geen bereik — je scores staan veilig op je telefoon; afsluiten lukt zodra je bereik hebt.';
+async function wachtOpScoreOpslag({ maxMs = 20000 } = {}) {
   for (const [sleutel, info] of Array.from(_scoreDebounce.entries())) {
     clearTimeout(info.timeoutId);
     _scoreDebounce.delete(sleutel);
-    await _flushScore(info.ladderId, info.partijId, info.uid, info.holeIdx, info.waarde);
+    _flushScore(info.ladderId, info.partijId, info.uid, info.holeIdx, info.waarde);
   }
-  // Kort wachten tot eventueel nog vliegende writes klaar zijn.
-  for (let i = 0; i < 20 && _scoreInVlucht.size > 0; i++) {
-    await new Promise(r => setTimeout(r, 50));
+  let gestopt = false;
+  const eigenScores = (async () => {
+    while (!gestopt && _scoreInVlucht.size > 0) await new Promise(r => setTimeout(r, 100));
+  })();
+  const klaar = Promise.all([eigenScores, waitForPendingWrites(db)]).then(() => true, () => true);
+  const melder = setTimeout(() => { try { toast('Je laatste scores worden nog verzonden…', maxMs); } catch (_) {} }, 1000);
+  const gelukt = await Promise.race([klaar, new Promise(r => setTimeout(() => r(false), maxMs))]);
+  gestopt = true;
+  clearTimeout(melder);
+  if (!gelukt) { try { toast(GEEN_BEREIK_AFSLUITEN, 12000); } catch (_) {} }
+  return gelukt;
+}
+
+// ============================================================
+//  v6.14.0 (evaluatie 7 dec 2026, B) — WACHT OP BEREIK
+// ------------------------------------------------------------
+//  Tot nu zag het scherm er zonder bereik precies zo uit als met. Nu krijgt
+//  een vakje waarvan de score na 3 seconden nog niet bij de server is een
+//  andere rand, en staat er boven de kaart "Wacht op bereik". Pas na 3 s, zodat
+//  het bij gewoon bereik niet bij elke toets even opflitst (een vals alarm
+//  maakt de melding waardeloos).
+//  Bron 1: wat deze app zelf nog onderweg heeft (_scoreInVlucht, per vakje).
+//  Bron 2: Firestore zelf (hasPendingWrites op de scorebladen), ook na een
+//  herstart van de app — dan weten we niet welk vakje, alleen dát er iets wacht.
+// ============================================================
+const VERZEND_DREMPEL_MS = 3000;
+let _verzendTimer = null;
+let _wachtrijSinds = null;
+function zetWachtrij(bezig) {
+  if (bezig) { if (_wachtrijSinds === null) _wachtrijSinds = Date.now(); }
+  else _wachtrijSinds = null;
+  tekenVerzendStatus();
+}
+function tekenVerzendStatus() {
+  try {
+    const nu = Date.now();
+    const p = mijnPartij();
+    const lang = new Set();
+    for (const [sleutel, info] of _scoreInVlucht) {
+      const delen = sleutel.split('|');
+      if (p && delen[1] === p.partijId && nu - info.sinds >= VERZEND_DREMPEL_MS) lang.add(`score-${delen[2]}-${delen[3]}`);
+    }
+    document.querySelectorAll('#scorecard-body input.score-wacht').forEach(inp => {
+      if (!lang.has(inp.id)) inp.classList.remove('score-wacht');
+    });
+    lang.forEach(id => document.getElementById(id)?.classList.add('score-wacht'));
+    const el = document.getElementById('score-verzendstatus');
+    if (el) {
+      const wachtrijLang = _wachtrijSinds !== null && nu - _wachtrijSinds >= VERZEND_DREMPEL_MS;
+      if (lang.size > 0) {
+        el.textContent = `Wacht op bereik — ${lang.size === 1 ? '1 score' : lang.size + ' scores'} nog niet verzonden`;
+        el.style.display = '';
+      } else if (wachtrijLang) {
+        el.textContent = 'Wacht op bereik — scores nog niet verzonden';
+        el.style.display = '';
+      } else {
+        el.style.display = 'none';
+      }
+    }
+    clearTimeout(_verzendTimer);
+    _verzendTimer = (_scoreInVlucht.size > 0 || _wachtrijSinds !== null) ? setTimeout(tekenVerzendStatus, 1000) : null;
+  } catch (e) { console.warn('verzendstatus tekenen mislukt:', e); }
+}
+
+// v6.14.0 (A): wat er na het intikken gebeurt — zie scoreInvoerStap() in
+// config.js. Na een 1 wacht de app even op een tweede cijfer.
+const _scoreWachtTimers = new Map();   // vakje-id -> timeoutId
+function scoreVakInvoer(input, uid, holeIdx) {
+  const stap = scoreInvoerStap(input.value);
+  clearTimeout(_scoreWachtTimers.get(input.id));
+  _scoreWachtTimers.delete(input.id);
+  if (stap === 'leeg') { input.value = ''; updateScore(uid, holeIdx, ''); return; }
+  updateScore(uid, holeIdx, input.value);
+  if (stap === 'door') { autoAdvance(input); return; }
+  if (stap === 'wacht') {
+    const id = input.id;
+    _scoreWachtTimers.set(id, setTimeout(() => {
+      _scoreWachtTimers.delete(id);
+      const nu = document.getElementById(id);
+      if (nu && document.activeElement === nu) autoAdvance(nu);
+    }, SCORE_WACHT_MS));
   }
 }
 
@@ -513,7 +609,7 @@ async function updateScore(spelerId, holeIdx, val) {
     const sleutel = _scoreSleutel(p.ladderId, p.partijId, spelerId, holeIdx);
     const bestaand = _scoreDebounce.get(sleutel);
     if (bestaand) clearTimeout(bestaand.timeoutId);
-    _scoreInVlucht.add(sleutel);
+    if (!_scoreInVlucht.has(sleutel)) _scoreInVlucht.set(sleutel, { sinds: Date.now(), open: 0 });
     const info = {
       ladderId: p.ladderId, partijId: p.partijId, uid: spelerId, holeIdx, waarde,
       timeoutId: setTimeout(() => {
@@ -522,6 +618,7 @@ async function updateScore(spelerId, holeIdx, val) {
       }, SCORE_DEBOUNCE_MS),
     };
     _scoreDebounce.set(sleutel, info);
+    tekenVerzendStatus();
   } catch(e) { console.error('updateScore mislukt:', e); }
 }
 
@@ -1098,7 +1195,7 @@ async function editPartijHcp(spelerId) {
   try { await wijzigPartijOpServer(p.ladderId, p); }
   catch (e) {
     console.error('editPartijHcp: opslaan mislukt:', e);
-    toast('Handicap niet opgeslagen: ' + (e?.message || 'controleer je verbinding'), 7000);
+    toast('Handicap niet opgeslagen: ' + serverFoutTekst(e, 'controleer je verbinding'), 7000);   // v6.14.0 (C)
     renderRonde();
     return;
   }
@@ -1574,7 +1671,9 @@ async function _rondSpelvormAf(p, eindstand, archief, meldingKlaar) {
       (p.spelers || []).forEach((s2, i) => { weergave.bonus[s2.uid] = kaart.spelers[i]?.bonus ?? 0; });
     }
   }
-  await wachtOpScoreOpslag();   // de server leest de scorekaart van de scorebladen
+  // de server leest de scorekaart van de scorebladen; v6.14.0 (B): niet
+  // afsluiten zolang niet alles verzonden is.
+  if (!(await wachtOpScoreOpslag())) return false;
   try {
     const res = await _verwerkPartijUitslagFn({
       ladderId: p.ladderId,
@@ -1586,9 +1685,7 @@ async function _rondSpelvormAf(p, eindstand, archief, meldingKlaar) {
     spelerRegels = res?.data?.spelerRegels || [];
   } catch (e) {
     console.error('verwerkPartijUitslag (spelvorm) mislukt:', e);
-    toast(e?.message && e.code !== 'internal'
-      ? e.message
-      : 'Afsluiten mislukt — de partij blijft staan. Probeer opnieuw.');
+    toast(serverFoutTekst(e, 'Afsluiten mislukt — de partij blijft staan. Probeer opnieuw.'));   // v6.14.0 (C)
     return false;
   }
 
@@ -1800,7 +1897,8 @@ async function bevestigUitslag() {
   // v5.0.0 (punt 4): eerst zeker weten dat elke ingevulde hole is
   // weggeschreven. Anders zou de server de laatste hole nog niet zien bij
   // de uitslagcontrole hieronder (en niet op de scorekaart).
-  await wachtOpScoreOpslag();
+  // v6.14.0 (B): lukt dat niet, dan niet afsluiten (de melding staat er al).
+  if (!(await wachtOpScoreOpslag())) return;
   try {
     // v5.0.0 (punt 2): partijId gaat mee. De server controleert daarmee dat
     // de partij bestaat, dat deze matchups erbij horen, dat jij meespeelde,
@@ -1823,9 +1921,7 @@ async function bevestigUitslag() {
     // De server geeft begrijpelijke redenen terug (verkeerde winnaar bij
     // ingevulde scores, geen deelnemer, partij niet gevonden). Die tonen we
     // letterlijk, want ze zijn voor de speler oplosbaar.
-    const melding = e?.message && e.code !== 'internal'
-      ? e.message
-      : 'Ladderstand bijwerken mislukt — scores zijn niet verwerkt. Probeer opnieuw.';
+    const melding = serverFoutTekst(e, 'Ladderstand bijwerken mislukt — scores zijn niet verwerkt. Probeer opnieuw.');   // v6.14.0 (C)
     toast(melding);
     return;
   }
@@ -2009,7 +2105,7 @@ async function annuleerEigenPartij() {
   try { await annuleerPartijOpServer(p.ladderId, p.partijId); }
   catch (e) {
     console.error('annuleren mislukt:', e);
-    toast('Annuleren mislukt: ' + (e?.message || 'controleer je verbinding'), 7000);
+    toast('Annuleren mislukt: ' + serverFoutTekst(e, 'controleer je verbinding'), 7000);   // v6.14.0 (C)
     return;
   }
   ruimPartijLokaalOp(p.ladderId, p.partijId);
@@ -2042,7 +2138,7 @@ async function verwijderActievePartij() {
     try { await annuleerPartijOpServer(ladderId, partijId); }
     catch (e) {
       console.error('verwijderen mislukt:', e);
-      toast('Verwijderen mislukt: ' + (e?.message || 'controleer je verbinding'), 7000);
+      toast('Verwijderen mislukt: ' + serverFoutTekst(e, 'controleer je verbinding'), 7000);   // v6.14.0 (C)
       return;
     }
     ruimPartijLokaalOp(ladderId, partijId);
@@ -2156,5 +2252,5 @@ async function vraagWatchPin() {
   }
 }
 
-export { matchScoreTekst, matchWinnaarUitScores, zetAmerikaaanjePositie, zetHighlowWinnaar, toonEindstandKeuze, renderRonde, renderScorecard, updateScore, toggleScorecard, getHcpSlagenOpHole, berekenMatchStand, renderMatchOverview, editPartijHcp, openUitslagModal, setWinnaar, skipMatchup, bevestigUitslag, sluitUitslagEnGaNaarLadder, showLadderChanges, annuleerEigenPartij, verwijderActievePartij, ruimPartijLokaalOp, wachtOpScoreOpslag, vraagWatchPin };
+export { scoreVakInvoer, matchScoreTekst, matchWinnaarUitScores, zetAmerikaaanjePositie, zetHighlowWinnaar, toonEindstandKeuze, renderRonde, renderScorecard, updateScore, toggleScorecard, getHcpSlagenOpHole, berekenMatchStand, renderMatchOverview, editPartijHcp, openUitslagModal, setWinnaar, skipMatchup, bevestigUitslag, sluitUitslagEnGaNaarLadder, showLadderChanges, annuleerEigenPartij, verwijderActievePartij, ruimPartijLokaalOp, wachtOpScoreOpslag, vraagWatchPin };
 // v3.0.2

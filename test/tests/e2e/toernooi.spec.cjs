@@ -3041,3 +3041,51 @@ test.describe('Toernooi — de hele route', () => {
   });
 
 });
+
+// ============================================================
+//  v6.14.0 (evaluatie 7 dec 2026, A) — TWEE CIJFERS OP DE TOERNOOIKAART
+// ------------------------------------------------------------
+//  Op het rondescherm gemeten: "10" werd 1 hier en 0 in het volgende vakje.
+//  De toernooikaart had dezelfde code. Echte toetsaanslagen.
+// ============================================================
+test.describe('Toernooikaart (v6.14.0)', () => {
+  test('SCORE-INVOER TOERNOOI: "10" blijft 10, een 0 wordt leeggemaakt', async ({ page }) => {
+    test.setTimeout(180000);
+    jaOpAlles(page);
+    await inloggen(page, 'coord@MPladder.stb');
+    await naarToernooi(page);
+    await vulAanmaakformulier(page, 'Tweecijfers', 1);
+    for (const n of ['Anna Speler', 'Bram Speler']) await kiesSpeler(page, n);
+    await naarFlightIndeling(page);
+    await slaOpEnStart(page);
+    await expect(page.locator('#toernooi-detail')).toContainText('Tweecijfers', { timeout: 15000 });
+    const vakken = page.locator('#t-scorecard-wrap input[type=number]');
+    await expect(vakken.first()).toBeVisible({ timeout: 20000 });
+    // ⚠ Gemeten 7 dec 2026: in 2 van 3 volle toernooireeksen ging wat hier
+    // direct na het starten werd ingetikt verloren (vakje weer leeg, of de
+    // cursor weg), zonder dat deze wijziging de kaart opnieuw tekent. Een
+    // speler begint pas na even; de proef wacht daarom ook. Het verschijnsel
+    // zelf staat als punt voor stap 5 in OPENSTAAND/Goyer-Ladder.md.
+    await page.waitForTimeout(3000);
+    // De toernooikaart springt per speler naar de volgende hole (tabindex + 1).
+    const t0 = Number(await vakken.nth(0).getAttribute('tabindex'));
+    const vak = (n) => page.locator(`#t-scorecard-wrap input[tabindex="${t0 + n}"]`);
+    const focus = () => page.evaluate(() => document.activeElement?.getAttribute('tabindex'));
+    await vak(0).click();
+    await page.keyboard.type('10');
+    await page.waitForTimeout(300);
+    await expect(vak(0), 'het eerste vakje houdt 10').toHaveValue('10');
+    await expect(vak(1), 'het volgende vakje blijft leeg').toHaveValue('');
+    expect(await focus(), 'de cursor staat in het volgende vakje').toBe(String(t0 + 1));
+    await page.keyboard.type('0');
+    await page.waitForTimeout(300);
+    await expect(vak(1), 'een 0 wordt leeggemaakt').toHaveValue('');
+    await page.keyboard.type('1');
+    await page.waitForTimeout(400);
+    expect(await focus(), 'na een 1 wacht de cursor nog').toBe(String(t0 + 1));
+    await page.waitForTimeout(1300);
+    await expect(vak(1), 'een 1 blijft staan').toHaveValue('1');
+    expect(await focus(), 'en na een korte pauze springt de cursor door').toBe(String(t0 + 2));
+  });
+});
+

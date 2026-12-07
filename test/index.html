@@ -245,6 +245,8 @@
   input:not([type=checkbox]):not([type=radio]) { -webkit-appearance: none; }
   input:focus, select:focus { outline: none; border-color: var(--green); }
   input[type=number] { font-family: 'DM Mono', monospace; }
+  /* v6.14.0 (B): een score die nog niet bij de server is — een andere rand, geen symbool */
+  input.score-wacht { box-shadow: 0 0 0 2px var(--gold); background: var(--warning-bg); }
   input[type=number]::-webkit-inner-spin-button,
   input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none !important; margin: 0 !important; }
   input[type=number] { -moz-appearance: textfield !important; appearance: textfield !important; }
@@ -2305,6 +2307,8 @@
         <h2>Scorekaart</h2>
       </div>
       <div class="card-collapse">
+        <!-- v6.14.0 (B): zichtbaar zolang scores na 3 s nog niet bij de server zijn -->
+        <div id="score-verzendstatus" style="display:none;margin:8px 12px 0;padding:8px 10px;border-radius:8px;background:var(--warning-bg);color:var(--warning-text);font-size:13px;font-weight:600"></div>
         <div style="overflow-x:auto">
         <form onsubmit="return false" action="#">
         <table class="scorecard" id="scorecard-table">
