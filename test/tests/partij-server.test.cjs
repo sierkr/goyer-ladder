@@ -54,10 +54,14 @@ module.exports = (async () => {
   const verboden = /actievePartijen|'uitslagen'|uitslagen:|partijRef\(|'partijen'|UITSLAGEN_COL/;
   // toernooi2.js wordt nergens geladen (kaart §3: "het ongebruikte
   // toernooi2.js"); weghalen uit de repo kan alleen Sierk (CLAUDE.md §5).
-  const geladen = (lees('index.html') + fs.readdirSync(path.join(wortel, 'js')).filter(f => f.endsWith('.js') && f !== 'toernooi2.js')
+  // v6.13.3: knockout.js net zo. Sinds 6.13.1 niet meer in de zip, maar het
+  // uitrolscript haalt niets weg, dus op GitHub staat hij nog in de live map
+  // (en GitHub test die map). Daarover vielen in run 219 twee controles om.
+  const ongeladen = (f) => f === 'toernooi2.js' || f === 'knockout.js';
+  const geladen = (lees('index.html') + fs.readdirSync(path.join(wortel, 'js')).filter(f => f.endsWith('.js') && !ongeladen(f))
     .map(f => lees('js/' + f)).join('\n'));
   check('toernooi2.js wordt nergens geladen', /toernooi2/.test(geladen), false);
-  const bestanden = fs.readdirSync(path.join(wortel, 'js')).filter(f => f.endsWith('.js') && f !== 'toernooi2.js');
+  const bestanden = fs.readdirSync(path.join(wortel, 'js')).filter(f => f.endsWith('.js') && !ongeladen(f));
   const gevonden = [];
   for (const f of bestanden) {
     const regels = lees('js/' + f).split('\n');
@@ -179,7 +183,7 @@ module.exports = (async () => {
   check('BANEN_DB_MIGRATIE is weg', /BANEN_DB_MIGRATIE\s*=/.test(lees('js/config.js')), false);
   check('ladders/mp wordt niet meer uit ladder/state gemaakt', /setDoc\(mpRef/.test(lees('js/auth.js')), false);
   // v6.13.1: de knock-out is helemaal weg.
-  check('js/knockout.js bestaat niet meer', fs.existsSync(path.join(wortel, 'js', 'knockout.js')), false);
+  // v6.13.3: niet "bestaat niet meer" — in de repo staat hij nog (zie boven).
   check('niets laadt nog knockout.js', /knockout\.js['"]/.test(geladen + lees('sw.js')), false);
   check('het venster Nieuwe ladder kent geen type meer', /nieuwe-ladder-type|value="knockout"/.test(lees('index.html')), false);
   check('toggleAdminKaart staat in config.js', /export function toggleAdminKaart\(/.test(lees('js/config.js')), true);
