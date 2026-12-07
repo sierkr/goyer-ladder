@@ -183,6 +183,16 @@ module.exports = (async () => {
   check('niets laadt nog knockout.js', /knockout\.js['"]/.test(geladen + lees('sw.js')), false);
   check('het venster Nieuwe ladder kent geen type meer', /nieuwe-ladder-type|value="knockout"/.test(lees('index.html')), false);
   check('toggleAdminKaart staat in config.js', /export function toggleAdminKaart\(/.test(lees('js/config.js')), true);
+  // v6.13.2: eigen invoer tekent de totaalrij en de punten meteen bij, uit
+  // dezelfde functies als de volledige kaart (Sierk, 7 dec 2026).
+  const rondeBron = lees('js/ronde.js');
+  const updateScoreBron = (rondeBron.match(/^async function updateScore\([\s\S]*?\n\}/m) || [''])[0];
+  const renderKaartBron = (rondeBron.match(/^function renderScorecard\([\s\S]*?\n\}/m) || [''])[0];
+  check('updateScore tekent de totalen bij', /werkScorecardTotalenBij\(\)/.test(updateScoreBron), true);
+  check('de kaart maakt puntencel en totaalrij met dezelfde functies',
+    [/_puntenCelHtml\(p, holeIdx, _sv\)/.test(renderKaartBron), /_totaalRijInhoud\(p, _sv\)/.test(renderKaartBron)], [true, true]);
+  check('het bijtekenen vervangt geen invoervakjes', /scorecard-body'\)\.innerHTML|<input/.test(
+    (rondeBron.match(/^function werkScorecardTotalenBij\([\s\S]*?\n\}/m) || ['<input'])[0]), false);
   const srv13 = lees('functions/index.js');
   for (const naam of ['voegBaanToe', 'verwijderBaan', 'ruimOudeScorekaartenOp']) {
     check(`server: ${naam} bestaat`, new RegExp(`exports\\.${naam} = onCall`).test(srv13), true);

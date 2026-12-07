@@ -235,6 +235,108 @@ function renderRonde() {
   }
 }
 
+// ============================================================
+//  v6.13.2 — DE TOTALEN EN PUNTEN OP ÉÉN PLEK
+// ------------------------------------------------------------
+//  Sierk, 7 dec 2026: "Ook de score tijdens de ronde wordt niet meteen goed
+//  opgeteld weergegeven. Je moet de tab verlaten en weer terug voordat deze
+//  klopt." Gemeten op de pc: drie holes ingetikt, de kaart werd nooit opnieuw
+//  getekend en de totaalrij bleef "—" (op 6.6.3 wel, binnen ongeveer 5 s).
+//
+//  Waarom: bij eigen invoer tekende updateScore() alleen het matchoverzicht.
+//  De totaalrij en de puntenkolom kwamen pas bij als de scoreluisteraar iets
+//  nieuws zag. Maar de eigen score stond dan al in het geheugen ("niets
+//  nieuws"). Tot 6.7.0 tekende de vijf-secondenkopie naar het ladderblad de
+//  kaart steeds opnieuw; die is in 6.7.0 weggehaald (route stap 1b).
+//
+//  Nu maken deze twee functies de puntencel per hole en de totaalrij. Zowel
+//  renderScorecard() als werkScorecardTotalenBij() gebruiken ze. Het
+//  bijtekenen vervangt alleen deze cellen, nooit de invoervakjes, zodat het
+//  toetsenbord open blijft en autoAdvance() gewoon doorspringt.
+// ============================================================
+function _puntenCelHtml(p, holeIdx, _sv) {
+  const id = `id="sc-punten-${holeIdx}"`;
+  // v3.0.0-11.97: Amerikaantje punten-kolom
+  if (p.speltype === 'amerikaantje') {
+    const punten = berekenAmerikaaanjeHole(holeIdx);
+    return punten
+      ? `<td ${id} style="text-align:center;font-family:'DM Mono',monospace;font-size:12px;color:var(--mid);white-space:nowrap">${esc(punten.join('-'))}</td>`
+      : `<td ${id} style="text-align:center;color:var(--light);font-size:11px">—</td>`;
+  }
+  if (p.speltype === 'highlow') {
+    // v3.0.3: team-punten deze hole (T1–T2)
+    const hl = berekenHighlowHole(holeIdx);
+    return hl
+      ? `<td ${id} style="text-align:center;font-family:'DM Mono',monospace;font-size:12px;color:var(--mid);white-space:nowrap">${hl.teamPunten[0]}–${hl.teamPunten[1]}</td>`
+      : `<td ${id} style="text-align:center;color:var(--light);font-size:11px">—</td>`;
+  }
+  if (_sv) {
+    // v5.51.0: punten van de nieuwe spelvormen. "kies" bij Wolf als de wolf
+    // nog niet heeft gekozen; "→ 3" bij Skins als de hole doorschuift.
+    const h = _sv.perHole[holeIdx];
+    // v5.52.0: bonussen bij Skins als tweede regel, bijv. "+0-1-0".
+    const bon = _sv.info?.bonus?.perHole?.[holeIdx];
+    const bonTekst = bon ? `<div style="font-size:10px;color:var(--gold)">+${esc(bon.join('-'))}</div>` : '';
+    return h
+      ? `<td ${id} style="text-align:center;font-family:'DM Mono',monospace;font-size:12px;color:${h.open ? 'var(--red)' : 'var(--mid)'};white-space:nowrap">${esc(h.tekst)}${bonTekst}</td>`
+      : `<td ${id} style="text-align:center;color:var(--light);font-size:11px">—${bonTekst}</td>`;
+  }
+  return '';
+}
+
+function _totaalRijInhoud(p, _sv) {
+  let html = `<td style="padding:6px 8px;font-size:12px;font-weight:600;color:var(--mid)">Totaal</td>`;
+  p.spelers.forEach(s => {
+    const scoreArr = Array.isArray(p.scores?.[s.uid]) ? p.scores[s.uid] : [];
+    let totaal = 0;
+    p.holes.forEach((_, holeIdx) => { const val = scoreArr[holeIdx] ?? null; if (val !== null) totaal += val; });
+    const filled = scoreArr.filter(v => v !== null).length;
+    html += `<td style="text-align:center;font-family:'DM Mono',monospace;font-weight:700;font-size:14px">${filled > 0 ? totaal : '—'}</td>`;
+  });
+  // v3.0.0-11.97: totaal punten kolom
+  if (p.speltype === 'amerikaantje') {
+    const totaalPunten = p.spelers.map((s, si) => {
+      let som = 0;
+      p.holes.forEach((_, hi) => {
+        const pt = berekenAmerikaaanjeHole(hi);
+        if (pt) som += pt[si];
+      });
+      return som;
+    });
+    html += `<td style="text-align:center;font-family:'DM Mono',monospace;font-weight:700;font-size:13px;color:var(--green)">${esc(totaalPunten.join('-'))}</td>`;
+  } else if (p.speltype === 'highlow') {
+    // v3.0.3: team-totalen
+    let tA = 0, tB = 0;
+    p.holes.forEach((_, hi) => {
+      const hl = berekenHighlowHole(hi);
+      if (hl) { tA += hl.teamPunten[0]; tB += hl.teamPunten[1]; }
+    });
+    html += `<td style="text-align:center;font-family:'DM Mono',monospace;font-weight:700;font-size:13px;color:var(--green)">${tA}–${tB}</td>`;
+  } else if (_sv) {
+    // v5.52.0: bij bonussen de skins en de bonussen apart, plus wat telt.
+    const bi = _sv.info?.bonus;
+    const tot = bi ? _sv.info.skinsTotalen : _sv.totalen;
+    const extra = bi ? `<div style="font-size:10px;font-weight:400;color:var(--gold)">+${esc(bi.totalen.join('-'))} bonus</div>` : '';
+    html += `<td style="text-align:center;font-family:'DM Mono',monospace;font-weight:700;font-size:13px;color:var(--green)">${esc(tot.map(_puntTekst).join('-'))}${extra}</td>`;
+  }
+  return html;
+}
+
+// Na eigen invoer: alleen de puntencellen en de totaalrij opnieuw, met wat er
+// nu in het geheugen staat. Raakt geen invoervakje aan.
+function werkScorecardTotalenBij() {
+  const p = mijnPartij();
+  if (!p || !Array.isArray(p.holes)) return;
+  const rij = document.getElementById('sc-totaalrij');
+  if (!rij) return;
+  const _sv = spelvormUitkomst(p);
+  p.holes.forEach((_, holeIdx) => {
+    const cel = document.getElementById(`sc-punten-${holeIdx}`);
+    if (cel) cel.outerHTML = _puntenCelHtml(p, holeIdx, _sv);
+  });
+  rij.innerHTML = _totaalRijInhoud(p, _sv);
+}
+
 function renderScorecard() {
   const p = mijnPartij();
   if (!p) return;
@@ -273,8 +375,6 @@ function renderScorecard() {
   // DOM-volgorde: hole1/speler1, hole1/speler2, hole2/speler1 ...
   // Zodat iOS pijltjes per hole langs alle spelers gaan
   let bodyHtml = '';
-  const totalen = {};
-  p.spelers.forEach(s => { totalen[s.uid] = 0; });
 
   p.holes.forEach((h, holeIdx) => {
     bodyHtml += `<tr>
@@ -290,7 +390,6 @@ function renderScorecard() {
     p.spelers.forEach((s, si) => {
       const scoreArr = Array.isArray(p.scores?.[s.uid]) ? p.scores[s.uid] : [];
       const val = scoreArr[holeIdx] ?? null;
-      if (val !== null) totalen[s.uid] = (totalen[s.uid] || 0) + val;
       const inputId = `score-${s.uid}-${holeIdx}`;
       const tabIdx = holeIdx * p.spelers.length + si + 1;
       bodyHtml += `<td style="text-align:center"><input
@@ -305,71 +404,13 @@ function renderScorecard() {
         style="width:38px;padding:3px;text-align:center;font-size:13px;font-family:'DM Mono',monospace;border:1.5px solid #e0ddd4;border-radius:5px"
       ></td>`;
     });
-    // v3.0.0-11.97: Amerikaantje punten-kolom
-    if (p.speltype === 'amerikaantje') {
-      const punten = berekenAmerikaaanjeHole(holeIdx);
-      if (punten) {
-        bodyHtml += `<td style="text-align:center;font-family:'DM Mono',monospace;font-size:12px;color:var(--mid);white-space:nowrap">${esc(punten.join('-'))}</td>`;
-      } else {
-        bodyHtml += `<td style="text-align:center;color:var(--light);font-size:11px">—</td>`;
-      }
-    } else if (p.speltype === 'highlow') {
-      // v3.0.3: team-punten deze hole (T1–T2)
-      const hl = berekenHighlowHole(holeIdx);
-      if (hl) {
-        bodyHtml += `<td style="text-align:center;font-family:'DM Mono',monospace;font-size:12px;color:var(--mid);white-space:nowrap">${hl.teamPunten[0]}–${hl.teamPunten[1]}</td>`;
-      } else {
-        bodyHtml += `<td style="text-align:center;color:var(--light);font-size:11px">—</td>`;
-      }
-    } else if (_sv) {
-      // v5.51.0: punten van de nieuwe spelvormen. "kies" bij Wolf als de wolf
-      // nog niet heeft gekozen; "→ 3" bij Skins als de hole doorschuift.
-      const h = _sv.perHole[holeIdx];
-      // v5.52.0: bonussen bij Skins als tweede regel, bijv. "+0-1-0".
-      const bon = _sv.info?.bonus?.perHole?.[holeIdx];
-      const bonTekst = bon ? `<div style="font-size:10px;color:var(--gold)">+${esc(bon.join('-'))}</div>` : '';
-      bodyHtml += h
-        ? `<td style="text-align:center;font-family:'DM Mono',monospace;font-size:12px;color:${h.open ? 'var(--red)' : 'var(--mid)'};white-space:nowrap">${esc(h.tekst)}${bonTekst}</td>`
-        : `<td style="text-align:center;color:var(--light);font-size:11px">—${bonTekst}</td>`;
-    }
+    bodyHtml += _puntenCelHtml(p, holeIdx, _sv);   // v6.13.2: één bron, ook voor het bijtekenen
     bodyHtml += '</tr>';
     bodyHtml += _extraRijHtml(p, holeIdx, naamMap);   // v5.51.0: Wolf / Bingo Bango Bongo
   });
 
-  // Totaalrij
-  bodyHtml += '<tr style="border-top:2px solid #e0ddd4">';
-  bodyHtml += `<td style="padding:6px 8px;font-size:12px;font-weight:600;color:var(--mid)">Totaal</td>`;
-  p.spelers.forEach(s => {
-    const scoreArr2 = Array.isArray(p.scores?.[s.uid]) ? p.scores[s.uid] : [];
-    const filled = scoreArr2.filter(v => v !== null).length;
-    bodyHtml += `<td style="text-align:center;font-family:'DM Mono',monospace;font-weight:700;font-size:14px">${filled > 0 ? totalen[s.uid] : '—'}</td>`;
-  });
-  // v3.0.0-11.97: totaal punten kolom
-  if (p.speltype === 'amerikaantje') {
-    const totaalPunten = p.spelers.map((s, si) => {
-      let som = 0;
-      p.holes.forEach((_, hi) => {
-        const pt = berekenAmerikaaanjeHole(hi);
-        if (pt) som += pt[si];
-      });
-      return som;
-    });
-    bodyHtml += `<td style="text-align:center;font-family:'DM Mono',monospace;font-weight:700;font-size:13px;color:var(--green)">${esc(totaalPunten.join('-'))}</td>`;
-  } else if (p.speltype === 'highlow') {
-    // v3.0.3: team-totalen
-    let tA = 0, tB = 0;
-    p.holes.forEach((_, hi) => {
-      const hl = berekenHighlowHole(hi);
-      if (hl) { tA += hl.teamPunten[0]; tB += hl.teamPunten[1]; }
-    });
-    bodyHtml += `<td style="text-align:center;font-family:'DM Mono',monospace;font-weight:700;font-size:13px;color:var(--green)">${tA}–${tB}</td>`;
-  } else if (_sv) {
-    // v5.52.0: bij bonussen de skins en de bonussen apart, plus wat telt.
-    const bi = _sv.info?.bonus;
-    const tot = bi ? _sv.info.skinsTotalen : _sv.totalen;
-    const extra = bi ? `<div style="font-size:10px;font-weight:400;color:var(--gold)">+${esc(bi.totalen.join('-'))} bonus</div>` : '';
-    bodyHtml += `<td style="text-align:center;font-family:'DM Mono',monospace;font-weight:700;font-size:13px;color:var(--green)">${esc(tot.map(_puntTekst).join('-'))}${extra}</td>`;
-  }
+  // Totaalrij — v6.13.2: met een id, zodat updateScore() hem kan bijtekenen.
+  bodyHtml += `<tr id="sc-totaalrij" style="border-top:2px solid #e0ddd4">${_totaalRijInhoud(p, _sv)}`;
   bodyHtml += '</tr>';
 
   // v3.0.0-11.21: onthoud waar focus stond vóór innerHTML vervanging,
@@ -465,6 +506,9 @@ async function updateScore(spelerId, holeIdx, val) {
     }
     p.scores[spelerId][holeIdx] = waarde;
     renderMatchOverview();
+    // v6.13.2: de totaalrij en de punten meteen bijtekenen. Tot nu wachtte dat
+    // op de scoreluisteraar, en die zag bij eigen invoer "niets nieuws".
+    werkScorecardTotalenBij();
 
     const sleutel = _scoreSleutel(p.ladderId, p.partijId, spelerId, holeIdx);
     const bestaand = _scoreDebounce.get(sleutel);
