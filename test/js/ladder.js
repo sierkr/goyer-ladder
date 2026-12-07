@@ -6,7 +6,6 @@ import { store, alleLadders, activeLadderId, huidigeBruiker, alleToernooien, arc
 import { getLadderConfig, getLadderData, isBeheerderRol, isCoordinatorRol, toast, meldFout, zorgVoorLadderListeners,
          markeerOpstartLadder } from './auth.js';
 import { getFirestore, doc, collection, onSnapshot, setDoc, getDoc, updateDoc, deleteDoc, deleteField, getDocs, addDoc, query, where, orderBy } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
-import { renderKnockoutLadderKaart } from './knockout.js';
 import { getLadderSpelers, isInLadder, ladderStandenGeladen,
          herstartStandenListeners, ladderNamenCompleet } from './ladder-view.js';
 
@@ -687,11 +686,8 @@ async function renderLadder() {
   // "ladder met namen" voor de regel onderaan Beheer.
   let allesKlaar = true;
   wrap.innerHTML = ladderData.map(l => {
-    const isKnockout = (l.data.type || l.type) === 'knockout';
-
-    if (isKnockout) {
-      return renderKnockoutLadderKaart(l);
-    }
+    // v6.13.1: de knock-out is weg (besluit Sierk 7 dec 2026). Een ladder met
+    // het oude type 'knockout' (op live is er geen) verschijnt als ranking.
 
     // Gebruik view-laag (fase 9a) — haalt spelers uit spelers/{uid} + standen/{uid}
     // v3.0.0-11.102: weergavevolgorde via activiteitssysteem (inactiviteit/bonussen)

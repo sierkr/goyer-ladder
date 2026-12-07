@@ -31,7 +31,6 @@ import {
   schrijfScore, luisterOpScores, leesScores, arrayNaarHolesMap,
   wijzigPartijOpServer, annuleerPartijOpServer   // v6.7.0: partij via de server
 } from './scores.js';
-import { verwerkKnockoutUitslag } from './knockout.js';
 import { getFirestore, doc, collection, onSnapshot, setDoc, getDoc, updateDoc, deleteDoc, getDocs, addDoc, query, where, orderBy } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { autoAdvance, rondeVanSessie } from './auth.js';
 import { renderUitslagen } from './uitslagen.js';
@@ -1799,8 +1798,7 @@ async function bevestigUitslag() {
   // maken (5 dec 2026). Nu legt verwerkPartijUitslag de stand van VÓÓR de
   // partij vast, in dezelfde schrijfactie als de verschuiving.
 
-  // Update knockout bracket als dit een knockout ladder is
-  await verwerkKnockoutUitslag(p);
+  // v6.13.1: hier werkte de app het knock-outschema bij; de knock-out is weg.
 
   showLadderChanges(changes, null, telt
     ? undefined

@@ -7,7 +7,6 @@ const _voegBaanToeFn  = httpsCallable(functions, 'voegBaanToe');
 const _verwijderBaanFn = httpsCallable(functions, 'verwijderBaan');
 import { store, alleLadders, activeLadderId, alleToernooien, huidigeBruiker, playerSlotCount, aangepasteBanen } from './store.js';
 import { getLadderData, isBeheerderRol, isCoordinatorRol, toast, meldFout, rondeVanSessie } from './auth.js';
-import { objNaarRondes } from './knockout.js';
 import { getLadderSpelers, isInLadder } from './ladder-view.js';
 // v5.0.0 (punt 4): partijen krijgen een eigen document met scores per speler.
 import { startPartijOpServer, wijzigPartijOpServer } from './scores.js';   // v6.7.0: via de server
@@ -435,7 +434,6 @@ function initPartijForm() {
       const gekoppeld = uidLocal ? ladderSpelers.find(s => s.uid === uidLocal) : null;
       if (gekoppeld) {
         selecteerPartijSpeler(1, gekoppeld.id, gekoppeld.naam, gekoppeld.hcp);
-        vulKnockoutTegenstander(gekoppeld.naam);
       }
     }
   };
@@ -444,26 +442,8 @@ function initPartijForm() {
   // v11.19: starthole + aantal-holes inputs zijn direct zichtbaar, geen selector meer
 }
 
-function vulKnockoutTegenstander(spelersNaam) {
-  const ladderId = document.getElementById('partij-ladder-select')?.value || activeLadderId;
-  getDoc(doc(db, 'ladders', ladderId)).then(snap => {
-    if (!snap.exists()) return;
-    const data = snap.data();
-    if ((data.type || '') !== 'knockout') return;
-    const rondes = objNaarRondes(data.rondes);
-    const huidigeRonde = rondes[rondes.length - 1] || [];
-    const mijnPartij = huidigeRonde.find(p =>
-      (p.a === spelersNaam || p.b === spelersNaam) && !p.winnaar
-    );
-    if (mijnPartij) {
-      const tegenstander = mijnPartij.a === spelersNaam ? mijnPartij.b : mijnPartij.a;
-      if (tegenstander) {
-        const tegenspeler = getPartijLadderSpelers().find(s => s.naam === tegenstander);
-        if (tegenspeler) selecteerPartijSpeler(2, tegenspeler.uid, tegenspeler.naam, tegenspeler.hcp);
-      }
-    }
-  }).catch(e => console.error('vulKnockoutTegenstander mislukt:', e));
-}
+// v6.13.1: vulKnockoutTegenstander (de tegenstander uit het knock-outschema
+// voorinvullen) is weg, met de knock-out.
 
 function getPartijLadderSpelers() {
   const ladderId = document.getElementById('partij-ladder-select')?.value || activeLadderId;
@@ -488,7 +468,6 @@ function herlaadPartijSpelers() {
     const zelf = uid ? spelers.find(s => s.uid === uid) : null;
     if (zelf) {
       selecteerPartijSpeler(1, zelf.id, zelf.naam, zelf.hcp);
-      vulKnockoutTegenstander(zelf.naam);
     }
   }
 }
@@ -1640,4 +1619,4 @@ function renderHcpBlok(spelers, holes, bron, containerId, speltype) {
 
 // ============================================================
 
-export { addPlayerSlot, alleBANEN, annuleerPartijBewerken, bewerkPartijInstellingen, filterPartijSpelers, getPartijLadderSpelers, herlaadPartijSpelers, initPartijForm, kortNaam, kortNaamMap, mijnPartij, onBaanSelect, onHcpOptieChange, onSpeltypeChange, refreshPlayerSlotOptions, removeSlot, renderHandmatigHoles, renderHcpBlok, scanScorekaartFoto, selecteerPartijSpeler, selecteerPartijSpelerEl, slaAangepasteBaanOp, slaPartijFormulierOp, sluitSpelerLijst, startPartij, verwijderAangepasteBaan, voegGastSpelerToeAanPartij, vulKnockoutTegenstander, zoekPartijSpeler };
+export { addPlayerSlot, alleBANEN, annuleerPartijBewerken, bewerkPartijInstellingen, filterPartijSpelers, getPartijLadderSpelers, herlaadPartijSpelers, initPartijForm, kortNaam, kortNaamMap, mijnPartij, onBaanSelect, onHcpOptieChange, onSpeltypeChange, refreshPlayerSlotOptions, removeSlot, renderHandmatigHoles, renderHcpBlok, scanScorekaartFoto, selecteerPartijSpeler, selecteerPartijSpelerEl, slaAangepasteBaanOp, slaPartijFormulierOp, sluitSpelerLijst, startPartij, verwijderAangepasteBaan, voegGastSpelerToeAanPartij, zoekPartijSpeler };

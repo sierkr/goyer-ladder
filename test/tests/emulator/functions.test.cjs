@@ -1703,6 +1703,13 @@ async function main() {
     await db.doc(`spelers/${BUITEN}`).update({ rol: 'speler' });
   }
 
+  // ══ v6.13.1: de knock-out is weg — een nieuwe ladder is altijd ranking ══
+  {
+    await zetLadderKlaar();
+    await roepAan('maakLadder', { id: 'ko_proef_1', naam: 'KO proef', type: 'knockout' }, tokenBeh);
+    R.check('v6.13.1 ladder: type knockout gevraagd → ranking gemaakt', (await db.doc('ladders/ko_proef_1').get()).data()?.type, 'ranking');
+  }
+
   return toonRapport(R);
 }
 

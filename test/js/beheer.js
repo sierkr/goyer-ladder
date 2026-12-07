@@ -478,7 +478,7 @@ async function maakNieuweLadder() {
 
   try {
   const naam = document.getElementById('nieuwe-ladder-naam').value.trim();
-  const type = document.getElementById('nieuwe-ladder-type')?.value || 'ranking';
+  const type = 'ranking';   // v6.13.1: de knock-out is weg; altijd een ranking-ladder
   if (!naam) { toast('Voer een naam in'); return; }
   if (alleLadders.find(l => l.naam.toLowerCase() === naam.toLowerCase())) {
     toast('Een ladder met deze naam bestaat al'); return;
@@ -692,25 +692,24 @@ async function slaLadderSpelersOp() {
 // v6.5.1: het venster achter "Beheren". Elke knop doet precies wat de losse
 // knop in de rij tot v6.5.0 deed; wie wat ziet is ook gelijk gebleven: een
 // coördinator alleen Spelers, de beheerder ook Instellingen, Nieuw seizoen
-// (niet bij knock-out) en Verwijderen (niet bij MP). Elke knop sluit eerst dit
+// en Verwijderen (niet bij MP). v6.13.1: de knock-out is weg. Elke knop sluit eerst dit
 // venster, zodat er nooit twee vensters over elkaar staan.
 function openLadderBeheren(ladderId) {
   const l = alleLadders.find(x => x.id === ladderId);
   if (!l) return;
   const isBeheerder = isBeheerderRol();
-  const knockout = (l.data?.type || l.type) === 'knockout';
   const id = escAttr(l.id);
   document.getElementById('ladder-beheren-titel').textContent = l.naam || l.id;
   document.getElementById('ladder-beheren-sub').textContent =
-    `${(l.spelerIds || []).length} spelers${knockout ? ' · knock-out' : ''}`;
+    `${(l.spelerIds || []).length} spelers`;
   const knoppen = [
     `<button class="btn btn-ghost btn-block" onclick="closeModal('modal-ladder-beheren');openLadderSpelersModal('${id}')">Spelers</button>`,
   ];
   if (isBeheerder) {
     knoppen.push(`<button class="btn btn-ghost btn-block" onclick="closeModal('modal-ladder-beheren');openLadderInstellingen('${id}')">Instellingen</button>`);
-    if (!knockout) knoppen.push(`<button class="btn btn-ghost btn-block" onclick="closeModal('modal-ladder-beheren');openNieuwSeizoenModal('${id}')">Nieuw seizoen</button>`);
+    knoppen.push(`<button class="btn btn-ghost btn-block" onclick="closeModal('modal-ladder-beheren');openNieuwSeizoenModal('${id}')">Nieuw seizoen</button>`);
     // v6.11.0 (route stap 3a): het seizoen opnieuw doorrekenen.
-    if (!knockout) knoppen.push(`<button class="btn btn-ghost btn-block" onclick="closeModal('modal-ladder-beheren');openSeizoenDoorrekenen('${id}')">Seizoen doorrekenen</button>`);
+    knoppen.push(`<button class="btn btn-ghost btn-block" onclick="closeModal('modal-ladder-beheren');openSeizoenDoorrekenen('${id}')">Seizoen doorrekenen</button>`);
     if (l.id !== 'mp') knoppen.push(`<button class="btn btn-block" style="background:#fde8e8;color:var(--red);border:none" onclick="closeModal('modal-ladder-beheren');verwijderLadder('${id}')">Ladder verwijderen</button>`);
   }
   document.getElementById('ladder-beheren-knoppen').innerHTML = knoppen.join('');
@@ -740,7 +739,7 @@ async function renderAdminLadders() {
       </div>` : ''}
       <div style="flex:1;min-width:0">
         <div style="font-weight:600">${esc(l.naam)}</div>
-        <div style="font-size:11px;color:var(--light)">${(l.spelerIds||[]).length} spelers${(l.data?.type || l.type) === 'knockout' ? ' · knock-out' : ''}</div>
+        <div style="font-size:11px;color:var(--light)">${(l.spelerIds||[]).length} spelers</div>
       </div>
       <button class="btn btn-sm btn-ghost ladder-beheren-knop" onclick="openLadderBeheren('${escAttr(l.id)}')">Beheren</button>
     </div>

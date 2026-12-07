@@ -195,12 +195,10 @@ async function renderAdminSpelersEnAccounts() {
     );
     // v6.3.0: groen = tikkie betaald voor die ladder, rood = niet betaald
     // (Sierk, 5 november 2026). Alleen coördinator/beheerder zien Beheer.
-    // Een knockout-ladder heeft geen vinkje en blijft grijs.
     const ladderBadges = mijnLadders.map(l => {
-      const isKo = (l.type || l.data?.type) === 'knockout';
       const betaald = !!(l.data?.betaald && l.data.betaald[uid] === true);
-      const klasse = isKo ? 'badge-grey' : betaald ? 'badge-green' : 'badge-red';
-      const titel  = isKo ? '' : betaald ? ' title="Tikkie betaald"' : ' title="Tikkie niet betaald"';
+      const klasse = betaald ? 'badge-green' : 'badge-red';
+      const titel  = betaald ? ' title="Tikkie betaald"' : ' title="Tikkie niet betaald"';
       return `<span class="badge ${klasse}" style="font-size:10px"${titel}>${esc(l.naam)}</span>`;
     }).join(' ');
 
@@ -334,7 +332,6 @@ function renderLadderCheckboxes(containerId) {
     return;
   }
   wrap.innerHTML = alleLadders
-    .filter(l => (l.data?.type || l.type) !== 'knockout')
     .map(l => `<label style="display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer">
       <input type="checkbox" value="${escAttr(l.id)}" style="width:16px;height:16px;cursor:pointer">
       ${esc(l.naam)}
