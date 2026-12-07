@@ -1710,6 +1710,24 @@ async function main() {
     R.check('v6.13.1 ladder: type knockout gevraagd → ranking gemaakt', (await db.doc('ladders/ko_proef_1').get()).data()?.type, 'ranking');
   }
 
+  // ══ v6.14.0 (evaluatie 7 dec 2026, J): de uitnodigingslink via de server ══
+  {
+    await zetLadderKlaar();
+    const ctl = (extra = {}) => roepAan('controleerUitnodiging', { ladderId: 'mp', token: 'goedecode', ...extra });
+    await db.doc('ladder/invite_mp').set({ token: 'goedecode', verloopt: Date.now() + 3600000, gebruik: 2, maxGebruik: 10, ladderNaam: 'MP' });
+    const ok = await ctl();
+    R.check('v6.14.0 J: geldige link, zonder inlog', [ok?.geldig, ok?.opgebruikt, ok?.ladderNaam], [true, false, 'MP']);
+    R.check('v6.14.0 J: de code zelf komt niet terug', JSON.stringify(ok).includes('goedecode'), false);
+    R.check('v6.14.0 J: verkeerde code', [(await ctl({ token: 'fout' }))?.geldig, (await ctl({ token: 'fout' }))?.ladderNaam], [false, undefined]);
+    R.check('v6.14.0 J: onbekende ladder', (await ctl({ ladderId: 'bestaat_niet' }))?.geldig, false);
+    await db.doc('ladder/invite_mp').update({ gebruik: 10 });
+    const op = await ctl();
+    R.check('v6.14.0 J: opgebruikt', [op?.geldig, op?.opgebruikt, op?.ladderNaam], [false, true, null]);
+    await db.doc('ladder/invite_mp').update({ gebruik: 0, verloopt: Date.now() - 1000 });
+    R.check('v6.14.0 J: verlopen', (await ctl())?.geldig, false);
+    R.check('v6.14.0 J: zonder code', (await roepAan('controleerUitnodiging', { ladderId: 'mp' }))?.geldig, false);
+  }
+
   return toonRapport(R);
 }
 

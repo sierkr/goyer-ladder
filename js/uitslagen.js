@@ -7,7 +7,7 @@ import { store, alleLadders, activeLadderId, _beheerPartijId, _beheerWinnaars } 
 
 // v4.2.0: zelfde Cloud Function als in ronde.js — zie de toelichting daar.
 const _verwerkPartijUitslagFnBeheer = httpsCallable(functions, 'verwerkPartijUitslag');
-import { getLadderData, getLadderConfig, getUsers, saveUsers, isBeheerderRol, isCoordinatorRol, toast, meldFout, laadUitdagingen } from './auth.js';
+import { getLadderData, getLadderConfig, getUsers, saveUsers, isBeheerderRol, isCoordinatorRol, toast, meldFout, laadUitdagingen, serverFoutTekst } from './auth.js';
 import { mijnPartij, kortNaam } from './partij.js';
 import { getLadderSpelers, ladderStandenGeladen } from './ladder-view.js';
 import { renderLadder } from './ladder.js';
@@ -356,7 +356,7 @@ async function draaiUitslagTerug(ladderId, partijId) {
     renderUitslagen();
   } catch(e) {
     console.error('draaiPartijTerug mislukt:', e);
-    toast(e?.message || 'Terugdraaien mislukt');
+    toast(serverFoutTekst(e, 'Terugdraaien mislukt'));   // v6.14.0 (C)
   }
 }
 
@@ -455,7 +455,8 @@ async function bevestigBeheerUitslag() {
   // lijst, scorekaart, partijblad, lopende lijst, logboek). Van de app alleen
   // de uitslag en de scoretekst ("4&3"), als de scorekaart dezelfde winnaar
   // aanwijst als hier is aangeklikt — met de scores van de scorebladen.
-  await wachtOpScoreOpslag();
+  // v6.14.0 (B): niet afsluiten zolang niet alles verzonden is.
+  if (!(await wachtOpScoreOpslag())) return;
   try { await verversScoresVan(p); } catch (_) { /* dan zonder scoretekst */ }
   const scoreTeksten = p.matchups
     .map((m, idx) => ({ m, kant: _beheerWinnaars[idx] }))
@@ -466,7 +467,7 @@ async function bevestigBeheerUitslag() {
     });
   let changes = [];
   // v5.0.0 (punt 4): wachten tot openstaande scores zijn weggeschreven.
-  await wachtOpScoreOpslag();
+  if (!(await wachtOpScoreOpslag())) return;
   try {
     // v5.0.0 (punt 2): partijId gaat mee zodat de server kan controleren dat
     // de partij bestaat, de matchups erbij horen en hij niet al verwerkt is.
@@ -480,9 +481,7 @@ async function bevestigBeheerUitslag() {
     changes = resultaat?.data?.changes || [];
   } catch(e) {
     console.error('verwerkPartijUitslag (beheer) mislukt:', e);
-    const melding = e?.message && e.code !== 'internal'
-      ? e.message
-      : 'Ladderstand bijwerken mislukt — probeer opnieuw.';
+    const melding = serverFoutTekst(e, 'Ladderstand bijwerken mislukt — probeer opnieuw.');   // v6.14.0 (C)
     toast(melding);
     return;
   }

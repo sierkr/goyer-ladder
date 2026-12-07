@@ -238,6 +238,22 @@ service cloud.firestore {
         || (lijstVan(request.resource.data, 'lijst').toSet().difference(lijstVan(resource.data, 'lijst').toSet()).size() <= 1
             && lijstVan(resource.data, 'lijst').toSet().difference(lijstVan(request.resource.data, 'lijst').toSet()).size() <= 1);
     }
+    // v6.14.0 (D): een NIEUWE waarde in `holes` is leeg of een geheel getal
+    // 1..20. Na een merge is request.resource.data de hele kaart; een oude
+    // foute waarde (een 0 van de fout met twee cijfers, in een lopende partij
+    // op live; dat kon ik niet nameten) mag dus niet alle volgende scores van
+    // dat blad blokkeren. Daarom: alleen de waarden die er nog niet stonden.
+    function oudeScoreWaarden() {
+      return (resource != null && ('holes' in resource.data) && resource.data.holes is map)
+        ? resource.data.holes.values().toSet() : [].toSet();
+    }
+    function scoresGeldig() {
+      return !('holes' in request.resource.data)
+        || (request.resource.data.holes is map
+            && request.resource.data.holes.values().toSet()
+                 .difference(oudeScoreWaarden())
+                 .difference([null, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20].toSet()).size() == 0);
+    }
     function isInLadder(ladderId) {
       return isIngelogd() &&
         exists(/databases/$(database)/documents/ladders/$(ladderId)) &&
@@ -371,9 +387,17 @@ service cloud.firestore {
           // v6.7.0: alleen in een partij die nog loopt — na het afsluiten
           // staat de scorekaart vast (ook een score die nog in een wachtrij
           // op een telefoon stond, komt er dan niet meer bij).
+          // v6.14.0 (evaluatie 7 dec 2026, D): alleen scores van 1 tot en met
+          // 20, of leeg. Gemeten op 6.13.3: "10" intikken zette een 0 bij de
+          // tegenstander in de database.
           allow write: if (inEigenRonde(partijId)
                        || (!viaBeperkteSessie() && (isCoordinator() || isInLadder(ladderId))))
-                       && partijLooptOpPad(ladderId, partijId);
+                       && partijLooptOpPad(ladderId, partijId)
+                       && (spelerUid.matches('_.*') || scoresGeldig());
+          // ↑ De extra bladen van de spelvormen (_wolf, _bingo, _bango,
+          // _bongo, _b_<bonus>) bewaren per hole tekst (bijv. "uid1,uid2");
+          // de grens van 1..20 geldt alleen voor de bladen van spelers.
+          // Gevonden door de proef SPELVORM-SKINS (7 dec 2026).
         }
       }
 
@@ -552,12 +576,17 @@ service cloud.firestore {
       // worden ALLE ronde-sleutels uitgerekend; wie dat geheim leest kan zich
       // in elke lopende ronde naar binnen scannen. Alleen de Cloud Functions
       // komen erbij, via de Admin SDK.
+      // v6.14.0 (evaluatie 7 dec 2026, J): een uitnodiging (met de code) is
+      // niet meer te lezen zonder inlog, en ook niet door elke speler. De
+      // server controleert de link (controleerUitnodiging); lezen mag alleen
+      // nog de coördinator, voor Beheer.
       allow read: if (isIngelogd()
                       && doc != 'watchPins'
                       && doc != 'watchPinPogingen'
                       && doc != 'qrGeheim'
-                      && doc != 'config')
-                   || doc.matches('invite_.*');
+                      && doc != 'config'
+                      && !doc.matches('invite.*'))
+                   || (doc.matches('invite.*') && isCoordinator());
 
       // archief: seizoen-historiek - alleen coordinator schrijft
       allow write: if doc == 'archief' && isCoordinator();

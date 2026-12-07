@@ -5215,3 +5215,30 @@ exports.ruimOudeScorekaartenOp = onCall(
     return { success: true, verwijderd: snap.size };
   }
 );
+
+// ============================================================
+//  v6.14.0 (evaluatie 7 dec 2026, J) — DE UITNODIGINGSLINK CONTROLEREN
+// ------------------------------------------------------------
+//  Tot nu las de app de uitnodiging zelf, en dus was `ladder/invite_*` (mét de
+//  code) te lezen zonder inlog: wie het adres van de app en de naam van de
+//  ladder kende, kon zo zelf registreren. Nu controleert de server de link en
+//  geeft hij alleen terug of hij geldig of opgebruikt is (en de laddernaam bij
+//  een geldige link), nooit de code. De regels laten de uitnodiging daarna
+//  alleen nog lezen door de coördinator (Beheer › Uitnodiging).
+// ============================================================
+exports.controleerUitnodiging = onCall(
+  { region: 'europe-west1' },
+  async (request) => {
+    weigerPinSessie(request);
+    weigerRondeSessie(request);
+    const { data } = request;
+    const fs = fsVoor(data?.isTest === true);
+    const ladderId = data?.ladderId, token = data?.token;
+    if (!_isDocId(ladderId) || typeof token !== 'string' || !token) return { geldig: false, opgebruikt: false };
+    const snap = await fs.collection('ladder').doc('invite_' + ladderId).get();
+    const d = snap.exists ? (snap.data() || {}) : null;
+    if (!d || d.token !== token || !(Number(d.verloopt) > Date.now())) return { geldig: false, opgebruikt: false };
+    const opgebruikt = d.maxGebruik != null && (Number(d.gebruik) || 0) >= Number(d.maxGebruik);
+    return { geldig: !opgebruikt, opgebruikt, ladderNaam: opgebruikt ? null : (d.ladderNaam || ladderId) };
+  }
+);

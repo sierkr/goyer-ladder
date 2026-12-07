@@ -6,7 +6,7 @@ import { db, BANEN_DOC, LADDERS_COL, DEFAULT_STATE, esc, escAttr, functions, htt
 const _voegBaanToeFn  = httpsCallable(functions, 'voegBaanToe');
 const _verwijderBaanFn = httpsCallable(functions, 'verwijderBaan');
 import { store, alleLadders, activeLadderId, alleToernooien, huidigeBruiker, playerSlotCount, aangepasteBanen } from './store.js';
-import { getLadderData, isBeheerderRol, isCoordinatorRol, toast, meldFout, rondeVanSessie } from './auth.js';
+import { getLadderData, isBeheerderRol, isCoordinatorRol, toast, meldFout, rondeVanSessie, serverFoutTekst } from './auth.js';
 import { getLadderSpelers, isInLadder } from './ladder-view.js';
 // v5.0.0 (punt 4): partijen krijgen een eigen document met scores per speler.
 import { startPartijOpServer, wijzigPartijOpServer } from './scores.js';   // v6.7.0: via de server
@@ -1256,7 +1256,7 @@ async function slaPartijInstellingenOp() {
       else { delete p.taliban; delete p.talibanBasis; }
       if (terug.bonussen) p.bonussen = terug.bonussen; else delete p.bonussen;
     } catch (_) {}
-    toast('Wijzigingen konden niet worden opgeslagen: ' + (e?.message || e?.code || 'onbekende fout'));
+    toast('Wijzigingen konden niet worden opgeslagen: ' + serverFoutTekst(e, 'onbekende fout'));   // v6.14.0 (C)
     return;
   }
 
@@ -1468,10 +1468,8 @@ async function startPartij() {
     console.error('[startPartij] opslaan partij mislukt:', e);
     // v5.7.1: de echte reden erbij. "Controleer je verbinding of rechten" was
     // bij een geweigerde documentvorm volstrekt misleidend.
-    const reden = e?.message || e?.code || '';
-    toast(reden
-      ? 'Partij kon niet worden opgeslagen: ' + reden
-      : 'Partij kon niet worden opgeslagen — controleer je verbinding of rechten');
+    // v6.14.0 (C): zonder bereik in gewone woorden (gemeten: tot nu "…: internal").
+    toast('Partij kon niet worden opgeslagen: ' + serverFoutTekst(e, 'controleer je verbinding of rechten'));
     return;
   }
 

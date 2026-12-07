@@ -628,6 +628,34 @@ async function main() {
   await R.magNiet('onbekende collectie is niet schrijfbaar',
     () => beheer.doc('geheimen/x').set({ a: 1 }));
 
+  // ══ v6.14.0 (evaluatie 7 dec 2026) ══════════════════════════
+  // D: een scoreblad laat alleen 1..20 of leeg toe (gemeten op 6.13.3: "10"
+  // intikken zette een 0 bij de tegenstander). J: een uitnodiging leest alleen
+  // nog de coördinator; de app controleert de link via de server.
+  const scoreRef = `ladders/mp/partijen/p_test/scores/${SPELER}`;
+  await R.magWel('v6.14.0 D: score 12 mag', () => speler.doc(scoreRef).set({ holes: { '1': 12 } }, { merge: true }));
+  await R.magWel('v6.14.0 D: 20 mag', () => speler.doc(scoreRef).set({ holes: { '2': 20 } }, { merge: true }));
+  await R.magWel('v6.14.0 D: een score leegmaken mag', () => speler.doc(scoreRef).set({ holes: { '1': null } }, { merge: true }));
+  await R.magNiet('v6.14.0 D: een 0 mag niet', () => speler.doc(scoreRef).set({ holes: { '3': 0 } }, { merge: true }));
+  await R.magNiet('v6.14.0 D: 21 mag niet', () => speler.doc(scoreRef).set({ holes: { '3': 21 } }, { merge: true }));
+  await R.magNiet('v6.14.0 D: tekst mag niet', () => speler.doc(scoreRef).set({ holes: { '3': 'x' } }, { merge: true }));
+  await R.magNiet('v6.14.0 D: een halve slag mag niet', () => speler.doc(scoreRef).set({ holes: { '3': 4.5 } }, { merge: true }));
+  await R.magNiet('v6.14.0 D: holes moet een kaart per hole zijn', () => speler.doc(scoreRef).set({ holes: [4, 5] }));
+  // Een blad met een oude 0 (van vóór 6.14.0) blijft te gebruiken.
+  await testEnv.withSecurityRulesDisabled(async (c) => c.firestore().doc(`ladders/mp/partijen/p_test/scores/${SPELER2}`).set({ holes: { '0': 0 } }));
+  await R.magWel('v6.14.0 D: een blad met een oude 0 blijft te gebruiken',
+    () => speler.doc(`ladders/mp/partijen/p_test/scores/${SPELER2}`).set({ holes: { '1': 5 } }, { merge: true }));
+  await R.magNiet('v6.14.0 D: maar een nieuwe 21 in dat blad niet',
+    () => speler.doc(`ladders/mp/partijen/p_test/scores/${SPELER2}`).set({ holes: { '2': 21 } }, { merge: true }));
+  await R.magWel('v6.14.0 D: een extra blad (Skins-bonus) houdt tekst',
+    () => speler.doc('ladders/mp/partijen/p_test/scores/_b_sandy').set({ holes: { '0': `${SPELER},${SPELER2}` } }, { merge: true }));
+  await R.magWel('v6.14.0 D: een extra blad (Wolf) houdt tekst',
+    () => speler.doc('ladders/mp/partijen/p_test/scores/_wolf').set({ holes: { '0': 'alleen' } }, { merge: true }));
+  await R.magNiet('v6.14.0 J: anoniem leest geen uitnodiging', () => anon.doc('ladder/invite_stap0').get());
+  await R.magNiet('v6.14.0 J: een speler leest geen uitnodiging', () => speler.doc('ladder/invite_stap0').get());
+  await R.magWel('v6.14.0 J: de coördinator leest de uitnodiging (Beheer)', () => coord.doc('ladder/invite_stap0').get());
+  await R.magWel('v6.14.0 J: een speler leest de rest van ladder/ nog', () => speler.doc('ladder/banen').get());
+
   await testEnv.cleanup();
   return toonRapport(R);
 }

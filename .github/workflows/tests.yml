@@ -7,6 +7,13 @@ on:
   pull_request:
   workflow_dispatch:      # handmatig starten kan ook, via het tabblad Actions
 
+# v6.14.0 (evaluatie 7 dec 2026, E): welke map wordt getest. Bij een uitrol
+# naar de testomgeving staat de nieuwe versie in test/; de hoofdmap is dan nog
+# de live versie. Tot 6.14.0 testte GitHub altijd de hoofdmap, dus een run
+# "vX naar TESTOMGEVING" testte de vorige live versie (gemeten, runs 218-220).
+env:
+  MAP: ${{ contains(github.event.head_commit.message, 'naar TESTOMGEVING') && 'test' || '.' }}
+
 jobs:
 
   # ── Laag 0: knopkoppelingen. Heeft niets nodig, dus als eerste. ──
@@ -17,8 +24,13 @@ jobs:
   knoppen:
     name: Knopkoppelingen
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ env.MAP }}
     steps:
       - uses: actions/checkout@v4
+      - name: Getest wordt map ${{ env.MAP }}
+        run: echo "map ${{ env.MAP }}, versie $(cat version.json)"
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -29,8 +41,13 @@ jobs:
   rekenkern:
     name: Rekenkern (unit)
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ env.MAP }}
     steps:
       - uses: actions/checkout@v4
+      - name: Getest wordt map ${{ env.MAP }}
+        run: echo "map ${{ env.MAP }}, versie $(cat version.json)"
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -44,8 +61,13 @@ jobs:
   linter:
     name: Linter (namen die niet bestaan)
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ env.MAP }}
     steps:
       - uses: actions/checkout@v4
+      - name: Getest wordt map ${{ env.MAP }}
+        run: echo "map ${{ env.MAP }}, versie $(cat version.json)"
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -58,8 +80,13 @@ jobs:
   emulator:
     name: Regels en Cloud Functions
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ env.MAP }}
     steps:
       - uses: actions/checkout@v4
+      - name: Getest wordt map ${{ env.MAP }}
+        run: echo "map ${{ env.MAP }}, versie $(cat version.json)"
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -82,7 +109,7 @@ jobs:
           path: ~/.cache/firebase/emulators
           # v6.4.0: sleutel volgt het testgereedschap, anders blijft de oude
           # emulator in de cache en wordt de nieuwe elke keer opnieuw gehaald.
-          key: emulators-${{ runner.os }}-${{ hashFiles('tests/package-lock.json') }}
+          key: emulators-${{ runner.os }}-${{ hashFiles(format('{0}/tests/package-lock.json', env.MAP)) }}
 
       # Het programma heet 'firebase', niet 'firebase-tools'. Rechtstreeks via
       # het pad aanroepen is betrouwbaarder dan npx.
@@ -104,8 +131,13 @@ jobs:
   browser:
     name: Browser (end-to-end)
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${{ env.MAP }}
     steps:
       - uses: actions/checkout@v4
+      - name: Getest wordt map ${{ env.MAP }}
+        run: echo "map ${{ env.MAP }}, versie $(cat version.json)"
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -131,7 +163,7 @@ jobs:
           path: ~/.cache/firebase/emulators
           # v6.4.0: sleutel volgt het testgereedschap, anders blijft de oude
           # emulator in de cache en wordt de nieuwe elke keer opnieuw gehaald.
-          key: emulators-${{ runner.os }}-${{ hashFiles('tests/package-lock.json') }}
+          key: emulators-${{ runner.os }}-${{ hashFiles(format('{0}/tests/package-lock.json', env.MAP)) }}
 
       - name: Browsertests draaien
         env:
@@ -163,7 +195,7 @@ jobs:
           ./tests/node_modules/.bin/firebase emulators:exec
           --config firebase.regels.json
           --project demo-goyer --only firestore,auth,functions
-          "node tests/e2e/seed.cjs && ./tests/node_modules/.bin/playwright test --config=playwright.config.cjs app.spec -g 'RONDE-QR|SPELERS-QR|SPELVORM-|NIEUW SEIZOEN|SNAPSHOT |TWEE TEGELIJK|INSTELLINGEN TWEE|PARTIJBLAD|BEHEER-LEDEN|NAREKENEN|BETAALD:|LADDERS:|SEIZOEN DOORREKENEN|REGISTREREN|SPELERSBEHEER|BANEN:|RONDE-TOTAAL' && ./tests/node_modules/.bin/playwright test --config=playwright.config.cjs toernooi.spec"
+          "node tests/e2e/seed.cjs && ./tests/node_modules/.bin/playwright test --config=playwright.config.cjs app.spec -g 'RONDE-QR|SPELERS-QR|SPELVORM-|NIEUW SEIZOEN|SNAPSHOT |TWEE TEGELIJK|INSTELLINGEN TWEE|PARTIJBLAD|BEHEER-LEDEN|NAREKENEN|BETAALD:|LADDERS:|SEIZOEN DOORREKENEN|REGISTREREN|SPELERSBEHEER|BANEN:|RONDE-TOTAAL|SCORE-INVOER|WACHT-OP-BEREIK|GEEN-BEREIK' && ./tests/node_modules/.bin/playwright test --config=playwright.config.cjs toernooi.spec"
 
       - name: Rapport bewaren bij een fout
         if: failure()
@@ -171,6 +203,6 @@ jobs:
         with:
           name: playwright-rapport
           path: |
-            playwright-report/
-            test-results/
+            ${{ env.MAP }}/playwright-report/
+            ${{ env.MAP }}/test-results/
           retention-days: 14

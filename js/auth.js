@@ -1855,37 +1855,30 @@ async function checkInviteLink() {
   window._inviteLadderId = ladderId;
   window._inviteToken = token;   // v6.12.0: de server controleert de code bij het registreren
 
+  // v6.14.0 (evaluatie 7 dec 2026, J): de server controleert de link
+  // (`controleerUitnodiging`). Tot nu las de app de uitnodiging zelf, en dan
+  // moest die (mét de code) leesbaar zijn voor iedereen zonder inlog. De server
+  // geeft alleen geldig / opgebruikt terug, nooit de code.
   let geldig = false;
   let opgebruikt = false;
+  let geenBereik = false;
   try {
-    const snapLadder = await getDoc(doc(db, 'ladder', `invite_${ladderId}`));
-    if (snapLadder.exists() && snapLadder.data().token === token && snapLadder.data().verloopt > Date.now()) {
-      const d = snapLadder.data();
-      // v3.0.0-10 fase 10 V-4: check gebruik-teller
-      if (d.maxGebruik != null && (d.gebruik || 0) >= d.maxGebruik) {
-        opgebruikt = true;
-      } else {
-        geldig = true;
-      }
-    } else {
-      const snapGlobal = await getDoc(INVITE_DOC);
-      if (snapGlobal.exists() && snapGlobal.data().token === token && snapGlobal.data().verloopt > Date.now()) {
-        const d = snapGlobal.data();
-        if (d.maxGebruik != null && (d.gebruik || 0) >= d.maxGebruik) {
-          opgebruikt = true;
-        } else {
-          geldig = true;
-        }
-      }
-    }
-  } catch(e) { console.error('Invite check fout:', e); }
+    const res = await _controleerUitnodigingFn({ ladderId, token, isTest: IS_TEST });
+    geldig = res?.data?.geldig === true;
+    opgebruikt = res?.data?.opgebruikt === true;
+  } catch(e) {
+    console.error('Invite check fout:', e);
+    geenBereik = isGeenBereik(e);
+  }
 
   if (!geldig) {
     document.getElementById('reg-formulier').style.display = 'none';
     const fout = document.getElementById('reg-fout');
-    fout.textContent = opgebruikt
-      ? 'Deze uitnodigingslink heeft het maximum aantal registraties bereikt. Vraag de beheerder om een nieuwe link.'
-      : 'Deze uitnodigingslink is verlopen of ongeldig. Vraag de beheerder om een nieuwe link.';
+    fout.textContent = geenBereik
+      ? GEEN_BEREIK_TEKST + ' Open de link opnieuw als je bereik hebt.'
+      : opgebruikt
+        ? 'Deze uitnodigingslink heeft het maximum aantal registraties bereikt. Vraag de beheerder om een nieuwe link.'
+        : 'Deze uitnodigingslink is verlopen of ongeldig. Vraag de beheerder om een nieuwe link.';
     fout.style.display = 'block';
   }
 }
@@ -2162,6 +2155,36 @@ function foutTekst(e) {
   } catch (_) { return 'onbekende oorzaak'; }
 }
 
+// ============================================================
+//  v6.14.0 (evaluatie 7 dec 2026, C) — GEEN BEREIK
+// ------------------------------------------------------------
+//  Gemeten op 6.13.3: een serveropdracht zonder bereik geeft na ongeveer 2 s
+//  de fout code 'functions/internal' met als tekst precies 'internal' (zo
+//  meldt de bibliotheek een mislukte verbinding; een echte serverfout heeft
+//  'INTERNAL' of een eigen zin). De app toonde dan "…: internal". De oude
+//  controles vergeleken met 'internal' zonder 'functions/', en dat klopte
+//  nooit.
+// ============================================================
+export const GEEN_BEREIK_TEKST = 'Geen bereik — probeer het zo opnieuw; er is niets verloren gegaan.';
+export function isGeenBereik(e) {
+  try {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+    const code = String(e?.code || '');
+    const melding = String(e?.message || '').trim();
+    if (['functions/unavailable', 'functions/deadline-exceeded', 'unavailable', 'deadline-exceeded'].includes(code)) return true;
+    return code === 'functions/internal' && melding === 'internal';
+  } catch (_) { return false; }
+}
+// De tekst voor een mislukte serveropdracht: geen bereik → die zin; een
+// begrijpelijke reden van de server → die; anders de eigen standaardzin.
+export function serverFoutTekst(e, standaard) {
+  if (isGeenBereik(e)) return GEEN_BEREIK_TEKST;
+  const code = String(e?.code || '').replace(/^functions\//, '');
+  const melding = String(e?.message || '').trim();
+  if (melding && !['internal', 'unknown'].includes(code)) return melding;
+  return standaard;
+}
+
 // `waar` is wat de gebruiker probeerde te doen, in gewone woorden:
 // meldFout('Ladder verwijderen', e)  ->  "Ladder verwijderen mislukt: ..."
 function meldFout(waar, e) {
@@ -2170,6 +2193,8 @@ function meldFout(waar, e) {
   // handeling niets — élke handeling zou stuk zijn gegaan. Herstellen dus, in
   // plaats van een Engelse zin tonen waar niemand iets mee kan.
   if (isVerbindingGesloten(e)) { herstelVerbinding(waar); return; }
+  // v6.14.0 (C): geen bereik zeggen we in gewone woorden.
+  if (isGeenBereik(e)) { try { toast(waar + ' lukte niet. ' + GEEN_BEREIK_TEKST, 9000); } catch (_) {} return; }
   try { toast(waar + ' mislukt: ' + foutTekst(e), 9000); }
   catch (_) { /* zelfs de melding mag de app niet omver trekken */ }
 }
@@ -2328,6 +2353,7 @@ function initApp() {
 const _wijzigLedenFn   = httpsCallable(functions, 'wijzigLadderLeden');
 const _maakUitnodigingFn = httpsCallable(functions, 'maakUitnodiging');            // v6.12.0
 const _registreerFn      = httpsCallable(functions, 'registreerViaUitnodiging');   // v6.12.0
+const _controleerUitnodigingFn = httpsCallable(functions, 'controleerUitnodiging');   // v6.14.0 (J)
 const _verschuifPlekFn = httpsCallable(functions, 'verschuifLadderPlek');
 const _herstelStandFn  = httpsCallable(functions, 'herstelLadderStand');
 
