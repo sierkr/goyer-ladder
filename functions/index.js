@@ -4922,14 +4922,20 @@ exports.wijzigSpeler = onCall(
     }
     if (data?.hcp !== undefined) velden.hcp = _hcpOfFout(data.hcp);
     if (!Object.keys(velden).length) return { success: true, gewijzigd: 0 };
-    await ref.update(velden);
+    // v6.13.0: profiel en standregels in één schrijfactie. In 6.12.0 waren
+    // het twee stappen, en wie er tussendoor las zag de nieuwe handicap in het
+    // profiel en de oude in de stand (gevonden door de browserproef
+    // SPELERSBEHEER, 7 dec 2026).
+    const batch = fs.batch();
+    batch.update(ref, velden);
     if ('hcp' in velden) {
       const ladders = await fs.collection('ladders').where('spelerIds', 'array-contains', uid).get();
       for (const l of ladders.docs) {
         const sRef = l.ref.collection('standen').doc(uid);
-        if ((await sRef.get()).exists) await sRef.set({ hcp: velden.hcp }, { merge: true });
+        if ((await sRef.get()).exists) batch.set(sRef, { hcp: velden.hcp }, { merge: true });
       }
     }
+    await batch.commit();
     return { success: true, gewijzigd: Object.keys(velden).length };
   }
 );
@@ -5110,5 +5116,101 @@ exports.registreerViaUitnodiging = onCall(
       console.warn('registreren: lid worden mislukt, account is aangemaakt:', ladderId, e.message);
     }
     return { success: true, email, wachtwoord, ladderNaam: (lSnap.data() || {}).naam || ladderId, inLadder };
+  }
+);
+
+// ============================================================
+//  v6.13.0 (route stap 4c) — BANEN EN OUDE SCOREKAARTEN
+// ------------------------------------------------------------
+//  Tot nu schreef de app de banenlijst zelf (sinds v5.4.5 wel eerst vers van
+//  de server gelezen) en ruimde een coördinator die het Archief opende zelf
+//  de oude scorekaarten op. Nu doet de server dat, met dezelfde rechten: een
+//  baan toevoegen mag iedereen die ingelogd is (geen pincode- of
+//  ronde-sessie), verwijderen en opruimen de coördinator.
+// ============================================================
+const BANEN_PAD = 'ladder/banen';
+function _holesOfFout(v) {
+  if (!Array.isArray(v) || v.length < 1 || v.length > 18) {
+    throw new HttpsError('invalid-argument', 'Vul de par en SI in voor 1 tot 18 holes.');
+  }
+  return v.map((h) => {
+    const par = Math.round(Number(h?.par)), si = Math.round(Number(h?.si));
+    if (!Number.isFinite(par) || par < 2 || par > 7 || !Number.isFinite(si) || si < 1 || si > 18) {
+      throw new HttpsError('invalid-argument', 'Een hole heeft een ongeldige par of SI.');
+    }
+    return { par, si };
+  });
+}
+
+/**
+ * voegBaanToe — v6.13.0. Input: { naam, holes: [{ par, si }], isTest }.
+ * Alleen deze ene baan erbij, in een transactie; een bestaande naam
+ * (hoofdletters tellen niet) wordt geweigerd. Geeft de lijst terug.
+ */
+exports.voegBaanToe = onCall(
+  { region: 'europe-west1' },
+  async (request) => {
+    const { auth, data, fs } = await _ingelogdContext(request);
+    const naam = _tekst(data?.naam);
+    if (!naam) throw new HttpsError('invalid-argument', 'Geef de baan eerst een naam.');
+    const holes = _holesOfFout(data?.holes);
+    const profiel = await fs.collection('spelers').doc(auth.uid).get();
+    const door = (profiel.exists && (profiel.data() || {}).naam) || auth.token?.email || auth.uid;
+    const ref = fs.doc(BANEN_PAD);
+    const lijst = await fs.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      const oud = snap.exists ? ((snap.data() || {}).lijst || []) : [];
+      if (oud.some(b => String(b?.naam || '').toLowerCase() === naam.toLowerCase())) {
+        throw new HttpsError('already-exists', 'Er bestaat al een baan met deze naam.');
+      }
+      const nieuw = [...oud, { naam, holes, aangemaakt_door: door }];
+      tx.set(ref, { lijst: nieuw }, { merge: true });
+      return nieuw;
+    });
+    return { success: true, lijst };
+  }
+);
+
+/**
+ * verwijderBaan — v6.13.0. Coördinator. Input: { naam, isTest }.
+ * Alleen die ene baan eruit, in een transactie. Geeft de lijst terug.
+ */
+exports.verwijderBaan = onCall(
+  { region: 'europe-west1' },
+  async (request) => {
+    const { auth, data, fs } = await _ingelogdContext(request);
+    await _eisCoordinator(fs, auth.uid);
+    const naam = typeof data?.naam === 'string' ? data.naam : '';
+    if (!naam) throw new HttpsError('invalid-argument', 'Welke baan?');
+    const ref = fs.doc(BANEN_PAD);
+    return fs.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      const oud = snap.exists ? ((snap.data() || {}).lijst || []) : [];
+      const nieuw = oud.filter(b => b?.naam !== naam);
+      if (nieuw.length === oud.length) return { success: true, gevonden: false, lijst: oud };
+      tx.set(ref, { lijst: nieuw }, { merge: true });
+      return { success: true, gevonden: true, lijst: nieuw };
+    });
+  }
+);
+
+/**
+ * ruimOudeScorekaartenOp — v6.13.0. Coördinator. Input: { isTest }.
+ * Scorekaarten (`uitslagen/`) ouder dan 30 dagen weg — wat de app deed als
+ * een coördinator het Archief opende. Het moment blijft hetzelfde.
+ */
+exports.ruimOudeScorekaartenOp = onCall(
+  { region: 'europe-west1' },
+  async (request) => {
+    const { auth, fs } = await _ingelogdContext(request);
+    await _eisCoordinator(fs, auth.uid);
+    const grens = Date.now() - 30 * 24 * 60 * 60 * 1000;
+    const snap = await fs.collection('uitslagen').where('timestamp', '<', grens).get();
+    for (let i = 0; i < snap.docs.length; i += 400) {
+      const batch = fs.batch();
+      snap.docs.slice(i, i + 400).forEach(d => batch.delete(d.ref));
+      await batch.commit();
+    }
+    return { success: true, verwijderd: snap.size };
   }
 );

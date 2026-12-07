@@ -149,5 +149,37 @@ module.exports = (async () => {
     check(`rollen in ${id} = rollen op de server`, opties, lijst(waarde(srv, 'ROLLEN')));
   }
 
+
+  console.log('\n══ v6.13.0: BUITEN HET TOERNOOI SCHRIJFT DE APP ALLEEN NOG EIGEN INVOER ══\n');
+  // Route stap 4c. Elke schrijfactie in de app, met de functie waar hij in
+  // staat. Toegestaan: de eigen invoer, en de knock-out zolang Sierk daar
+  // niet over besloten heeft (hij werkt niet: gemeten 7 dec 2026). Het
+  // toernooi is stap 5.
+  const schrijfBreed = /\b(setDoc|updateDoc|deleteDoc|addDoc|runTransaction|writeBatch|createUserWithEmailAndPassword|updatePassword|deleteUser)\s*\(|\b(batch|b|tx|wb)\.(set|update|delete|create)\s*\(/;
+  const toegestaan = new Set(['slaProfielHcpOp', 'slaEersteLoginOp', 'wijzigWachtwoord', 'schrijfScore',
+    'bevestigKnockoutIndeling', 'slaKnockoutWinnaarOp', 'nieuwKnockoutSeizoen']);
+  const plekken = [];
+  for (const f of bestanden.filter(x => x !== 'toernooi.js')) {
+    let fn = '?';
+    lees('js/' + f).split('\n').forEach((r, i) => {
+      const m = r.match(/^(?:export )?(?:async )?function (\w+)|^\s*(?:window\.)?(\w+)\s*=\s*async\s*(?:function)?\s*\(|^(?:export )?const (\w+)\s*=\s*async/);
+      if (m) fn = m[1] || m[2] || m[3];
+      if (r.trim().startsWith('//') || /^\s*import /.test(r)) return;
+      if (schrijfBreed.test(r)) plekken.push({ f, i: i + 1, fn });
+    });
+  }
+  check('buiten het toernooi alleen eigen invoer en de knock-out',
+    plekken.filter(x => !toegestaan.has(x.fn)).map(x => `${x.f}:${x.i} (${x.fn})`), []);
+  check('de eigen invoer staat er nog (handicap, eerste login, wachtwoord, scores)',
+    ['slaProfielHcpOp', 'slaEersteLoginOp', 'wijzigWachtwoord', 'schrijfScore'].every(n => plekken.some(x => x.fn === n)), true);
+  const weg = [['js/archief.js', 'stuurUitdaging'], ['js/archief.js', 'reageerUitdaging'], ['js/archief.js', 'verwijderUitdaging'],
+    ['js/auth.js', 'migratieVasteBanen'], ['js/uitslagen.js', 'verwijderOudeUitslagen']];
+  for (const [f, naam] of weg) check(`${naam} is weg uit ${f}`, new RegExp(`function ${naam}\\(`).test(lees(f)), false);
+  check('BANEN_DB_MIGRATIE is weg', /BANEN_DB_MIGRATIE\s*=/.test(lees('js/config.js')), false);
+  check('ladders/mp wordt niet meer uit ladder/state gemaakt', /setDoc\(mpRef/.test(lees('js/auth.js')), false);
+  const srv13 = lees('functions/index.js');
+  for (const naam of ['voegBaanToe', 'verwijderBaan', 'ruimOudeScorekaartenOp']) {
+    check(`server: ${naam} bestaat`, new RegExp(`exports\\.${naam} = onCall`).test(srv13), true);
+  }
   return staat;
 })();

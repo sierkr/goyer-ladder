@@ -228,61 +228,9 @@ export let huidigeBruiker = null; // { gebruikersnaam, rol }
 // ============================================================
 
 // v3.0.0-11.34: BANEN_DB verwijderd — alle banen komen uit Firestore (ladder/banen).
-// BANEN_DB_MIGRATIE wordt eenmalig gebruikt in migratieVasteBanen() in auth.js
-// om de vijf vaste banen naar Firestore te schrijven als ze er nog niet in staan.
-// Na de migratie is deze lijst verder niet meer actief in de app.
-export const BANEN_DB_MIGRATIE = [
-  {
-    naam: "De Goyer",
-    aangemaakt_door: "systeem",
-    holes: [
-      {par:4,si:16},{par:3,si:10},{par:4,si:6},{par:5,si:2},{par:3,si:18},
-      {par:4,si:14},{par:5,si:4},{par:4,si:8},{par:4,si:12},
-      {par:4,si:17},{par:3,si:13},{par:4,si:5},{par:5,si:1},{par:3,si:15},
-      {par:4,si:11},{par:4,si:7},{par:5,si:3},{par:4,si:9}
-    ]
-  },
-  {
-    naam: "Hilversumsche Golf Club",
-    aangemaakt_door: "systeem",
-    holes: [
-      {par:4,si:7},{par:4,si:3},{par:3,si:15},{par:5,si:11},{par:4,si:1},
-      {par:3,si:17},{par:4,si:5},{par:4,si:9},{par:5,si:13},
-      {par:4,si:8},{par:4,si:2},{par:3,si:16},{par:5,si:12},{par:4,si:4},
-      {par:3,si:18},{par:4,si:6},{par:4,si:10},{par:5,si:14}
-    ]
-  },
-  {
-    naam: "Kennemer Golf & Country Club",
-    aangemaakt_door: "systeem",
-    holes: [
-      {par:4,si:9},{par:4,si:5},{par:3,si:17},{par:5,si:1},{par:4,si:13},
-      {par:4,si:3},{par:3,si:15},{par:5,si:7},{par:4,si:11},
-      {par:4,si:10},{par:4,si:6},{par:3,si:18},{par:5,si:2},{par:4,si:14},
-      {par:4,si:4},{par:3,si:16},{par:5,si:8},{par:4,si:12}
-    ]
-  },
-  {
-    naam: "Haagsche Golf & Country Club",
-    aangemaakt_door: "systeem",
-    holes: [
-      {par:5,si:3},{par:4,si:9},{par:3,si:15},{par:4,si:1},{par:4,si:11},
-      {par:3,si:17},{par:4,si:7},{par:5,si:5},{par:4,si:13},
-      {par:4,si:4},{par:4,si:10},{par:3,si:16},{par:5,si:2},{par:4,si:12},
-      {par:4,si:8},{par:3,si:18},{par:4,si:6},{par:5,si:14}
-    ]
-  },
-  {
-    naam: "Amsterdamsche Golf Club",
-    aangemaakt_door: "systeem",
-    holes: [
-      {par:4,si:11},{par:3,si:17},{par:4,si:5},{par:5,si:1},{par:4,si:9},
-      {par:3,si:15},{par:4,si:7},{par:5,si:3},{par:4,si:13},
-      {par:4,si:12},{par:3,si:18},{par:4,si:6},{par:5,si:2},{par:4,si:10},
-      {par:3,si:16},{par:4,si:8},{par:5,si:4},{par:4,si:14}
-    ]
-  }
-];
+// v6.13.0 (route stap 4c): BANEN_DB_MIGRATIE (de vijf vaste banen voor de
+// eenmalige omzetting) is weg; ze staan op live in ladder/banen (reservekopie
+// 6 dec 2026).
 
 export const DEFAULT_STATE = {
   spelers: [],

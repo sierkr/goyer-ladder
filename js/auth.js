@@ -5,7 +5,7 @@
 // ============================================================
 import { db, auth, googleProvider, STATE_DOC, USERS_DOC,
   BANEN_DOC, ARCHIEF_DOC, UITDAGINGEN_DOC, TOERNOOI_DOC, TOERNOOIEN_COL,
-  INVITE_DOC, SNAPSHOTS_COL, LADDERS_COL, DEFAULT_STATE, BANEN_DB_MIGRATIE, esc, escAttr,
+  INVITE_DOC, SNAPSHOTS_COL, LADDERS_COL, DEFAULT_STATE, esc, escAttr,
   EMAIL_SUFFIX, DEFAULT_HCP, CONFIG_DOC, IS_TEST, laadInitieelWachtwoord,
   IS_TOERNOOI_APP, toernooiAdres, ladderAdres,
   laadUiStijl, pasUiStijlToe, laadBanen, effectieveStijl, normaliseerClubStijl,
@@ -60,24 +60,13 @@ async function setIngelogd(firebaseUser) {
       return;
     }
     if (!spelersSnap.exists()) {
-      // Niet in spelers/ — fallback naar oude users lijst (tijdelijk tijdens migratie)
-      const users = await getUsers();
-      const oudProfiel = users.find(u =>
-        u.uid === firebaseUser.uid ||
-        u.email?.toLowerCase() === firebaseUser.email?.toLowerCase()
-      );
-      if (!oudProfiel) {
-        await signOut(auth);
-        toonLoginFout('Je hebt geen toegang. Neem contact op met de beheerder.');
-        return;
-      }
-      // Migreer dit account alsnog naar spelers/{uid}
-      const naamRuw = oudProfiel.gebruikersnaam || oudProfiel.naam || firebaseUser.email.split('@')[0];
-      const spelersDocData = { uid: firebaseUser.uid, naam: naamRuw,
-        email: firebaseUser.email, rol: oudProfiel.rol || 'speler' };
-      if (oudProfiel.hcp != null) spelersDocData.hcp = oudProfiel.hcp;
-      try { await setDoc(doc(db, 'spelers', firebaseUser.uid), spelersDocData); } catch(e) {}
-      return setIngelogdVanafProfiel(firebaseUser, spelersDocData);
+      // v6.13.0 (route stap 4c): hier zocht de app tot nu toe in de oude
+      // gebruikerslijst (ladder/users) en maakte hij daaruit zelf een profiel.
+      // Gemeten in de reservekopie van 6 dec 2026: die lijst is leeg en alle
+      // 96 accounts hebben een profiel. Zonder profiel geen toegang.
+      await signOut(auth);
+      toonLoginFout('Je hebt geen toegang. Neem contact op met de beheerder.');
+      return;
     }
 
     return setIngelogdVanafProfiel(firebaseUser, spelersSnap.data());
@@ -1153,29 +1142,9 @@ async function wijzigWachtwoord() {
 //  sinds v6.7.0 alleen de server, in dezelfde transactie als het partijblad.
 // ============================================================
 
-// ============================================================
-//  MIGRATIE — vaste banen naar Firestore (v3.0.0-11.34)
-// ============================================================
-// Eenmalige migratie: schrijft de vijf hardcoded banen naar ladder/banen
-// als ze er nog niet in staan (check op naam). Na de migratie doet deze
-// functie niets meer. BANEN_DB_MIGRATIE mag daarna ook uit config.js.
-async function migratieVasteBanen(huidigeLijst) {
-  try {
-    const bestaandeNamen = new Set((huidigeLijst || []).map(b => b.naam.toLowerCase()));
-    const teToevoegen = BANEN_DB_MIGRATIE.filter(b => !bestaandeNamen.has(b.naam.toLowerCase()));
-    if (teToevoegen.length === 0) return huidigeLijst; // niets te doen
-
-    // Vaste banen vooraan zetten (vóór eventueel al aanwezige banen)
-    const nieuweLijst = [...teToevoegen, ...huidigeLijst];
-    await setDoc(BANEN_DOC, { lijst: nieuweLijst });
-    console.log(`[migratie] ${teToevoegen.length} vaste baan/banen naar Firestore geschreven:`,
-      teToevoegen.map(b => b.naam).join(', '));
-    return nieuweLijst;
-  } catch(e) {
-    console.warn('[migratie] migratieVasteBanen mislukt (niet fataal):', e.code || e.message);
-    return huidigeLijst; // gebruik wat er al was, app werkt gewoon door
-  }
-}
+// v6.13.0 (route stap 4c): hier stond migratieVasteBanen(), die de vijf vaste
+// banen eenmalig in ladder/banen zette. Gemeten in de reservekopie van
+// 6 dec 2026: alle vijf staan erin. De app schrijft geen banen meer zelf.
 
 // ============================================================
 //  zorgVoorLadderListeners — v6.6.0
@@ -1343,10 +1312,6 @@ async function initFirestore() {
     const _wachtwoordBelofte = laadInitieelWachtwoord(store).then(() => null, e => e);
     const _uiStijlBelofte    = laadUiStijl(store);           // gooit nooit
     const _laddersBelofte    = getDocs(LADDERS_COL).then(snap => ({ snap }), fout => ({ fout }));
-    const _stateBelofte      = getDoc(STATE_DOC).catch(e => {
-      console.warn('[init] ladder/state niet geladen:', e.code || e.message);
-      return null;
-    });
 
     // v3.0.0-11.74: laad initieel wachtwoord parallel met overige docs
     // v5.4.4: Promise.allSettled in plaats van Promise.all.
@@ -1407,19 +1372,10 @@ async function initFirestore() {
     // v5.4.4: ?. omdat een mislukte read nu null oplevert in plaats van te knallen.
     store.archiefData     = archiefSnap?.exists() ? (archiefSnap.data().seizoenen || []) : [];
     store.uitdagingenData = uitdSnap?.exists()    ? (uitdSnap.data().lijst        || []) : [];
-    // v3.0.0-11.34: laad alle banen uit Firestore — geen hardcoded BANEN_DB meer.
-    // migratieVasteBanen() schrijft de vijf vaste banen eenmalig naar Firestore
-    // als ze er nog niet in staan, zodat de overgang naadloos verloopt.
-    //
-    // v5.4.4/v5.4.5 — BELANGRIJK: de migratie draait ALLEEN op een echt
-    // serverantwoord. Bij een mislukte read, of een antwoord uit de eigen kopie
-    // op het toestel, zou migratieVasteBanen uit de lege lijst concluderen dat
-    // alle vijf vaste banen ontbreken en het banendocument overschrijven met
-    // alleen die vijf — waarmee elke zelf toegevoegde baan van iedereen
-    // verdwijnt. Een leeg of onzeker antwoord is geen bewijs dat er niets is.
-    if (banenUitkomst.gelukt && !banenUitkomst.uitEigenKopie) {
-      store.aangepasteBanen = await migratieVasteBanen(banenUitkomst.lijst);
-    } else if (!banenUitkomst.gelukt) {
+    // v3.0.0-11.34: alle banen komen uit Firestore; laadBanen() heeft ze al in
+    // store.aangepasteBanen gezet. v6.13.0: de omzetting van de vijf vaste
+    // banen is weg (ze staan op live in de database).
+    if (!banenUitkomst.gelukt) {
       console.warn('[init] banen nog niet betrouwbaar geladen — ' +
         'wordt na het inloggen opnieuw geprobeerd');
     }
@@ -1428,16 +1384,10 @@ async function initFirestore() {
     // gevuld zodra de spelers/ listener start na login.
     const ladderVolgorde  = volgordeSnap?.exists() ? (volgordeSnap.data().volgorde || []) : [];
 
-    // v3.0.0-11.74: legacy migratie (eenmalig, alleen als nodig)
-    if (toernooiSnap?.exists() && toernooiSnap.data().status === 'actief') {
-      const migSnap = await getDocs(query(TOERNOOIEN_COL, where('status', '==', 'actief')));
-      if (migSnap.empty) {
-        const legacyData = { ...toernooiSnap.data() };
-        const newRef = await addDoc(TOERNOOIEN_COL, legacyData);
-        store.alleToernooien = [{ id: newRef.id, ...legacyData }];
-        await setDoc(TOERNOOI_DOC, { status: 'gemigreerd' });
-      }
-    }
+    // v6.13.0 (route stap 4c): hier zette de app het oude toernooidocument
+    // (ladder/toernooi) om naar de collectie toernooien/. Gemeten in de
+    // reservekopie van 6 dec 2026: status "afgerond", dus er viel niets meer om
+    // te zetten.
 
     // v3.0.0-11.74: vaste collectie-onSnapshot vervangt eenmalige getDocs.
     // Reageert direct bij ophalen én bij elke wijziging voor alle clients.
@@ -1531,40 +1481,12 @@ async function initFirestore() {
     if (_ladders.fout) throw _ladders.fout;
     const laddersSnap = _ladders.snap;
 
-    // v5.4.4: ook deze losse read mag het laden van de ladders niet meeslepen.
-    // ladder/state is een legacy-document dat alleen nog in de migratietak
-    // hieronder wordt gebruikt; is het onbereikbaar, dan gaan we gewoon door.
-    const stateSnap = await _stateBelofte; // v5.46.0: al gestart bovenaan
-    const mpDoc     = laddersSnap.docs.find(d => d.id === 'mp');
-
-    if (!mpDoc) {
-      const bestaandeState = stateSnap?.exists()
-        ? stateSnap.data()
-        : JSON.parse(JSON.stringify(DEFAULT_STATE));
-      if (!bestaandeState.actievePartijen) {
-        bestaandeState.actievePartijen = bestaandeState.actievePartij
-          ? [{ ...bestaandeState.actievePartij, partijId: `p_${Date.now()}` }] : [];
-        delete bestaandeState.actievePartij;
-      }
-      // v3.0.0-11.51: spelers[] niet meer leidend — standen/{uid} is de bron
-      const mpRef = doc(db, 'ladders', 'mp');
-      await setDoc(mpRef, {
-        ...bestaandeState,
-        naam: 'MP',
-        spelerIds: bestaandeState.spelerIds || (bestaandeState.spelers || []).map(s => s.uid || s.id).filter(Boolean),
-      });
-      store.alleLadders    = [{ id: 'mp', naam: 'MP',
-        spelerIds: bestaandeState.spelerIds || [],
-        actievePartijen: bestaandeState.actievePartijen,
-        data: bestaandeState }];
-      laddersSnap.docs.filter(d => d.id !== 'mp').forEach(d => {
-        alleLadders.push({ id: d.id, naam: d.data().naam,
-          spelerIds: d.data().spelerIds || [],
-          actievePartijen: d.data().actievePartijen || [],
-          data: d.data() });
-      });
-      store.activeLadderId = 'mp';
-    } else {
+    // v6.13.0 (route stap 4c): hier maakte de app ladders/mp aan uit het oude
+    // ladder/state als MP ontbrak. Kwamen de ladders bij het opstarten
+    // onvolledig binnen, dan kon dat het echte ladderblad overschrijven. MP
+    // bestaat (reservekopie 6 dec 2026); ontbreekt hij, dan toont de app wat er
+    // wel is.
+    {
       store.alleLadders = laddersSnap.docs.map(d => ({
         id: d.id, naam: d.data().naam,
         type:            d.data().type            || 'ranking',

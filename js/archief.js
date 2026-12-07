@@ -572,95 +572,28 @@ async function stuurNotificatie(naarUid, titel, bericht) {
 
 // v6.3.0: uitdagen staat niet meer in het scherm (Sierk, 5 november 2026).
 // De knop heet dus altijd gewoon "Profiel", zonder teller van open
-// uitdagingen. De functies hieronder blijven bestaan, maar niets roept ze nog
-// aan vanuit het scherm; de oude lijst in ladder/uitdagingen blijft staan.
+// uitdagingen. De schrijffuncties zijn in 6.13.0 weggehaald (zie hieronder);
+// de oude lijst in ladder/uitdagingen blijft staan.
 function toonUitdagingBadge() {
   const profielBtn = document.getElementById('nav-profiel-btn');
   if (profielBtn) profielBtn.textContent = '👤 Profiel';
 }
 
-async function stuurUitdaging(naarUid) {
-  try {
-  // Zoek speler via uid in de actieve ladder (standen/{uid} via getLadderSpelers)
-  const users = await getUsers();
-  const naarUser = users.find(u => u.uid === naarUid);
-  if (!naarUser) { toast('Kan gebruiker niet vinden voor uitdaging'); return; }
-
-  // Check of er al een open uitdaging is
-  const bestaand = uitdagingenData.find(u =>
-    ((u.vanEmail === huidigeBruiker.email && u.naarEmail === naarUser.email) ||
-     (u.vanEmail === naarUser.email && u.naarEmail === huidigeBruiker.email)) &&
-    u.status === 'open'
-  );
-  if (bestaand) { toast('Er is al een openstaande uitdaging'); return; }
-
-  const uitdaging = {
-    id: `u_${Date.now()}`,
-    vanEmail: huidigeBruiker.email,
-    vanNaam: huidigeBruiker.gebruikersnaam,
-    naarEmail: naarUser.email,
-    naarNaam: naarUser.naam || naarUser.gebruikersnaam || '',
-    naarUid: naarUser.uid || null,
-    status: 'open',
-    timestamp: Date.now()
-  };
-
-  uitdagingenData.push(uitdaging);
-  await setDoc(UITDAGINGEN_DOC, { lijst: uitdagingenData });
-
-  // Stuur notificatie
-  if (naarUser.uid) {
-    await stuurNotificatie(naarUser.uid, '⚔️ Nieuwe uitdaging!', `${huidigeBruiker.gebruikersnaam} daagt je uit voor een matchplay partij`);
-  }
-
-  toast(`Uitdaging verstuurd naar ${(naarUser.naam || naarUser.gebruikersnaam || '').split(' ')[0]} ✓`);
-  renderLadder(); // refresh voor uitdagingsknop
-  } catch(e) { console.error('stuurUitdaging mislukt:', e); }
-}
-
-async function reageerUitdaging(uitdagingId, accepteer) {
-  try {
-  const idx = uitdagingenData.findIndex(u => u.id === uitdagingId);
-  if (idx === -1) return;
-  uitdagingenData[idx].status = accepteer ? 'geaccepteerd' : 'geweigerd';
-  await setDoc(UITDAGINGEN_DOC, { lijst: uitdagingenData });
-
-  if (accepteer) {
-    toast('Uitdaging geaccepteerd! Plan de partij in via het Partij-tabblad.');
-    const vanUser = (await getUsers())?.find(u => u.email === uitdagingenData[idx].vanEmail);
-    if (vanUser?.uid) {
-      await stuurNotificatie(vanUser.uid, '✅ Uitdaging geaccepteerd!', `${huidigeBruiker.gebruikersnaam} heeft je uitdaging geaccepteerd`);
-    }
-  } else {
-    toast('Uitdaging geweigerd.');
-  }
-
-  toonUitdagingBadge();
-  renderProfiel();
-  } catch(e) { console.error('reageerUitdaging mislukt:', e); toast('Actie mislukt, probeer opnieuw'); }
-}
-
-async function verwijderUitdaging(uitdagingId) {
-
-  try {
-  store.uitdagingenData = uitdagingenData.filter(u => u.id !== uitdagingId);
-  await setDoc(UITDAGINGEN_DOC, { lijst: uitdagingenData });
-  toonUitdagingBadge();
-  renderProfiel();
-  } catch(e) { console.error('verwijderUitdaging mislukt:', e); }
-}
+// v6.13.0 (route stap 4c): stuurUitdaging, reageerUitdaging en
+// verwijderUitdaging zijn weg. Niets in het scherm riep ze nog aan (sinds
+// 6.3.0) en de regels weigeren het schrijven in ladder/uitdagingen (sinds
+// 6.6.1). De oude lijst blijft in de database staan.
 
 // ============================================================
 
+// Scorekaarten ouder dan 30 dagen opruimen, als een coördinator het Archief
+// opent (zoals altijd). v6.13.0 (route stap 4c): via de server. Een speler mag
+// dit niet; dan wordt het niet eens gevraagd.
+const _ruimScorekaartenFn = httpsCallable(functions, 'ruimOudeScorekaartenOp');
 async function verwijderOudeUitslagen() {
-  // Verwijder scorekaarten ouder dan 30 dagen
-  const dertigDagenGelden = Date.now() - (30 * 24 * 60 * 60 * 1000);
-  try {
-    const q = query(UITSLAGEN_COL, where('timestamp', '<', dertigDagenGelden));
-    const snap = await getDocs(q);
-    snap.forEach(async d => await deleteDoc(d.ref));
-    // oude scorekaarten opgeschoond
-  } catch(e) { console.error('Opschonen mislukt:', e); }
+  if (!isCoordinatorRol()) return;
+  try { await _ruimScorekaartenFn({ isTest: IS_TEST }); }
+  catch(e) { console.error('Opschonen mislukt:', e); }
 }
 
-export { bevestigNieuwSeizoen, tekenSeizoenVoorbeeld, tekenSeizoenGevolg, seizoenBeginstand, openArchiefDetail, openNieuwSeizoenModal, openToernooiDetail, reageerUitdaging, renderArchief, stuurNotificatie, stuurUitdaging, toonUitdagingBadge, verwijderOudeUitslagen, verwijderUitdaging, verwijderArchiefSeizoen };
+export { bevestigNieuwSeizoen, tekenSeizoenVoorbeeld, tekenSeizoenGevolg, seizoenBeginstand, openArchiefDetail, openNieuwSeizoenModal, openToernooiDetail, renderArchief, stuurNotificatie, toonUitdagingBadge, verwijderOudeUitslagen, verwijderArchiefSeizoen };

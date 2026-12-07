@@ -33,8 +33,8 @@ import { renderAdmin, renderAdminSpelersEnAccounts, openAddPlayer,
   toggleWachtwoordBeheer, slaInitieelWachtwoordOp,
   renderUiStijlKaart, kiesUiStijl } from './admin.js';
 import { renderArchief, openArchiefDetail, openNieuwSeizoenModal,
-  bevestigNieuwSeizoen, tekenSeizoenVoorbeeld, tekenSeizoenGevolg, stuurUitdaging, reageerUitdaging,
-  verwijderUitdaging, openToernooiDetail, toonUitdagingBadge,
+  bevestigNieuwSeizoen, tekenSeizoenVoorbeeld, tekenSeizoenGevolg,
+  openToernooiDetail, toonUitdagingBadge,
   verwijderOudeUitslagen, verwijderArchiefSeizoen } from './archief.js';
 import { renderToernooi, herlaadToernooien, selecteerToernooi, gaNaarToernooiOverzicht,
   initToernooiSetup, zoekToernooiSpeler, selecteerToernooiSpeler,
@@ -180,9 +180,6 @@ window.tekenSeizoenGevolg = tekenSeizoenGevolg;         // v6.5.0
 window.verwijderArchiefSeizoen = verwijderArchiefSeizoen;
 window.openArchiefDetail = openArchiefDetail;
 window.openToernooiDetail = openToernooiDetail;
-window.stuurUitdaging = stuurUitdaging;
-window.reageerUitdaging = reageerUitdaging;
-window.verwijderUitdaging = verwijderUitdaging;
 window.selecteerToernooi = selecteerToernooi;
 window.zoekToernooiSpeler = zoekToernooiSpeler;
 window.selecteerToernooiSpeler = selecteerToernooiSpeler;
@@ -275,7 +272,7 @@ window.toggleAdminKaart = toggleAdminKaart;
 // ─── Versienummer — direct zetten zodat zichtbaar is dat app.js laadt ────────
 // v3.0.0-11.3: TEST-suffix als app draait onder /test/ (maakt productie vs test zichtbaar)
 document.addEventListener('DOMContentLoaded', () => {
-  const VERSION = 'v6.12.0';
+  const VERSION = 'v6.13.0';
   const IS_TEST = location.pathname.includes('/test/');
   const label = VERSION + (IS_TEST ? ' TEST' : '');
   const badge = document.getElementById('versie-badge');
@@ -319,7 +316,7 @@ window.kiesTRankingLadder = kiesTRankingLadder;
 // In plaats daarvan een niet-storende banner met "Update beschikbaar" knop.
 // Zo wordt scoring nooit onderbroken door een automatische reload.
 (function initVersieCheck() {
-  const LOKALE_VERSIE = 'v6.12.0';
+  const LOKALE_VERSIE = 'v6.13.0';
   let _versieCheckBezig = false;
   let _updateBannerZichtbaar = false;
 
