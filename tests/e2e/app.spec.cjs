@@ -2596,6 +2596,157 @@ test.describe('Evaluatie (v6.14.0)', () => {
     }
   });
 
+  // ============================================================
+  //  v6.15.1 (8 dec 2026) — FIRESTORE ZET ZICHZELF STIL OP DE IPHONE
+  // ------------------------------------------------------------
+  //  Sierk, op de baan: "Wacht op bereik — 3 scores nog niet verzonden" met
+  //  5G; na opnieuw openen waren ze weg. Firestore stopt bij `pagehide` op
+  //  alles wat zich als iPhone-Safari meldt (zie js/config.js). De browser
+  //  doet zich hier voor als iPhone-Safari; dezelfde stappen gaven op 6.15.0
+  //  een geweigerde score die na herladen weg was, of een melding die bleef
+  //  staan (gemeten 8 dec, ~/meting-pagehide-6.15.0).
+  // ============================================================
+  const IPHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1';
+  const naarRonde = async (page) => {
+    await expect(page.locator('#ladder-list-mp')).toContainText('Bram Speler', { timeout: 25000 });
+    await page.click('#nav-ronde-btn');
+  };
+  for (const moment of ['vóór het versturen', 'net na het versturen', 'na het versturen, dan een nieuwe score']) {
+    test(`IPHONE-PAGEHIDE: ${moment} — niets blijft hangen, niets gaat verloren`, async ({ browser }) => {
+      test.setTimeout(200000);
+      const cees = await uidVan('Cees Speler'), coen = await uidVan('Coen Coordinator');
+      const L = 'iphoneproef';
+      await maakVrij([cees, coen]); await proefLadder(L, [cees, coen]);
+      const ctx = await browser.newContext({ userAgent: IPHONE_UA }); const page = await ctx.newPage();
+      page.on('dialog', d => d.accept());
+      const pagehide = (d) => page.evaluate((d) => new Promise(r => setTimeout(() => {
+        window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+        window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); r();
+      }, d)), d);
+      try {
+        await inloggen(page, 'cees');
+        await expect(page.locator('#ladder-list-mp')).toContainText('Bram Speler', { timeout: 25000 });
+        await startRonde(page, L, 'Coen Coordinator');
+        const v = page.locator('#scorecard-body input[type=number]');
+        await v.nth(0).fill('4');
+        await expect.poll(async () => (await scoresOpServer(L)).uit[cees]?.['0'], { timeout: 15000 }).toBe(4);
+        if (moment.startsWith('na het versturen')) { await pagehide(0); await page.waitForTimeout(500); }
+        // Drie scores snel achter elkaar, zoals bij Sierk op hole 1.
+        await page.evaluate((d) => {
+          const vak = i => document.querySelectorAll('#scorecard-body input[type=number]')[i];
+          const tik = (i, w) => { const el = vak(i); el.value = w; el.dispatchEvent(new Event('input', { bubbles: true })); };
+          tik(2, '5'); setTimeout(() => tik(3, '3'), 150); setTimeout(() => tik(2, '6'), 300);
+          if (d !== null) setTimeout(() => {
+            window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+            window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+          }, 300 + d);
+        }, moment === 'vóór het versturen' ? 380 : moment === 'net na het versturen' ? 401 : null);
+        await expect.poll(async () => { const u = (await scoresOpServer(L)).uit; return [u[cees]?.['1'], u[coen]?.['1']]; },
+          { timeout: 15000, message: 'beide scores op de server' }).toEqual([6, 3]);
+        await page.waitForTimeout(4000);
+        await expect(page.locator('#score-verzendstatus'), 'geen melding die blijft staan').toBeHidden();
+        await expect(page.locator('#toast'), 'geen "kon niet worden opgeslagen"').not.toContainText('kon niet worden opgeslagen');
+        const spoor = await page.evaluate(() => JSON.parse(localStorage.getItem('goyer_pagehide') || 'null'));
+        expect(spoor?.aantal, 'het signaal is tegengehouden en dat staat in het spoor').toBeGreaterThanOrEqual(1);
+        await page.reload();
+        await naarRonde(page);
+        await expect(v.nth(2), 'na opnieuw openen staat hij er nog').toHaveValue('6', { timeout: 20000 });
+        await expect(v.nth(3)).toHaveValue('3');
+      } finally {
+        await ctx.close();
+        await beheerDb.recursiveDelete(beheerDb.doc(`ladders/${L}`));
+      }
+    });
+  }
+
+  test('SCORERESERVE: een score die nooit aankwam gaat na opnieuw openen alsnog; wat er al stond niet', async ({ browser }) => {
+    test.setTimeout(200000);
+    const cees = await uidVan('Cees Speler'), coen = await uidVan('Coen Coordinator');
+    const L = 'reserveproef';
+    await maakVrij([cees, coen]); await proefLadder(L, [cees, coen]);
+    const ctx = await browser.newContext(); const page = await ctx.newPage();
+    page.on('dialog', d => d.accept());
+    try {
+      await inloggen(page, 'cees');
+      await expect(page.locator('#ladder-list-mp')).toContainText('Bram Speler', { timeout: 25000 });
+      await startRonde(page, L, 'Coen Coordinator');
+      const v = page.locator('#scorecard-body input[type=number]');
+      await v.nth(0).fill('4');
+      await expect.poll(async () => (await scoresOpServer(L)).uit[cees]?.['0'], { timeout: 15000 }).toBe(4);
+      await page.waitForTimeout(1000);
+      expect(await page.evaluate(() => localStorage.getItem('goyer_scorereserve')), 'bevestigd = uit de reservekopie').toBeNull();
+      const { partijId } = await scoresOpServer(L);
+      const bijgewerktVoor = (await beheerDb.doc(`ladders/${L}/partijen/${partijId}/scores/${cees}`).get()).data()?.bijgewerkt;
+      // Zoals na vanochtend: hole 2 van Cees (7) en hole 1 van Coen (5) staan
+      // alleen in de reservekopie; hole 1 van Cees (4) staat er ook nog in,
+      // maar die staat al op de server.
+      await page.evaluate(({ L, partijId, cees, coen }) => {
+        const ts = Date.now() - 60000;
+        const r = {};
+        r[`${L}|${partijId}|${cees}|1`] = { ladderId: L, partijId, uid: cees, holeIdx: 1, waarde: 7, mij: cees, n: 1, ts };
+        r[`${L}|${partijId}|${coen}|0`] = { ladderId: L, partijId, uid: coen, holeIdx: 0, waarde: 5, mij: cees, n: 2, ts };
+        r[`${L}|${partijId}|${cees}|0`] = { ladderId: L, partijId, uid: cees, holeIdx: 0, waarde: 4, mij: cees, n: 3, ts };
+        localStorage.setItem('goyer_scorereserve', JSON.stringify(r));
+      }, { L, partijId, cees, coen });
+      await page.reload();
+      await naarRonde(page);
+      await expect(page.locator('#toast'), 'de melding').toContainText('2 scores van eerder alsnog verstuurd', { timeout: 20000 });
+      await expect.poll(async () => { const u = (await scoresOpServer(L)).uit; return [u[cees]?.['0'], u[cees]?.['1'], u[coen]?.['0']]; },
+        { timeout: 15000, message: 'op de server: 4, 7 en 5' }).toEqual([4, 7, 5]);
+      await expect(v.nth(2), 'en in beeld').toHaveValue('7');
+      await expect(v.nth(1)).toHaveValue('5');
+      await expect.poll(() => page.evaluate(() => localStorage.getItem('goyer_scorereserve')), { timeout: 10000, message: 'reservekopie leeg' }).toBeNull();
+      const kaartCees = (await beheerDb.doc(`ladders/${L}/partijen/${partijId}/scores/${cees}`).get()).data();
+      expect(kaartCees?.kaarten?.[cees]?.['0'], 'wat er al stond is niet opnieuw gestuurd').toBe(4);
+      expect(kaartCees?.bijgewerkt, 'het blad van Cees is wel bijgewerkt (hole 2)').toBeGreaterThan(bijgewerktVoor);
+      // Opnieuw openen: niets meer te versturen.
+      await page.reload();
+      await naarRonde(page);
+      await page.waitForTimeout(4000);
+      await expect(page.locator('#toast')).not.toContainText('alsnog verstuurd');
+    } finally {
+      await ctx.close();
+      await beheerDb.recursiveDelete(beheerDb.doc(`ladders/${L}`));
+    }
+  });
+
+  for (const wanneer of ['vóór het intikken', 'net na het intikken']) {
+    test(`VASTGELOPEN: verbinding dicht ${wanneer} — de app herstelt zichzelf en de score komt aan`, async ({ browser }) => {
+      test.setTimeout(200000);
+      const cees = await uidVan('Cees Speler'), coen = await uidVan('Coen Coordinator');
+      const L = 'vastgelopenproef';
+      await maakVrij([cees, coen]); await proefLadder(L, [cees, coen]);
+      const ctx = await browser.newContext(); const page = await ctx.newPage();
+      page.on('dialog', d => d.accept());
+      try {
+        await inloggen(page, 'cees');
+        await expect(page.locator('#ladder-list-mp')).toContainText('Bram Speler', { timeout: 25000 });
+        await startRonde(page, L, 'Coen Coordinator');
+        const v = page.locator('#scorecard-body input[type=number]');
+        await v.nth(0).fill('4');
+        await expect.poll(async () => (await scoresOpServer(L)).uit[cees]?.['0'], { timeout: 15000 }).toBe(4);
+        // De verbinding van de app met de database dichtzetten, zoals Firestore
+        // dat op de iPhone zelf deed (dezelfde toestand: "already terminated").
+        await page.evaluate(async (d) => {
+          const { db } = await import(new URL('js/config.js', location.href).href);
+          const { terminate } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js');
+          window.__merk = 'zelfde pagina';
+          const vak = document.querySelectorAll('#scorecard-body input[type=number]')[2];
+          if (d === null) { await terminate(db); vak.value = '6'; vak.dispatchEvent(new Event('input', { bubbles: true })); }
+          else { vak.value = '6'; vak.dispatchEvent(new Event('input', { bubbles: true })); setTimeout(() => terminate(db), d); }
+        }, wanneer === 'vóór het intikken' ? null : 401);
+        await expect.poll(() => page.evaluate(() => window.__merk || 'herladen').catch(() => 'herladen'),
+          { timeout: 30000, message: 'de app laadt zichzelf opnieuw' }).toBe('herladen');
+        await naarRonde(page);
+        await expect.poll(async () => (await scoresOpServer(L)).uit[cees]?.['1'], { timeout: 30000, message: 'de score komt alsnog aan' }).toBe(6);
+        await expect(v.nth(2)).toHaveValue('6', { timeout: 20000 });
+      } finally {
+        await ctx.close();
+        await beheerDb.recursiveDelete(beheerDb.doc(`ladders/${L}`));
+      }
+    });
+  }
+
   test('GEEN-BEREIK: een partij starten zonder bereik zegt dat in gewone woorden', async ({ browser }) => {
     test.setTimeout(120000);
     const cees = await uidVan('Cees Speler'), coen = await uidVan('Coen Coordinator');
