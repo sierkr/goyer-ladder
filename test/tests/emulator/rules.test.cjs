@@ -651,6 +651,19 @@ async function main() {
     () => speler.doc('ladders/mp/partijen/p_test/scores/_b_sandy').set({ holes: { '0': `${SPELER},${SPELER2}` } }, { merge: true }));
   await R.magWel('v6.14.0 D: een extra blad (Wolf) houdt tekst',
     () => speler.doc('ladders/mp/partijen/p_test/scores/_wolf').set({ holes: { '0': 'alleen' } }, { merge: true }));
+  // ══ v6.15.0: de kaartcontrole — ieder schrijft alleen zijn eigen kaart ══
+  const kaartRef = `ladders/mp/partijen/p_test/scores/${SPELER}`;
+  await testEnv.withSecurityRulesDisabled(async (c) => c.firestore().doc(kaartRef).set({ kaarten: { [SPELER2]: { '5': 4 } } }, { merge: true }));
+  await R.magWel('v6.15.0: score met de eigen kaart erbij',
+    () => speler.doc(kaartRef).set({ holes: { '5': 5 }, kaarten: { [SPELER]: { '5': 5 } } }, { merge: true }));
+  await R.magNiet('v6.15.0: de kaart van een ander schrijven mag niet',
+    () => speler.doc(kaartRef).set({ holes: { '5': 6 }, kaarten: { [SPELER2]: { '5': 6 } } }, { merge: true }));
+  await R.magNiet('v6.15.0: een 0 op de eigen kaart mag niet',
+    () => speler.doc(kaartRef).set({ holes: { '6': 4 }, kaarten: { [SPELER]: { '6': 0 } } }, { merge: true }));
+  await R.magWel('v6.15.0: een score leegmaken op de eigen kaart mag',
+    () => speler.doc(kaartRef).set({ holes: { '5': null }, kaarten: { [SPELER]: { '5': null } } }, { merge: true }));
+  await R.magWel('v6.15.0: een extra blad met een kaart (tekst) mag',
+    () => speler.doc('ladders/mp/partijen/p_test/scores/_b_sandy').set({ holes: { '1': SPELER }, kaarten: { [SPELER]: { '1': SPELER } } }, { merge: true }));
   await R.magNiet('v6.14.0 J: anoniem leest geen uitnodiging', () => anon.doc('ladder/invite_stap0').get());
   await R.magNiet('v6.14.0 J: een speler leest geen uitnodiging', () => speler.doc('ladder/invite_stap0').get());
   await R.magWel('v6.14.0 J: de coördinator leest de uitnodiging (Beheer)', () => coord.doc('ladder/invite_stap0').get());

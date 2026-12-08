@@ -17,6 +17,8 @@ import { renderHcpBlok, alleBANEN, renderHandmatigHoles, kortNaamMap } from './p
 import { renderLadder } from './ladder.js';
 import { slaSnapshotOp } from './beheer.js';
 import { toggleAdminKaart } from './config.js';   // v6.13.1: was knockout.js
+// v6.15.0: de kaartcontrole (verschil tussen invullers) delen toernooi en ladder.
+import { scoreOordeel, kaartOordeel, waarschuwingStijl } from './kaartcontrole.js';
 import { getLadderSpelers } from './ladder-view.js';
 import { getFirestore, doc, collection, onSnapshot, setDoc, getDoc, updateDoc, deleteDoc, getDocs, addDoc, query, where, orderBy } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { closeModal } from './admin.js';
@@ -748,48 +750,7 @@ function lagenLengte(l) {
     (l?.beheer || []).length, ...kaarten.map(r => r.length));
 }
 
-// Het oordeel over ÉÉN hole. Dit is de enige plek waar wordt bepaald welke
-// score telt en welke kleur erbij hoort; scorekaart, onderlinge stand,
-// ranglijst, dag afsluiten en de meekijkpagina leunen er allemaal op.
-//
-//   zwart   vastgesteld door de wedstrijdleiding, OF minstens twee getallen
-//           en die zijn allemaal gelijk
-//   oranje  er staat nog maar één getal
-//   rood    er staan verschillende getallen
-//   leeg    nog niemand
-//
-// `markerWaarde` is één getal (zo rekenen de oudere tests) of een LIJST: de
-// kaarten van de medespelers (v6.0.2). Twee medespelers die hetzelfde getal
-// hebben staan tellen ook als gecontroleerd — twee paar ogen, dezelfde score.
-//
-// ⚠ v5.36.0: 'oranje' is alleen nog een NAAM. Op het scherm is dat vakje zwart
-// met een stippellijn — zie index.html. Die score telt gewoon mee; de
-// stippellijn zegt niet meer dan "de ander moet dit nog bevestigen".
-//
-// `vast` betekent: de wedstrijdleiding heeft het laatste woord gesproken.
-// Speler en medespeler kunnen die hole dan niet meer wijzigen — anders kan een
-// gecontroleerde score weer opengetrokken worden.
-function scoreOordeel(spelerWaarde, markerWaarde, beheerWaarde) {
-  const leeg = (v) => v === null || v === undefined || v === '';
-  const sp = leeg(spelerWaarde) ? null : Number(spelerWaarde);
-  const flight = (Array.isArray(markerWaarde) ? markerWaarde : [markerWaarde])
-    .filter(v => !leeg(v)).map(Number);
-  const mk = flight.length > 0 ? flight[0] : null;
-  const bh = leeg(beheerWaarde) ? null : Number(beheerWaarde);
-
-  if (bh !== null) {
-    return { kleur: 'zwart', vast: true, tel: bh, speler: bh, marker: bh, beheer: bh };
-  }
-  // Wat meetelt zolang er niets is vastgesteld: het getal van de speler zelf.
-  // Heeft alleen de flight ingevuld, dan het eerste getal van de flight.
-  const tel = sp !== null ? sp : mk;
-  const alle = (sp !== null ? [sp] : []).concat(flight);
-  let kleur = 'leeg';
-  if (alle.length >= 2) kleur = alle.every(v => v === alle[0]) ? 'zwart' : 'rood';
-  else if (alle.length === 1) kleur = 'oranje';
-
-  return { kleur, vast: false, tel, speler: sp, marker: mk, beheer: null };
-}
+// v6.15.0: scoreOordeel() staat nu in js/kaartcontrole.js (gedeeld met de ladder).
 
 // v5.3.0 / v5.11.0: de scores van één speler op één dag, zoals ze MEETELLEN.
 // Geeft null als deze speler voor deze dag in geen enkele laag iets heeft —
@@ -806,38 +767,7 @@ function _liveScoresVanDag(data, dagNr) {
   return uit;
 }
 
-// Vat een scorekaart samen voor de waarschuwingsregel erboven. `kleuren` is
-// een lijst van { holeNr, kleur }. Die regel staat bij speler, medespeler EN
-// wedstrijdleiding — een rood vakje halverwege een kaart van 18 holes zie je
-// op een telefoon anders niet.
-function kaartOordeel(kleuren) {
-  const rood        = (kleuren || []).filter(k => k.kleur === 'rood');
-  const verschillen = rood.map(k => k.holeNr);
-  const wachtend    = (kleuren || []).filter(k => k.kleur === 'oranje').map(k => k.holeNr);
-  const delen = [];
-  // ⚠ v5.43.1 — BIJ WIE. Sierk, 25 september 2026: "er is nog een hole met alle
-  // scores hetzelfde en toch rood." De regel noemde alleen het HOLENUMMER, en
-  // sinds v5.43.0 kijkt hij naar ÉLKE kolom van de flight in plaats van naar
-  // twee. "Hole 7" kon dus over de kaart van een medespeler gaan, terwijl op je
-  // eigen regel bij hole 7 niets aan de hand was — een waarschuwing die je niet
-  // kunt terugvinden is een vals alarm, en dan is de hele controle waardeloos.
-  // Nu staat de naam erbij. Zonder naam (oudere aanroepen, en de tests die de
-  // rekenregel los nameten) blijft de tekst zoals hij was.
-  const noem = (k) => k.wie ? `hole ${k.holeNr} bij ${k.wie}` : `hole ${k.holeNr}`;
-  if (rood.length === 1) {
-    delen.push(`1 verschil (${noem(rood[0])})`);
-  } else if (rood.length > 1) {
-    delen.push(rood.some(k => k.wie)
-      ? `${rood.length} verschillen (${rood.map(noem).join(', ')})`
-      : `${rood.length} verschillen (holes ${verschillen.join(', ')})`);
-  }
-  if (wachtend.length > 0) {
-    delen.push(wachtend.length === 1
-      ? '1 hole wacht op bevestiging'
-      : `${wachtend.length} holes wachten op bevestiging`);
-  }
-  return { verschillen, wachtend, tekst: delen.join(' · ') };
-}
+// v6.15.0: kaartOordeel() staat nu in js/kaartcontrole.js (gedeeld met de ladder).
 
 // ============================================================
 //  BAAN SELECTOR IN TOERNOOI SETUP
@@ -5330,14 +5260,7 @@ function celKlasse(kleur, vast) {
   return 't-cel ' + stand + (vast ? ' t-cel-vast' : '');
 }
 
-// De regel boven de kaart. Is er niets aan de hand, dan valt hij weg.
-function waarschuwingStijl(oordeel) {
-  if (!oordeel.tekst) return 'display:none';
-  const rood = oordeel.verschillen.length > 0;
-  return 'display:block;margin:6px 12px;padding:8px 10px;border-radius:8px;font-size:12px;'
-       + (rood ? 'background:#fdecea;color:#c0392b;font-weight:600;'
-               : 'background:var(--gold-pale);color:var(--gold);');
-}
+// v6.15.0: waarschuwingStijl() staat nu in js/kaartcontrole.js (gedeeld met de ladder).
 
 // Uitleg bij het aantikken van een vakje. Zonder het getal van de ander:
 // speler en medespeler moeten het er onderling over eens worden.

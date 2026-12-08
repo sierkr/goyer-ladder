@@ -74,5 +74,36 @@ module.exports = (async () => {
   check('en leest de uitnodiging niet meer zelf', /getDoc\(|INVITE_DOC/.test(zonderCommentaar(inviteCheck)), false);
   check('de server heeft controleerUitnodiging', /exports\.controleerUitnodiging = onCall/.test(lees('functions/index.js')), true);
 
+
+  console.log('\n══ v6.15.0: DE KAARTCONTROLE VAN HET TOERNOOI, OOK IN DE LADDER ══\n');
+  // Sierk, 8 dec 2026: "Ga nu niet iets anders bedenken?" en "1b": alleen rood.
+  const kc = (() => { try { return lees('js/kaartcontrole.js'); } catch (_) { return ''; } })();
+  const kcBron = ['scoreOordeel', 'ladderVerschillen'].map(n => knip(kc, n));
+  check('scoreOordeel en ladderVerschillen staan in kaartcontrole.js', kcBron.every(Boolean), true);
+  const LV = kcBron.every(Boolean) ? new Function(kcBron.join('\n') + '\nreturn ladderVerschillen;')() : () => 'ONTBREEKT';
+  const C1 = 'cees', C2 = 'coen';
+  check('alleen de speler zelf: geen verschil', LV({ cees: { cees: [4] } }, { cees: [4] }, [C1], 1), []);
+  check('speler 4, ander 4: geen verschil', LV({ cees: { cees: [4], coen: [4] } }, { cees: [4] }, [C1], 1), []);
+  check('speler 4, ander 5: verschil', LV({ cees: { cees: [4], coen: [5] } }, { cees: [5] }, [C1], 1), [{ uid: C1, holeIdx: 0 }]);
+  check('alleen een ander ingevuld (1b: geen stippellijn, geen verschil)', LV({ cees: { coen: [4] } }, { cees: [4] }, [C1], 1), []);
+  check('twee anderen 4 en 5, speler niets: verschil', LV({ cees: { coen: [4], anna: [5] } }, { cees: [5] }, [C1], 1), [{ uid: C1, holeIdx: 0 }]);
+  check('oude app-versie schreef alleen het getal dat telt (5), speler 4: verschil', LV({ cees: { cees: [4] } }, { cees: [5] }, [C1], 1), [{ uid: C1, holeIdx: 0 }]);
+  check('alleen bij die speler en die hole', LV({ cees: { cees: [4, 3], coen: [4, 6] }, coen: { coen: [5, 5] } }, { cees: [4, 6], coen: [5, 5] }, [C1, C2], 2),
+    [{ uid: C1, holeIdx: 1 }]);
+  const sc = lees('js/scores.js');
+  const toon = knip(sc, 'toonWaarden');
+  const TW = toon ? new Function(toon + '\nreturn toonWaarden;')() : () => 'ONTBREEKT';
+  check('ieder ziet zijn eigen getal, anders het getal dat telt', TW([5, 4, null], { coen: [6, null, null] }, 'coen'), [6, 4, null]);
+  check('schrijfScore zet ook de eigen kaart', /payload\.kaarten = \{ \[mij\]:/.test(knip(sc, 'schrijfScore') || (sc.match(/^export async function schrijfScore\([\s\S]*?\n\}/m) || [''])[0]), true);
+  const tn = lees('js/toernooi.js');
+  check('het toernooi heeft geen eigen kopie meer', /^function (scoreOordeel|kaartOordeel|waarschuwingStijl)\(/m.test(tn), false);
+  check('het toernooi importeert ze uit kaartcontrole.js', /import \{ scoreOordeel, kaartOordeel, waarschuwingStijl \} from '\.\/kaartcontrole\.js'/.test(tn), true);
+  check('het rondescherm gebruikt dezelfde regel', /import \{ ladderVerschillen, kaartOordeel, waarschuwingStijl \} from '\.\/kaartcontrole\.js'/.test(ronde), true);
+  check('dezelfde rode rand als op de toernooikaart', /classList\.add\('t-cel', 't-cel-rood'\)/.test(ronde), true);
+  const bevestig = (ronde.match(/^async function bevestigUitslag\([\s\S]*?\n\}/m) || [''])[0];
+  check('afsluiten stopt bij een verschil', /open\.verschillen\.length > 0[\s\S]{0,300}return;/.test(bevestig), true);
+  check('kaartcontrole.js zit in de offline-kopie', /'\.\/js\/kaartcontrole\.js'/.test(lees('sw.js')), true);
+  check('de regel boven de kaart en in het afsluitvenster staan in de pagina',
+    [/id="score-verschil-melding"/.test(lees('index.html')), /id="modal-verschil"/.test(lees('index.html'))], [true, true]);
   return staat;
 })();
