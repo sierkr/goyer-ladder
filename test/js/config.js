@@ -160,10 +160,10 @@ export function firestoreStoptBijPagehide(ua, appVersion) {
   return safari && (_FIRESTORE_SAFARI_RE.test(a) || _FIRESTORE_SAFARI_RE.test(u));
 }
 export const PAGEHIDE_SLEUTEL = 'goyer_pagehide';
-// v6.15.1 (B): de reservekopie van scores, en het spoor van wat eruit alsnog
-// verstuurd werd (zie js/ronde.js, SCORERESERVE).
-export const RESERVE_SLEUTEL = 'goyer_scorereserve';
-export const RESERVE_SPOOR_SLEUTEL = 'goyer_scorereserve_spoor';
+// v6.15.2: de reservekopie van 6.15.1 is weg (besluit Sierk 8 dec 2026, één
+// bron). Wat 6.15.1 op het toestel achterliet, ruimt de app hier één keer op;
+// niets leest het nog. Deze twee regels mogen weg als iedereen 6.15.2 heeft.
+try { localStorage.removeItem('goyer_scorereserve'); localStorage.removeItem('goyer_scorereserve_spoor'); } catch (_) {}
 try {
   if (typeof window !== 'undefined' && typeof navigator !== 'undefined' &&
       firestoreStoptBijPagehide(navigator.userAgent, navigator.appVersion)) {

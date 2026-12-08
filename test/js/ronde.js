@@ -29,13 +29,12 @@ const _maakWatchPinFn = httpsCallable(functions, 'maakWatchPin');
 // v5.0.0 (punt 4): scores per speler in een eigen document.
 import {
   schrijfScore, luisterOpScores, leesScores, arrayNaarHolesMap,
-  wijzigPartijOpServer, annuleerPartijOpServer,   // v6.7.0: partij via de server
-  leesScoreBladenVanServer   // v6.15.1 (B): de reservekopie
+  wijzigPartijOpServer, annuleerPartijOpServer   // v6.7.0: partij via de server
 } from './scores.js';
 import { getFirestore, doc, collection, onSnapshot, setDoc, getDoc, updateDoc, deleteDoc, getDocs, addDoc, query, where, orderBy } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { autoAdvance, rondeVanSessie, serverFoutTekst } from './auth.js';
 import { herstelVerbinding, controleerVerbinding } from './auth.js';   // v6.15.1 (C)
-import { isVerbindingGesloten, RESERVE_SLEUTEL, RESERVE_SPOOR_SLEUTEL } from './config.js';   // v6.15.1 (B, C)
+import { isVerbindingGesloten } from './config.js';   // v6.15.1 (C)
 import { scoreInvoerStap, SCORE_WACHT_MS } from './config.js';   // v6.14.0 (A)
 import { ladderVerschillen, kaartOordeel, waarschuwingStijl } from './kaartcontrole.js';   // v6.15.0
 import { waitForPendingWrites } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";   // v6.14.0 (B)
@@ -212,7 +211,6 @@ function renderRonde() {
     return;
   }
   koppelScoreListener(p);
-  verstuurScoreReserve();   // v6.15.1 (B): wat de vorige keer niet aankwam
   // v5.40.0 / v5.40.2: wat een gast met een ronde-QR niet hoort te zien.
   //
   //  De QR zelf hoeft hij niet door te geven. De andere drie waren voor hem
@@ -471,110 +469,23 @@ function _scoreSleutel(ladderId, partijId, uid, holeIdx) {
   return `${ladderId}|${partijId}|${uid}|${holeIdx}`;
 }
 
-// ============================================================
-//  v6.15.1 (B) — DE RESERVEKOPIE VAN SCORES
-// ------------------------------------------------------------
-//  Sierk, 8 dec 2026, op de baan: na het opnieuw openen waren de ingevulde
-//  scores weg. Ze stonden niet op de server én niet in de opslag van
-//  Firestore op de telefoon (oorzaak: zie js/config.js, v6.15.1). Daarom
-//  bewaart de app elke score eerst zelf (localStorage, los van Firestore) en
-//  haalt hem pas weg als de server hem bevestigd heeft. Bij het tonen van de
-//  ronde stuurt hij wat er nog in staat alsnog — maar alleen als mijn eigen
-//  kaart op de server dat getal nog niet heeft (dan kan hij niets van een
-//  ander overschrijven dat al goed stond). Alleen voor de eigen lopende partij;
-//  na 2 dagen gaat een achtergebleven score weg.
-// ============================================================
-const RESERVE_MAX_MS = 2 * 24 * 3600 * 1000;
-let _reserveTeller = Date.now();
-function _leesReserve() {
-  try { const r = JSON.parse(localStorage.getItem(RESERVE_SLEUTEL) || '{}'); return (r && typeof r === 'object') ? r : {}; }
-  catch (_) { return {}; }
-}
-function _schrijfReserve(r) {
-  try {
-    if (Object.keys(r).length) localStorage.setItem(RESERVE_SLEUTEL, JSON.stringify(r));
-    else localStorage.removeItem(RESERVE_SLEUTEL);
-  } catch (_) { /* privémodus of vol: dan zonder reservekopie, zoals tot 6.15.0 */ }
-}
-function reserveZet(sleutel, item) { const r = _leesReserve(); r[sleutel] = item; _schrijfReserve(r); }
-function reserveWeg(sleutel, n) {
-  const r = _leesReserve();
-  if (r[sleutel] && r[sleutel].n === n) { delete r[sleutel]; _schrijfReserve(r); }
-}
-// Puur: wat er met een score uit de reservekopie moet gebeuren, gegeven wat
-// er op mijn eigen kaart op de server staat (undefined = niets).
-function reserveBesluit(item, opServer, nu) {
-  if (!item || typeof item.ts !== 'number' || nu - item.ts > RESERVE_MAX_MS) return 'weg';
-  const s = (opServer === undefined ? null : opServer);
-  return s === item.waarde ? 'weg' : 'opnieuw';
-}
-let _reserveBezig = false;
-let _reserveLaatst = 0;
-const RESERVE_PAUZE_MS = 30000;   // hooguit eens per halve minuut naar de server kijken
-async function verstuurScoreReserve({ forceer = false } = {}) {
-  if (_reserveBezig) return;
-  const nu = Date.now();
-  const r = _leesReserve();
-  let opgeruimd = false;
-  for (const [k, it] of Object.entries(r)) {
-    if (!it || typeof it.ts !== 'number' || nu - it.ts > RESERVE_MAX_MS) { delete r[k]; opgeruimd = true; }
-  }
-  if (opgeruimd) _schrijfReserve(r);
-  const p = mijnPartij();
-  const mij = auth.currentUser?.uid || null;
-  if (!p || !mij) return;
-  const items = Object.entries(r).filter(([k, it]) => it.ladderId === p.ladderId && it.partijId === p.partijId
-    && it.mij === mij && !_scoreDebounce.has(k) && !_scoreInVlucht.has(k));
-  if (!items.length) return;
-  if (!forceer && nu - _reserveLaatst < RESERVE_PAUZE_MS) return;
-  _reserveLaatst = nu;
-  _reserveBezig = true;
-  try {
-    let bladen;
-    try { bladen = await leesScoreBladenVanServer(p.ladderId, p.partijId); }
-    catch (e) {
-      if (isVerbindingGesloten(e)) herstelVerbinding('reservekopie versturen');
-      return;   // geen bereik: bij de volgende keer tonen of bij 'online' opnieuw
-    }
-    if (mijnPartij() !== p) return;
-    let opnieuw = 0;
-    for (const [k, it] of items) {
-      if (_scoreDebounce.has(k) || _scoreInVlucht.has(k)) continue;   // intussen opnieuw ingetikt
-      const eigen = bladen[it.uid]?.kaarten?.[mij]?.[String(it.holeIdx)];
-      if (reserveBesluit(it, eigen, nu) === 'weg') { reserveWeg(k, it.n); continue; }
-      opnieuw++;
-      await updateScore(it.uid, it.holeIdx, it.waarde === null ? '' : String(it.waarde));
-    }
-    if (!opnieuw) return;
-    try {
-      const oud = JSON.parse(localStorage.getItem(RESERVE_SPOOR_SLEUTEL) || 'null');
-      localStorage.setItem(RESERVE_SPOOR_SLEUTEL, JSON.stringify({ ts: Date.now(), aantal: ((oud && oud.aantal) || 0) + 1, scores: opnieuw }));
-    } catch (_) {}
-    toast(`${opnieuw === 1 ? '1 score' : opnieuw + ' scores'} van eerder alsnog verstuurd`, 6000);
-    const pagina = document.getElementById('page-ronde');
-    const typtNu = document.activeElement && document.activeElement.closest && document.activeElement.closest('#scorecard-body');
-    if (pagina?.classList.contains('active') && !typtNu) renderScorecard();
-  } catch (e) {
-    console.warn('reservekopie versturen mislukt:', e?.code || e?.message || e);
-  } finally {
-    _reserveBezig = false;
-  }
-}
-if (typeof window !== 'undefined') window.addEventListener('online', () => { verstuurScoreReserve({ forceer: true }); });
+// v6.15.2: hier stond in 6.15.1 een eigen reservekopie van scores
+// (localStorage). Weggehaald op besluit van Sierk (8 dec 2026): "Dan is er
+// weer niet maar een bron." Op de telefoon is de wachtrij van Firestore de
+// enige plek waar een nog niet verzonden score staat (BESLUITEN.md).
 
-async function _flushScore(ladderId, partijId, uid, holeIdx, waarde, n) {
+async function _flushScore(ladderId, partijId, uid, holeIdx, waarde) {
   const sleutel = _scoreSleutel(ladderId, partijId, uid, holeIdx);
   const info = _scoreInVlucht.get(sleutel) || { sinds: Date.now(), open: 0 };
   info.open++;
   _scoreInVlucht.set(sleutel, info);
   try {
     await schrijfScore(ladderId, partijId, uid, holeIdx, waarde);
-    if (n !== undefined) reserveWeg(sleutel, n);   // v6.15.1 (B): de server heeft hem
   } catch (e) {
     // Niet stil laten mislukken: de speler denkt anders dat de score staat.
     console.error('[updateScore] opslaan mislukt:', e?.code || e);
     // v6.15.1 (C): is de verbinding met de database dicht, dan helpt alleen
-    // opnieuw laden; de score staat in de reservekopie en gaat daarna alsnog.
+    // opnieuw laden. Wat daarna niet in beeld staat, is niet aangekomen.
     if (isVerbindingGesloten(e)) { herstelVerbinding('score opslaan'); return; }
     toast('Score kon niet worden opgeslagen — controleer je verbinding');
   } finally {
@@ -602,7 +513,7 @@ async function wachtOpScoreOpslag({ maxMs = 20000 } = {}) {
   for (const [sleutel, info] of Array.from(_scoreDebounce.entries())) {
     clearTimeout(info.timeoutId);
     _scoreDebounce.delete(sleutel);
-    _flushScore(info.ladderId, info.partijId, info.uid, info.holeIdx, info.waarde, info.n);
+    _flushScore(info.ladderId, info.partijId, info.uid, info.holeIdx, info.waarde);
   }
   let gestopt = false;
   const eigenScores = (async () => {
@@ -676,7 +587,7 @@ function tekenVerzendStatus() {
     }
     // v6.15.1 (C): wacht een score al 10 s terwijl de telefoon netwerk meldt,
     // kijk dan of de verbinding met de database nog leeft. Is hij dicht, dan
-    // laadt controleerVerbinding de app opnieuw; de reservekopie stuurt daarna.
+    // laadt controleerVerbinding de app opnieuw.
     let langsteWacht = 0;
     for (const info of _scoreInVlucht.values()) langsteWacht = Math.max(langsteWacht, nu - info.sinds);
     if (!geenNetwerk && langsteWacht >= VASTGELOPEN_MS && nu - _laatsteVerbindingscontrole >= VASTGELOPEN_MS) {
@@ -786,14 +697,11 @@ async function updateScore(spelerId, holeIdx, val) {
     const bestaand = _scoreDebounce.get(sleutel);
     if (bestaand) clearTimeout(bestaand.timeoutId);
     if (!_scoreInVlucht.has(sleutel)) _scoreInVlucht.set(sleutel, { sinds: Date.now(), open: 0 });
-    // v6.15.1 (B): eerst in de eigen reservekopie, los van Firestore.
-    const n = ++_reserveTeller;
-    reserveZet(sleutel, { ladderId: p.ladderId, partijId: p.partijId, uid: spelerId, holeIdx, waarde, mij, n, ts: Date.now() });
     const info = {
-      ladderId: p.ladderId, partijId: p.partijId, uid: spelerId, holeIdx, waarde, n,
+      ladderId: p.ladderId, partijId: p.partijId, uid: spelerId, holeIdx, waarde,
       timeoutId: setTimeout(() => {
         _scoreDebounce.delete(sleutel);
-        _flushScore(p.ladderId, p.partijId, spelerId, holeIdx, waarde, n);
+        _flushScore(p.ladderId, p.partijId, spelerId, holeIdx, waarde);
       }, SCORE_DEBOUNCE_MS),
     };
     _scoreDebounce.set(sleutel, info);

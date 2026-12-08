@@ -2659,59 +2659,11 @@ test.describe('Evaluatie (v6.14.0)', () => {
     });
   }
 
-  test('SCORERESERVE: een score die nooit aankwam gaat na opnieuw openen alsnog; wat er al stond niet', async ({ browser }) => {
-    test.setTimeout(200000);
-    const cees = await uidVan('Cees Speler'), coen = await uidVan('Coen Coordinator');
-    const L = 'reserveproef';
-    await maakVrij([cees, coen]); await proefLadder(L, [cees, coen]);
-    const ctx = await browser.newContext(); const page = await ctx.newPage();
-    page.on('dialog', d => d.accept());
-    try {
-      await inloggen(page, 'cees');
-      await expect(page.locator('#ladder-list-mp')).toContainText('Bram Speler', { timeout: 25000 });
-      await startRonde(page, L, 'Coen Coordinator');
-      const v = page.locator('#scorecard-body input[type=number]');
-      await v.nth(0).fill('4');
-      await expect.poll(async () => (await scoresOpServer(L)).uit[cees]?.['0'], { timeout: 15000 }).toBe(4);
-      await page.waitForTimeout(1000);
-      expect(await page.evaluate(() => localStorage.getItem('goyer_scorereserve')), 'bevestigd = uit de reservekopie').toBeNull();
-      const { partijId } = await scoresOpServer(L);
-      const bijgewerktVoor = (await beheerDb.doc(`ladders/${L}/partijen/${partijId}/scores/${cees}`).get()).data()?.bijgewerkt;
-      // Zoals na vanochtend: hole 2 van Cees (7) en hole 1 van Coen (5) staan
-      // alleen in de reservekopie; hole 1 van Cees (4) staat er ook nog in,
-      // maar die staat al op de server.
-      await page.evaluate(({ L, partijId, cees, coen }) => {
-        const ts = Date.now() - 60000;
-        const r = {};
-        r[`${L}|${partijId}|${cees}|1`] = { ladderId: L, partijId, uid: cees, holeIdx: 1, waarde: 7, mij: cees, n: 1, ts };
-        r[`${L}|${partijId}|${coen}|0`] = { ladderId: L, partijId, uid: coen, holeIdx: 0, waarde: 5, mij: cees, n: 2, ts };
-        r[`${L}|${partijId}|${cees}|0`] = { ladderId: L, partijId, uid: cees, holeIdx: 0, waarde: 4, mij: cees, n: 3, ts };
-        localStorage.setItem('goyer_scorereserve', JSON.stringify(r));
-      }, { L, partijId, cees, coen });
-      await page.reload();
-      await naarRonde(page);
-      await expect(page.locator('#toast'), 'de melding').toContainText('2 scores van eerder alsnog verstuurd', { timeout: 20000 });
-      await expect.poll(async () => { const u = (await scoresOpServer(L)).uit; return [u[cees]?.['0'], u[cees]?.['1'], u[coen]?.['0']]; },
-        { timeout: 15000, message: 'op de server: 4, 7 en 5' }).toEqual([4, 7, 5]);
-      await expect(v.nth(2), 'en in beeld').toHaveValue('7');
-      await expect(v.nth(1)).toHaveValue('5');
-      await expect.poll(() => page.evaluate(() => localStorage.getItem('goyer_scorereserve')), { timeout: 10000, message: 'reservekopie leeg' }).toBeNull();
-      const kaartCees = (await beheerDb.doc(`ladders/${L}/partijen/${partijId}/scores/${cees}`).get()).data();
-      expect(kaartCees?.kaarten?.[cees]?.['0'], 'wat er al stond is niet opnieuw gestuurd').toBe(4);
-      expect(kaartCees?.bijgewerkt, 'het blad van Cees is wel bijgewerkt (hole 2)').toBeGreaterThan(bijgewerktVoor);
-      // Opnieuw openen: niets meer te versturen.
-      await page.reload();
-      await naarRonde(page);
-      await page.waitForTimeout(4000);
-      await expect(page.locator('#toast')).not.toContainText('alsnog verstuurd');
-    } finally {
-      await ctx.close();
-      await beheerDb.recursiveDelete(beheerDb.doc(`ladders/${L}`));
-    }
-  });
+  // v6.15.2: de proef SCORERESERVE is weg, met de reservekopie (besluit
+  // Sierk 8 dec 2026: één bron, BESLUITEN.md).
 
   for (const wanneer of ['vóór het intikken', 'net na het intikken']) {
-    test(`VASTGELOPEN: verbinding dicht ${wanneer} — de app herstelt zichzelf en de score komt aan`, async ({ browser }) => {
+    test(`VASTGELOPEN: verbinding dicht ${wanneer} — de app laadt zichzelf opnieuw en daarna komt een score gewoon aan`, async ({ browser }) => {
       test.setTimeout(200000);
       const cees = await uidVan('Cees Speler'), coen = await uidVan('Coen Coordinator');
       const L = 'vastgelopenproef';
@@ -2738,8 +2690,15 @@ test.describe('Evaluatie (v6.14.0)', () => {
         await expect.poll(() => page.evaluate(() => window.__merk || 'herladen').catch(() => 'herladen'),
           { timeout: 30000, message: 'de app laadt zichzelf opnieuw' }).toBe('herladen');
         await naarRonde(page);
-        await expect.poll(async () => (await scoresOpServer(L)).uit[cees]?.['1'], { timeout: 30000, message: 'de score komt alsnog aan' }).toBe(6);
-        await expect(v.nth(2)).toHaveValue('6', { timeout: 20000 });
+        // v6.15.2: geen eigen reservekopie meer. Wat na het herladen niet in
+        // beeld staat, tik je opnieuw in; dat moet dan gewoon aankomen.
+        await expect(v.nth(0), 'wat al op de server stond, staat er weer').toHaveValue('4', { timeout: 20000 });
+        await v.nth(2).fill('7');
+        await expect.poll(async () => (await scoresOpServer(L)).uit[cees]?.['1'], { timeout: 30000, message: 'de nieuwe score komt aan' }).toBe(7);
+        await page.waitForTimeout(4000);
+        await expect(page.locator('#score-verzendstatus'), 'geen melding die blijft staan').toBeHidden();
+        expect(await page.evaluate(() => [localStorage.getItem('goyer_scorereserve'), localStorage.getItem('goyer_scorereserve_spoor')]),
+          'geen reservekopie op het toestel').toEqual([null, null]);
       } finally {
         await ctx.close();
         await beheerDb.recursiveDelete(beheerDb.doc(`ladders/${L}`));
