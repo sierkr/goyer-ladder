@@ -133,27 +133,20 @@ module.exports = (async () => {
   const phBlok = cfg.slice(phPlek, phPlek + 600);
   check('… in de capture-fase, en geeft hem niet door', [/\}, true\);/.test(phBlok), /e\.stopImmediatePropagation\(\)/.test(phBlok)], [true, true]);
 
-  console.log('\n══ v6.15.1: DE RESERVEKOPIE, VASTLOPEN HERKENNEN, DE MELDING ══\n');
-  const rbBron = knip(ronde, 'reserveBesluit');
-  const maxRegel = (ronde.match(/^const RESERVE_MAX_MS = .*$/m) || [''])[0];
-  check('reserveBesluit staat in ronde.js', !!rbBron && !!maxRegel, true);
-  const RB = rbBron && maxRegel ? new Function(maxRegel + '\n' + rbBron + '\nreturn reserveBesluit;')() : () => 'ONTBREEKT';
-  const nu = Date.now();
-  check('mijn getal staat al op de server: weg', RB({ waarde: 5, ts: nu }, 5, nu), 'weg');
-  check('niets op de server: opnieuw', RB({ waarde: 5, ts: nu }, undefined, nu), 'opnieuw');
-  check('een ander getal op mijn kaart: opnieuw (het mijne is nieuwer)', RB({ waarde: 5, ts: nu }, 4, nu), 'opnieuw');
-  check('leegmaken en de server is leeg: weg', RB({ waarde: null, ts: nu }, undefined, nu), 'weg');
-  check('leegmaken en de server heeft nog 4: opnieuw', RB({ waarde: null, ts: nu }, 4, nu), 'opnieuw');
-  check('ouder dan 2 dagen: weg', RB({ waarde: 5, ts: nu - 3 * 24 * 3600 * 1000 }, undefined, nu), 'weg');
-  const upd = (ronde.match(/^async function updateScore\([\s\S]*?\n\}/m) || [''])[0];
-  check('elke score gaat eerst in de reservekopie, vóór het versturen',
-    /reserveZet\(sleutel,/.test(upd) && upd.indexOf('reserveZet(') < upd.indexOf('setTimeout('), true);
+  console.log('\n══ v6.15.2: ÉÉN BRON — GEEN EIGEN RESERVEKOPIE; VASTLOPEN HERKENNEN, DE MELDING ══\n');
+  // Sierk, 8 dec 2026, over de reservekopie van 6.15.1: "Dit wil ik dus niet!
+  // Dan is er weer niet maar een bron." (BESLUITEN.md). Op de telefoon is de
+  // wachtrij van Firestore de enige plek voor een nog niet verzonden score.
+  const appJs = ['js/ronde.js', 'js/scores.js', 'js/config.js', 'js/admin.js', 'js/auth.js', 'js/app.js', 'js/uitslagen.js', 'js/partij.js', 'js/toernooi.js']
+    .map(f => zonderCommentaar(lees(f))).join('\n');
+  check('nergens een eigen reservekopie van scores',
+    /reserveZet|reserveWeg|verstuurScoreReserve|leesScoreBladenVanServer|RESERVE_SLEUTEL/.test(appJs), false);
+  check('het rondescherm en de scores schrijven niets naar de opslag van de browser',
+    /localStorage\.setItem|sessionStorage\.setItem/.test(zonderCommentaar(ronde) + zonderCommentaar(lees('js/scores.js'))), false);
+  check('wat 6.15.1 achterliet wordt opgeruimd',
+    /localStorage\.removeItem\('goyer_scorereserve'\); localStorage\.removeItem\('goyer_scorereserve_spoor'\)/.test(cfg), true);
   const flush = (ronde.match(/^async function _flushScore\([\s\S]*?\n\}/m) || [''])[0];
-  check('pas na de bevestiging van de server gaat hij eruit', /await schrijfScore\([^)]*\);\s*\n\s*if \(n !== undefined\) reserveWeg\(sleutel, n\)/.test(flush), true);
   check('een dichte verbinding bij het opslaan laadt de app opnieuw', /if \(isVerbindingGesloten\(e\)\) \{ herstelVerbinding\(/.test(flush), true);
-  check('wachtOpScoreOpslag geeft het volgnummer mee', /_flushScore\(info\.ladderId, info\.partijId, info\.uid, info\.holeIdx, info\.waarde, info\.n\)/.test(wacht), true);
-  const rr = (ronde.match(/^function renderRonde\([\s\S]*?\n\}/m) || [''])[0];
-  check('het tonen van de ronde stuurt de reservekopie', /koppelScoreListener\(p\);\s*\n\s*verstuurScoreReserve\(\)/.test(rr), true);
   const tvs = (ronde.match(/^function tekenVerzendStatus\([\s\S]*?\n\}/m) || [''])[0];
   check('na 10 s wachten met netwerk wordt de verbinding gecontroleerd', /controleerVerbinding\(/.test(tvs) && /const VASTGELOPEN_MS = 10000;/.test(ronde), true);
   const vtBron = knip(ronde, 'verzendTekst');
