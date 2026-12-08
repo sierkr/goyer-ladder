@@ -2309,6 +2309,8 @@
         <h2>Scorekaart</h2>
       </div>
       <div class="card-collapse">
+        <!-- v6.15.0: de kaartcontrole — zelfde regel als boven de toernooikaart -->
+        <div id="score-verschil-melding" style="display:none"></div>
         <!-- v6.14.0 (B): zichtbaar zolang scores na 3 s nog niet bij de server zijn -->
         <div id="score-verzendstatus" style="display:none;margin:8px 12px 0;padding:8px 10px;border-radius:8px;background:var(--warning-bg);color:var(--warning-text);font-size:13px;font-weight:600"></div>
         <div style="overflow-x:auto">
@@ -2962,6 +2964,8 @@
   <div class="modal">
     <h3>Partij afsluiten</h3>
     <p style="font-size:13px;color:var(--mid);margin-bottom:16px;">Controleer de uitslagen en bevestig. Bij gelijke stand: kies de winnaar.</p>
+    <!-- v6.15.0: een verschil op de kaart; zolang dat er staat, kan afsluiten niet -->
+    <div id="modal-verschil" style="display:none"></div>
     <div id="modal-matches"></div>
     <div class="modal-actions">
       <button class="btn btn-ghost" style="flex:1" onclick="closeModal('modal-uitslag')">← Terug</button>

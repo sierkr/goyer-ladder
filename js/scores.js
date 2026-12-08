@@ -35,7 +35,7 @@
 //  lijst in het ladderblad draagt geen bijgewerkte scores meer; die staan hier.
 // ============================================================
 
-import { db, functions, httpsCallable, IS_TEST } from './config.js';
+import { db, auth, functions, httpsCallable, IS_TEST } from './config.js';
 import {
   doc, collection, setDoc, getDoc, getDocs, onSnapshot
 } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
@@ -55,6 +55,25 @@ export function scoreRef(ladderId, partijId, uid) {
 // De rest van de app werkt met `p.scores[uid][holeIdx]` (array met null-gaten).
 // Dat blijft zo — deze module vertaalt alleen bij lezen en schrijven, zodat
 // bestaande code als berekenMatchStand() ongewijzigd blijft werken.
+// v6.15.0: de kaarten per invuller als arrays.
+export function kaartenNaarArrays(kaarten, lengte) {
+  const uit = {};
+  for (const [w, map] of Object.entries(kaarten || {})) {
+    if (map && typeof map === 'object' && !Array.isArray(map)) uit[w] = holesMapNaarArray(map, lengte);
+  }
+  return uit;
+}
+// v6.15.0: wat dit toestel in een vakje laat zien — wat ik zelf intikte, en
+// anders het getal dat telt. Zoals op de toernooikaart: ieder ziet zijn eigen
+// getal; bij een verschil wordt het vakje rood.
+export function toonWaarden(holesArr, kaartenArr, mijnUid) {
+  const mijn = mijnUid ? (kaartenArr || {})[mijnUid] : null;
+  return (holesArr || []).map((v, i) => {
+    const e = mijn ? mijn[i] : null;
+    return (e !== null && e !== undefined) ? e : v;
+  });
+}
+
 export function holesMapNaarArray(map, lengte) {
   const arr = new Array(lengte).fill(null);
   for (const [k, v] of Object.entries(map || {})) {
@@ -140,10 +159,16 @@ export async function annuleerPartijOpServer(ladderId, partijId) {
  * anders schrijft.
  */
 export async function schrijfScore(ladderId, partijId, uid, holeIdx, waarde) {
+  const w = (waarde === undefined ? null : waarde);
   const payload = {
-    holes: { [String(holeIdx)]: (waarde === undefined ? null : waarde) },
+    holes: { [String(holeIdx)]: w },
     bijgewerkt: Date.now(),
   };
+  // v6.15.0: ook op de eigen kaart van wie het intikt (zoals op de
+  // toernooikaart), zodat een verschil tussen twee invullers zichtbaar wordt.
+  // `holes` blijft het getal dat de server leest (wie het laatst intikte).
+  const mij = auth.currentUser?.uid || null;
+  if (mij) payload.kaarten = { [mij]: { [String(holeIdx)]: w } };
   await setDoc(scoreRef(ladderId, partijId, uid), payload, { merge: true });
 }
 
@@ -195,9 +220,24 @@ export function luisterOpScores(ladderId, partijId, partijObj, onWijziging, onWa
       if (typeof onWachtrij === 'function') { try { onWachtrij(snap.metadata.hasPendingWrites === true); } catch (_) {} }
       if (!partijObj) return;
       if (!partijObj.scores) partijObj.scores = {};
+      if (!partijObj.kaarten) partijObj.kaarten = {};
+      if (!partijObj.telt) partijObj.telt = {};
+      const mij = auth.currentUser?.uid || null;
       let gewijzigd = false;
       snap.forEach(d => {
-        const nieuw = holesMapNaarArray((d.data() || {}).holes, aantalHoles);
+        const data = d.data() || {};
+        const holesArr = holesMapNaarArray(data.holes, aantalHoles);
+        // v6.15.0: de kaarten per invuller (niet voor de extra bladen _…).
+        const kaartenArr = d.id.startsWith('_') ? {} : kaartenNaarArrays(data.kaarten, aantalHoles);
+        if (JSON.stringify(partijObj.kaarten[d.id] || {}) !== JSON.stringify(kaartenArr)) {
+          partijObj.kaarten[d.id] = kaartenArr;
+          gewijzigd = true;
+        }
+        if (JSON.stringify(partijObj.telt[d.id] || []) !== JSON.stringify(holesArr)) {
+          partijObj.telt[d.id] = holesArr;
+          gewijzigd = true;
+        }
+        const nieuw = d.id.startsWith('_') ? holesArr : toonWaarden(holesArr, kaartenArr, mij);
         const oud = partijObj.scores[d.id];
         if (!Array.isArray(oud) || oud.length !== nieuw.length ||
             nieuw.some((v, i) => v !== oud[i])) {

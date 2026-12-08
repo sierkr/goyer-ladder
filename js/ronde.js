@@ -34,6 +34,7 @@ import {
 import { getFirestore, doc, collection, onSnapshot, setDoc, getDoc, updateDoc, deleteDoc, getDocs, addDoc, query, where, orderBy } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { autoAdvance, rondeVanSessie, serverFoutTekst } from './auth.js';
 import { scoreInvoerStap, SCORE_WACHT_MS } from './config.js';   // v6.14.0 (A)
+import { ladderVerschillen, kaartOordeel, waarschuwingStijl } from './kaartcontrole.js';   // v6.15.0
 import { waitForPendingWrites } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";   // v6.14.0 (B)
 import { renderUitslagen } from './uitslagen.js';
 
@@ -106,6 +107,7 @@ function koppelScoreListener(p) {
       const zichtbaar = document.getElementById('page-ronde')?.classList.contains('active');
       if (zichtbaar) renderScorecard();
       renderMatchOverview();
+      tekenVerschillen();   // v6.15.0: ook de regel in het afsluitvenster
     } catch (e) { console.warn('score-update renderen mislukt:', e); }
   }, zetWachtrij);   // v6.14.0 (B): Firestore meldt of er nog iets in de wachtrij staat
 }
@@ -424,6 +426,7 @@ function renderScorecard() {
   scorecardBody.innerHTML = bodyHtml;
   zetVasteKop(document.getElementById('scorecard-table'));   // v6.5.4
   tekenVerzendStatus();   // v6.14.0 (B): de randen opnieuw na het tekenen
+  tekenVerschillen();     // v6.15.0: de rode randen bij een verschil
 
   // Herstel focus als die binnen de scorecard stond
   if (focusIsBinnenScorecard && focusedId) {
@@ -566,6 +569,47 @@ function tekenVerzendStatus() {
   } catch (e) { console.warn('verzendstatus tekenen mislukt:', e); }
 }
 
+// ============================================================
+//  v6.15.0 — DE KAARTCONTROLE VAN HET TOERNOOI, OOK IN DE LADDER
+// ------------------------------------------------------------
+//  Sierk, 8 dec 2026: "Die functionaliteit zit toch ook al in de toernooi
+//  module. Ga nu niet iets anders bedenken?" — en "1b": alleen rood bij een
+//  verschil. Ieder heeft een eigen kaart (p.kaarten); het oordeel per vakje
+//  komt uit scoreOordeel() (js/kaartcontrole.js), de regel boven de kaart uit
+//  kaartOordeel() en waarschuwingStijl(), de rode rand is dezelfde klasse als
+//  op de toernooikaart (t-cel t-cel-rood). Afsluiten kan niet zolang er een
+//  verschil staat, zoals de uitslag van het toernooi dan dicht is.
+// ============================================================
+function verschillenVan(p) {
+  if (!p) return [];
+  return ladderVerschillen(p.kaarten || {}, p.telt || {}, (p.spelers || []).map(sp => sp.uid), (p.holes || []).length);
+}
+function verschilTekst(p) {
+  const naamMap = kortNaamMap(p.spelers || []);
+  const kleuren = verschillenVan(p).map(v => ({
+    holeNr: ((p.startHole - 1 + v.holeIdx) % 18) + 1, kleur: 'rood', wie: naamMap[v.uid] || null,
+  }));
+  return kaartOordeel(kleuren);
+}
+function tekenVerschillen() {
+  try {
+    const p = mijnPartij();
+    const lijst = verschillenVan(p);
+    const rood = new Set(lijst.map(v => `score-${v.uid}-${v.holeIdx}`));
+    document.querySelectorAll('#scorecard-body input.t-cel-rood').forEach(inp => {
+      if (!rood.has(inp.id)) inp.classList.remove('t-cel', 't-cel-rood');
+    });
+    rood.forEach(id => document.getElementById(id)?.classList.add('t-cel', 't-cel-rood'));
+    const oordeel = p ? verschilTekst(p) : { verschillen: [], wachtend: [], tekst: '' };
+    for (const id of ['score-verschil-melding', 'modal-verschil']) {
+      const el = document.getElementById(id);
+      if (!el) continue;
+      el.textContent = oordeel.tekst;
+      el.setAttribute('style', waarschuwingStijl(oordeel));
+    }
+  } catch (e) { console.warn('verschillen tekenen mislukt:', e); }
+}
+
 // v6.14.0 (A): wat er na het intikken gebeurt — zie scoreInvoerStap() in
 // config.js. Na een 1 wacht de app even op een tweede cijfer.
 const _scoreWachtTimers = new Map();   // vakje-id -> timeoutId
@@ -601,10 +645,23 @@ async function updateScore(spelerId, holeIdx, val) {
       p.scores[spelerId] = new Array(p.holes.length).fill(null);
     }
     p.scores[spelerId][holeIdx] = waarde;
+    // v6.15.0: ook op mijn eigen kaart, en het getal dat telt (dat zet mijn
+    // schrijfactie ook), zodat een verschil meteen zichtbaar wordt.
+    const mij = auth.currentUser?.uid || null;
+    if (mij && !String(spelerId).startsWith('_')) {
+      if (!p.kaarten) p.kaarten = {};
+      if (!p.kaarten[spelerId]) p.kaarten[spelerId] = {};
+      if (!Array.isArray(p.kaarten[spelerId][mij])) p.kaarten[spelerId][mij] = new Array(p.holes.length).fill(null);
+      p.kaarten[spelerId][mij][holeIdx] = waarde;
+      if (!p.telt) p.telt = {};
+      if (!Array.isArray(p.telt[spelerId])) p.telt[spelerId] = new Array(p.holes.length).fill(null);
+      p.telt[spelerId][holeIdx] = waarde;
+    }
     renderMatchOverview();
     // v6.13.2: de totaalrij en de punten meteen bijtekenen. Tot nu wachtte dat
     // op de scoreluisteraar, en die zag bij eigen invoer "niets nieuws".
     werkScorecardTotalenBij();
+    tekenVerschillen();   // v6.15.0
 
     const sleutel = _scoreSleutel(p.ladderId, p.partijId, spelerId, holeIdx);
     const bestaand = _scoreDebounce.get(sleutel);
@@ -1729,6 +1786,14 @@ async function bevestigUitslag() {
   console.log('[bevestig] bevestigUitslag gestart');
   const p = mijnPartij();
   if (!p) { console.warn('[bevestig] geen mijnPartij — abort'); return; }
+  // v6.15.0: niet afsluiten zolang er een verschil staat (zoals de uitslag
+  // van het toernooi dan dicht is).
+  const open = verschilTekst(p);
+  if (open.verschillen.length > 0) {
+    toast(`Eerst het verschil oplossen: ${open.tekst}. Spreek samen af wat het is en tik dat opnieuw in.`, 9000);
+    tekenVerschillen();
+    return;
+  }
 
   // v5.7.0: Amerikaantje telt nu mee voor de ladder.
   if (p.speltype === 'amerikaantje') {

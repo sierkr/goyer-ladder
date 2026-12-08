@@ -63,7 +63,7 @@ function laadToernooiKern() {
     'berekenTPunten', '_liveScoresVanDag',
     // v5.11.0: _liveScoresVanDag lost nu de drie scorelagen op en heeft deze
     // drie nodig. Ze worden ECHT uit de app geknipt, net als de rest.
-    '_laagVanDag', 'lagenVanDag', 'scoreOordeel',
+    '_laagVanDag', 'lagenVanDag',
     // v6.0.2: de eigen kaart per invuller. _laagVanDag leest via _rijVanLaag en
     // _laagPad; _liveScoresVanDag en alleScoresIngevuld beoordelen een hole via
     // holeOordeel; heeftGeenScores kijkt via _liveHeeftScores in álle lagen.
@@ -106,6 +106,7 @@ function laadToernooiKern() {
     let _liveScores = {};
     const window = { _bekijkDagNr: undefined, _ranglijstDagNr: undefined };
     ${t}
+    ${knip('js/kaartcontrole.js', ['scoreOordeel'], 'export ')}
     return {
       dagInstelling, dagIsGestart, plaatsPuntenUitTekst, puntenVoorPlaats,
       flightGroottes, knipInBanden, verdeelOmBeurten, verdeelWillekeurig,
@@ -289,7 +290,8 @@ function laadMarkerKern() {
     const renderTRanglijst = () => {};
     const verversUitslagKnop = () => {};
     const verversMijnHcpBlok = () => {};   // v6.1.0
-    ${knip('js/toernooi.js', ['zelfdeFlight', 'scoreOordeel', 'kaartOordeel',
+    ${knip('js/kaartcontrole.js', ['scoreOordeel', 'kaartOordeel'], 'export ')}
+    ${knip('js/toernooi.js', ['zelfdeFlight',
       '_eigenInvoerSleutel', '_onthoudEigenInvoer', '_vergeetVerstuurdeInvoer',
       '_metEigenInvoer', '_rijVoorOpslag',
       '_laagPad', '_rijVanLaag', '_metRijInLaag', '_laagVoorInvoer',
@@ -466,8 +468,9 @@ function laadAfsluitKern() {
     const toernooiFout = (wat, e) => { _fouten.push(wat + ': ' + (e && e.message)); };
     const renderToernooiActief = () => {};
     const console = { warn: () => {}, error: () => {}, log: () => {} };
+    ${knip('js/kaartcontrole.js', ['scoreOordeel'], 'export ')}
     ${knip('js/toernooi.js', ['actieveDag', 'standaardDagNr',
-      '_laagPad', '_rijVanLaag', '_laagVanDag', 'lagenVanDag', 'scoreOordeel',
+      '_laagPad', '_rijVanLaag', '_laagVanDag', 'lagenVanDag',
       'medespelerWaarden', 'holeOordeel', 'lagenLengte', '_liveScoresVanDag',
       '_hcpGetal', '_laatsteHcpBevestiging', 'spelerExactHcp', 'spelerPlayingHcp'])}
     ${knip('js/toernooi.js', ['slaToernooiOp', 'sluitDagAf'], 'async ')}

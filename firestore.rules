@@ -247,6 +247,26 @@ service cloud.firestore {
       return (resource != null && ('holes' in resource.data) && resource.data.holes is map)
         ? resource.data.holes.values().toSet() : [].toSet();
     }
+    // v6.15.0: de kaart per invuller (kaartcontrole, zoals op de
+    // toernooikaart). Ieder schrijft alleen zijn EIGEN kaart, en daarin geldt
+    // dezelfde grens als in `holes` (een oude foute waarde blokkeert niets).
+    function oudeKaartWaarden() {
+      return (resource != null
+              && resource.data.get('kaarten', {}) is map
+              && resource.data.get('kaarten', {}).get(request.auth.uid, {}) is map)
+        ? resource.data.get('kaarten', {}).get(request.auth.uid, {}).values().toSet() : [].toSet();
+    }
+    function kaartenGeldig() {
+      return !('kaarten' in request.resource.data)
+        || (request.resource.data.kaarten is map
+            && request.resource.data.kaarten.diff(resource == null ? {} : resource.data.get('kaarten', {}))
+                 .affectedKeys().hasOnly([request.auth.uid])
+            && (!(request.auth.uid in request.resource.data.kaarten)
+                || (request.resource.data.kaarten[request.auth.uid] is map
+                    && request.resource.data.kaarten[request.auth.uid].values().toSet()
+                         .difference(oudeKaartWaarden())
+                         .difference([null, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20].toSet()).size() == 0)));
+    }
     function scoresGeldig() {
       return !('holes' in request.resource.data)
         || (request.resource.data.holes is map
@@ -393,7 +413,7 @@ service cloud.firestore {
           allow write: if (inEigenRonde(partijId)
                        || (!viaBeperkteSessie() && (isCoordinator() || isInLadder(ladderId))))
                        && partijLooptOpPad(ladderId, partijId)
-                       && (spelerUid.matches('_.*') || scoresGeldig());
+                       && (spelerUid.matches('_.*') || (scoresGeldig() && kaartenGeldig()));
           // ↑ De extra bladen van de spelvormen (_wolf, _bingo, _bango,
           // _bongo, _b_<bonus>) bewaren per hole tekst (bijv. "uid1,uid2");
           // de grens van 1..20 geldt alleen voor de bladen van spelers.

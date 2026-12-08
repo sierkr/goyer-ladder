@@ -2617,3 +2617,92 @@ test.describe('Evaluatie (v6.14.0)', () => {
   });
 });
 
+// ============================================================
+//  v6.15.0 — DE KAARTCONTROLE VAN HET TOERNOOI, OOK IN DE LADDER
+// ------------------------------------------------------------
+//  Sierk, 8 dec 2026: een verschil tussen twee invullers moet duidelijk
+//  zichtbaar zijn; "Ga nu niet iets anders bedenken" (de toernooikaart doet
+//  het al), en "1b": alleen rood bij een verschil. Twee toestellen, echte
+//  invoer, met de regels aan.
+// ============================================================
+test.describe('Kaartcontrole (v6.15.0)', () => {
+  test('VERSCHIL: twee invullers, ander getal = rood bij beiden, afsluiten dicht tot het klopt', async ({ browser }) => {
+    test.setTimeout(200000);
+    const uidVan = async naam => (await beheerDb.collection('spelers').where('naam', '==', naam).get()).docs[0].id;
+    const cees = await uidVan('Cees Speler'), coen = await uidVan('Coen Coordinator');
+    const L = 'verschilproef';
+    for (const d of (await beheerDb.collection('ladders').get()).docs) {
+      const lopend = d.data().actievePartijen || [];
+      const blijft = lopend.filter(x => !(x.spelers || []).some(sp => [cees, coen].includes(sp?.uid)));
+      if (blijft.length !== lopend.length) await d.ref.update({ actievePartijen: blijft });
+    }
+    await beheerDb.doc(`ladders/${L}`).set({ naam: L, spelerIds: [cees, coen], uitslagen: [], actievePartijen: [],
+      config: { laagStijg: 4, laagZak: 2, hoogStijg: 1, hoogZak: 1 } });
+    for (const [i, u] of [cees, coen].entries()) await beheerDb.doc(`ladders/${L}/standen/${u}`).set({ rank: i + 1, partijen: 0, gewonnen: 0 });
+    const ca = await browser.newContext(), cb = await browser.newContext();
+    const a = await ca.newPage(), b = await cb.newPage();
+    a.on('dialog', d => d.accept()); b.on('dialog', d => d.accept());
+    try {
+      await inloggen(a, 'cees');
+      await expect(a.locator('#ladder-list-mp')).toContainText('Bram Speler', { timeout: 25000 });
+      await a.click('#nav-partij-btn');
+      await a.selectOption('#partij-ladder-select', L);
+      await a.selectOption('#baan-select', 'De Goyer');
+      await a.fill('#player-2', 'Coen');
+      await a.locator('#speler-lijst-2 .speler-zoek-item', { hasText: 'Coen Coordinator' }).first().click();
+      await expect(a.locator('#slot-2')).toHaveAttribute('data-speler-id', /\S/);
+      await a.locator('#page-partij button:has-text("Partij starten")').first().click();
+      await expect(a.locator('#page-ronde')).toHaveClass(/active/, { timeout: 20000 });
+      await inloggen(b, 'coord');
+      await expect(b.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+      await b.click('#nav-ronde-btn');
+      await expect(b.locator(`#score-${cees}-0`)).toBeVisible({ timeout: 20000 });
+      await a.waitForTimeout(2000);
+      const vak = (p, h) => p.locator(`#score-${cees}-${h}`);
+
+      // Hole 1: allebei 4 — geen verschil.
+      await vak(a, 0).fill('4'); await vak(b, 0).fill('4');
+      await a.waitForTimeout(4000);
+      for (const p of [a, b]) {
+        await expect(vak(p, 0), 'hetzelfde getal: geen rood').not.toHaveClass(/t-cel-rood/);
+        await expect(p.locator('#score-verschil-melding'), 'geen regel').toBeHidden();
+      }
+      // Hole 2: Cees 5, Coen 6 — verschil, bij allebei zichtbaar.
+      await vak(a, 1).fill('5'); await vak(b, 1).fill('6');
+      for (const p of [a, b]) {
+        await expect(vak(p, 1), 'ander getal: rood').toHaveClass(/t-cel-rood/, { timeout: 15000 });
+        await expect(p.locator('#score-verschil-melding')).toContainText(/1 verschil \(hole 2 bij Cees/, { timeout: 15000 });
+      }
+      await expect(vak(a, 1), 'Cees ziet zijn eigen getal').toHaveValue('5');
+      await expect(vak(b, 1), 'Coen ziet zijn eigen getal').toHaveValue('6');
+      // Afsluiten kan niet zolang het verschil er staat.
+      await a.click('#ronde-afsluiten-btn');
+      await expect(a.locator('#modal-uitslag')).toHaveClass(/open/, { timeout: 10000 });
+      await expect(a.locator('#modal-verschil'), 'ook in het afsluitvenster').toContainText('1 verschil');
+      await a.click('#modal-uitslag button:has-text("Uitslag verwerken")');
+      await expect(a.locator('#toast.show')).toContainText('Eerst het verschil oplossen', { timeout: 10000 });
+      const pid = (await beheerDb.collection(`ladders/${L}/partijen`).get()).docs[0].id;
+      expect((await beheerDb.doc(`ladders/${L}/partijen/${pid}`).get()).data()?.status ?? 'actief', 'de partij loopt nog').not.toBe('afgerond');
+      await a.click('#modal-uitslag button:has-text("Terug")');
+      // Opgelost: Cees tikt ook 6 — bij allebei weg.
+      await vak(a, 1).fill('6');
+      for (const p of [a, b]) {
+        await expect(vak(p, 1), 'opgelost: geen rood').not.toHaveClass(/t-cel-rood/, { timeout: 15000 });
+        await expect(p.locator('#score-verschil-melding')).toBeHidden({ timeout: 15000 });
+      }
+      // Nu lukt afsluiten. (Coen heeft zelf geen scores: gelijke stand, dus
+      // het venster vraagt eerst om de winnaar.)
+      await a.click('#ronde-afsluiten-btn');
+      await expect(a.locator('#modal-uitslag')).toHaveClass(/open/, { timeout: 10000 });
+      await expect(a.locator('#modal-verschil'), 'geen verschil meer in het venster').toBeHidden();
+      if (await a.locator('#win-0-A').count()) await a.click('#win-0-A');
+      await a.click('#modal-uitslag button:has-text("Uitslag verwerken")');
+      await expect.poll(async () => (await beheerDb.doc(`ladders/${L}/partijen/${pid}`).get()).data()?.status,
+        { timeout: 30000, message: 'nu afgerond' }).toBe('afgerond');
+    } finally {
+      await ca.close(); await cb.close();
+      await beheerDb.recursiveDelete(beheerDb.doc(`ladders/${L}`));
+    }
+  });
+});
+
