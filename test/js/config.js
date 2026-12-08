@@ -127,6 +127,58 @@ export const IS_TEST = typeof location !== 'undefined' && location.pathname.incl
 // de PWA open kan staan. Valt stil terug op de geheugencache als IndexedDB
 // niet beschikbaar is (privémodus, oudere browsers) — dan werkt de app als
 // voorheen, alleen zonder offline-bescherming.
+
+// ============================================================
+//  v6.15.1 — FIRESTORE ZET ZICHZELF STIL OP DE IPHONE (gemeten 8 dec 2026)
+// ------------------------------------------------------------
+//  Sierk, op de baan, 8 dec 09:36: "Wacht op bereik — 3 scores nog niet
+//  verzonden" terwijl hij 5G had; na het opnieuw openen waren ze weg.
+//
+//  Gemeten in de bundel van Firebase 10.12.0 (en dezelfde code in 10.14.1,
+//  11.10.0, 12.19.0 en 13.4.0): bij `pagehide` zet Firestore zichzelf op
+//  "Safari 14–16" voorgoed stil (enterRestrictedMode). De controle daarvoor,
+//  /(?:Version|Mobile)\/1[456]/, treft ook elke huidige iPhone, want die
+//  meldt altijd "Mobile/15E148". Daarna geeft elke handeling "The client has
+//  already been terminated" (de melding van 21 sep 2026, zie hieronder), of
+//  een schrijfactie die nooit afloopt en nergens bewaard wordt. Nagebootst in
+//  de emulator met een iPhone-Safari-browser: score geweigerd en na opnieuw
+//  openen weg, of "Wacht op bereik" die blijft staan.
+//
+//  Daarom vangt de app `pagehide` zelf op, vóór Firestore (capture, en
+//  geregistreerd vóór _maakDb), en geeft hem niet door — alleen in precies het
+//  geval waarin Firestore zichzelf zou stilzetten. Gaat de app echt dicht, dan
+//  is de pagina toch weg; Firestore deed op de iPhone bij afsluiten al niets
+//  anders dan stilzetten. Elders (Chrome, Android, Mac) verandert er niets.
+//
+//  Niet gemeten: wanneer iOS `pagehide` geeft terwijl de app open blijft.
+//  Daarom blijft er een spoor op het toestel (onderaan Beheer).
+// ============================================================
+const _FIRESTORE_SAFARI_RE = /(?:Version|Mobile)\/1[456]/;
+export function firestoreStoptBijPagehide(ua, appVersion) {
+  const u = String(ua || ''), a = String(appVersion || '');
+  const safari = u.includes('Safari') && !u.includes('Chrome');
+  return safari && (_FIRESTORE_SAFARI_RE.test(a) || _FIRESTORE_SAFARI_RE.test(u));
+}
+export const PAGEHIDE_SLEUTEL = 'goyer_pagehide';
+// v6.15.1 (B): de reservekopie van scores, en het spoor van wat eruit alsnog
+// verstuurd werd (zie js/ronde.js, SCORERESERVE).
+export const RESERVE_SLEUTEL = 'goyer_scorereserve';
+export const RESERVE_SPOOR_SLEUTEL = 'goyer_scorereserve_spoor';
+try {
+  if (typeof window !== 'undefined' && typeof navigator !== 'undefined' &&
+      firestoreStoptBijPagehide(navigator.userAgent, navigator.appVersion)) {
+    window.addEventListener('pagehide', (e) => {
+      e.stopImmediatePropagation();
+      try {
+        const oud = JSON.parse(localStorage.getItem(PAGEHIDE_SLEUTEL) || 'null');
+        localStorage.setItem(PAGEHIDE_SLEUTEL, JSON.stringify({
+          ts: Date.now(), aantal: ((oud && oud.aantal) || 0) + 1, persisted: !!e.persisted,
+        }));
+      } catch (_) { /* privémodus: dan zonder spoor */ }
+    }, true);
+  }
+} catch (_) { /* zonder deze bescherming werkt de app zoals tot 6.15.0 */ }
+
 function _maakDb() {
   const instellingen = {
     localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() })
@@ -182,6 +234,11 @@ setPersistence(auth, indexedDBLocalPersistence).catch(() =>
 //  Daarom herkent de app de TOESTAND in plaats van de oorzaak: waar deze fout
 //  ook opduikt, hij leidt tot hetzelfde herstel. Zie herstelVerbinding() in
 //  js/auth.js.
+//
+//  v6.15.1 (8 dec 2026): de oorzaak is gevonden en gemeten — de `pagehide`-
+//  afsluiter voor Safari 14–16 gaat ook op elke huidige iPhone af. Zie het
+//  blok vóór _maakDb(). Dit is de enige weg naar deze melding naast
+//  terminate(), en die roept de app nergens aan (gelezen in 6.15.0).
 // ============================================================
 export function isVerbindingGesloten(e) {
   if (!e) return false;

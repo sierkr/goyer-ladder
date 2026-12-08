@@ -10,7 +10,7 @@ import { db, auth, IS_TEST, LADDERS_COL, TOERNOOIEN_COL, UITSLAGEN_COL,
   loginNaamVan, pasUiStijlToe,
   functions, httpsCallable,
   leesEigenWeergave, bewaarEigenWeergave, effectieveStijl,
-  isVerbindingGesloten } from './config.js';
+  isVerbindingGesloten, PAGEHIDE_SLEUTEL, RESERVE_SPOOR_SLEUTEL } from './config.js';   // v6.15.1: twee sporen
 import { annuleerPartijOpServer } from './scores.js';   // v6.7.0
 // v5.18.0: hier stond `_verwijderWeesAccountFn`. Die ruimde een Auth-account op
 // waarvan het profiel niet kon worden aangemaakt tijdens de bulk-import. De
@@ -133,22 +133,31 @@ function toonOpstartSpoor() {
 //  een volgende keer nog steeds niets. Het staat op het TOESTEL zelf, dus het
 //  gaat over deze telefoon en niet over de club.
 // ============================================================
+// v6.15.1: ook hoe vaak de app het signaal "pagina verdwijnt" voor Firestore
+// tegenhield, en hoe vaak er scores uit de reservekopie alsnog verstuurd
+// werden. Zo is op de iPhone zelf na te gaan of en wanneer dat gebeurt.
 function toonHerstelSpoor() {
   const pagina = document.getElementById('page-admin');
   if (!pagina) return;
   let el = document.getElementById('admin-herstel-spoor');
+  const tijdVan = ts => new Date(ts).toLocaleString('nl-NL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const leesJson = sleutel => { try { const x = JSON.parse(localStorage.getItem(sleutel) || 'null'); return (x && typeof x.ts === 'number') ? x : null; } catch (_) { return null; } };
+  const regels = [];
   const spoor = leesHerstelSpoor();
-  if (!spoor) { if (el) el.remove(); return; }
+  if (spoor) regels.push(`Laatste verbindingsherstel op dit toestel: ${tijdVan(spoor.ts)} — bij ${spoor.waar || 'onbekend'}`);
+  const ph = leesJson(PAGEHIDE_SLEUTEL);
+  if (ph) regels.push(`Signaal "pagina verdwijnt" tegengehouden: ${ph.aantal} keer, laatst ${tijdVan(ph.ts)}`);
+  const rs = leesJson(RESERVE_SPOOR_SLEUTEL);
+  if (rs) regels.push(`Scores uit de reservekopie alsnog verstuurd: ${rs.aantal} keer, laatst ${tijdVan(rs.ts)} (${rs.scores} score${rs.scores === 1 ? '' : 's'})`);
+  if (!regels.length) { if (el) el.remove(); return; }
 
   if (!el) {
     el = document.createElement('div');
     el.id = 'admin-herstel-spoor';
-    el.style.cssText = 'font-size:11px;color:var(--light);padding:10px 16px;text-transform:none';
+    el.style.cssText = 'font-size:11px;color:var(--light);padding:10px 16px;text-transform:none;white-space:pre-line';
     pagina.appendChild(el);
   }
-  const d = new Date(spoor.ts);
-  const tijd = d.toLocaleString('nl-NL', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-  el.textContent = `Laatste verbindingsherstel op dit toestel: ${tijd} — bij ${spoor.waar || 'onbekend'}`;
+  el.textContent = regels.join('\n');
 }
 
 // Render spelerslijst — gebruikt spelers/ collectie als primaire bron

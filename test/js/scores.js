@@ -37,7 +37,7 @@
 
 import { db, auth, functions, httpsCallable, IS_TEST } from './config.js';
 import {
-  doc, collection, setDoc, getDoc, getDocs, onSnapshot
+  doc, collection, setDoc, getDoc, getDocs, getDocsFromServer, onSnapshot
 } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 
 // ─── Refs ────────────────────────────────────────────────────
@@ -170,6 +170,17 @@ export async function schrijfScore(ladderId, partijId, uid, holeIdx, waarde) {
   const mij = auth.currentUser?.uid || null;
   if (mij) payload.kaarten = { [mij]: { [String(holeIdx)]: w } };
   await setDoc(scoreRef(ladderId, partijId, uid), payload, { merge: true });
+}
+
+// v6.15.1 (B): de scorebladen van een partij zoals ze op de SERVER staan
+// (niet uit de kopie op het toestel), met de eigen kaarten erbij. Voor de
+// reservekopie: staat mijn getal er al, dan hoeft hij niet opnieuw. Gooit bij
+// geen bereik; de aanroeper probeert het later opnieuw.
+export async function leesScoreBladenVanServer(ladderId, partijId) {
+  const snap = await getDocsFromServer(scoresCol(ladderId, partijId));
+  const uit = {};
+  snap.forEach(d => { uit[d.id] = d.data() || {}; });
+  return uit;
 }
 
 // ─── Score lezen ─────────────────────────────────────────────
