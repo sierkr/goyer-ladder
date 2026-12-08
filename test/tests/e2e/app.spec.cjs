@@ -1324,8 +1324,11 @@ test.describe.serial('Spelvormen', () => {
       await kies(0, 'Nina');
       await expect(punten(0)).toHaveText('2-2-0-0', { timeout: 10000 });
       // v5.51.1: het menu is breed genoeg voor "met Nina" (was 110 px).
-      const breedte = await cees.locator('select[data-extra="_wolf"][data-hole="0"]').evaluate(el => el.offsetWidth);
-      expect(breedte, 'het wolf-menu vult de regel').toBeGreaterThan(150);
+      // v6.15.3: wachten tot het menu er staat. Na de keuze tekent de kaart
+      // zich opnieuw; één meting pakte soms het menu dat net vervangen werd
+      // (breedte 0). Gemeten 8 dec 2026: zo 3 van 3 groen, eerst 0 van 3.
+      await expect.poll(() => cees.locator('select[data-extra="_wolf"][data-hole="0"]').evaluate(el => el.offsetWidth),
+        { timeout: 10000, message: 'het wolf-menu vult de regel' }).toBeGreaterThan(150);
       // v5.51.1: hole 3 (wolf Gijs) heeft nog geen keuze, maar wel scores — dan
       // hoort er "kies" te staan, geen punten (was: telde als partner Cees).
       await invullen(2, [3, 4, 4, 3]);
