@@ -15,7 +15,8 @@ import { getLadderData, getLadderConfig, getUsers, saveUsers, isBeheerderRol, is
   magToernooiLeidenRol, isToernooiLeiderRol, pinToernooiVanSessie } from './auth.js';
 import { renderHcpBlok, alleBANEN, renderHandmatigHoles, kortNaamMap } from './partij.js';
 import { renderLadder } from './ladder.js';
-import { slaSnapshotOp } from './beheer.js';
+// v6.16.0: hier stond slaSnapshotOp (snapshot vóór en na het toernooi); de
+// snapshots zijn weg, het logboek op de server legt de stand vast.
 import { toggleAdminKaart } from './config.js';   // v6.13.1: was knockout.js
 // v6.15.0: de kaartcontrole (verschil tussen invullers) delen toernooi en ladder.
 import { scoreOordeel, kaartOordeel, waarschuwingStijl } from './kaartcontrole.js';
@@ -5057,8 +5058,8 @@ function renderToernooiActief() {
           ${alleLadders.map(l => `<option value="${escAttr(l.id)}"${l.id === (t.rankingLadderIds?.[0] || t.ladderId) ? ' selected' : ''}>${esc(l.naam)}</option>`).join('')}
         </select>
         <p style="font-size:11px;color:var(--light);margin:6px 0 0">
-          Bij Toernooi afsluiten wordt deze ladder bijgewerkt. Vlak daarvoor komt er een
-          snapshot, zodat je terug kunt.
+          Bij Toernooi afsluiten wordt deze ladder bijgewerkt. Een verkeerd toernooi
+          zet je later in Seizoen doorrekenen op "telt niet mee".
         </p>
       </div>
       ` : ''}
@@ -6951,7 +6952,7 @@ function openToernooiAfsluiten() {
   });
   html += `</div><p style="font-size:12px;color:var(--light)">${
     heeftRankingLadders
-      ? `Rankingposities worden bijgewerkt in: ${rankingLadderNamen}. Alleen spelers die in die ladder staan tellen mee; gasten niet. Vlak daarvoor komt er een snapshot.`
+      ? `Rankingposities worden bijgewerkt in: ${rankingLadderNamen}. Alleen spelers die in die ladder staan tellen mee; gasten niet. Een verkeerd toernooi zet je later in Seizoen doorrekenen op "telt niet mee".`
       : 'Er zijn geen ranking ladders gekoppeld. Ladders worden niet aangepast.'
   }</p>`;
 
@@ -6978,21 +6979,9 @@ async function bevestigToernooiAfsluiten() {
       return;
     }
 
-    // v6.5.2: terugzetpunt VÓÓR het bijwerken van de ladder. Tot nu kwam er
-    // alleen een snapshot ná ("Na toernooi"); pakte het bijwerken verkeerd
-    // uit, dan was er geen stand van vlak ervoor. Lukt de snapshot niet, dan
-    // gebeurt er niets (BOUWNORMEN F5) — daarom staat dit vóór het opruimen
-    // van de gastlogins, de eerste stap die iets verandert.
-    const _laddersVoorSnapshot = heeftStrokeplayDag(t) ? [] :
-      (t.rankingLadderIds?.length > 0 ? t.rankingLadderIds : (t.ladderId ? [t.ladderId] : []));
-    for (const ladderId of _laddersVoorSnapshot) {
-      stap = 'snapshot vóór het bijwerken';
-      const gelukt = await slaSnapshotOp(`Vóór toernooi: ${t.naam}`, ladderId);
-      if (!gelukt) {
-        toast('Snapshot maken mislukt — er is niets veranderd. Probeer het opnieuw.', 9000);
-        return;
-      }
-    }
+    // v6.5.2 maakte hier een snapshot "Vóór toernooi". v6.16.0 (route stap
+    // 3b): weg. De server zet het toernooi in het logboek, met de uitslag;
+    // een verkeerd toernooi zet je in Seizoen doorrekenen op "telt niet mee".
 
     // v5.10.0: gastlogins mogen na afloop weg.
     stap = 'gastlogins opruimen';
@@ -7042,82 +7031,25 @@ async function bevestigToernooiAfsluiten() {
       : (t.ladderId ? [t.ladderId] : []);
 
     stap = 'ladder bijwerken';
+    // v6.16.0 (route stap 3b): de app stuurt de toernooi-UITSLAG, de server
+    // rekent de stand (pasToernooiToe in functions/index.js). Tot 6.15.3
+    // rekende de app hier zelf — met de standen van niet-leden erbij — en
+    // stuurde de hele stand; die kon niemand later narekenen of opnieuw
+    // doorrekenen. De regel is dezelfde gebleven: elke deelnemer schuift, in de
+    // volgorde van de uitslag, zijn punten aan plekken omhoog; daarna (aantal
+    // deelnemers − 1) gespeeld en zijn winsten gewonnen. Gasten en wie geen lid
+    // is tellen niet mee; dat bepaalt nu de server.
+    const deelnemers = volgorde
+      .filter(e => !e.s.gast && e.s.uid && !String(e.s.uid).startsWith('gast_'))
+      .map(e => ({ uid: e.s.uid, pt: Number(e.pt) || 0, w: Number(e.w) || 0 }));
     for (const ladderId of rankingLadderIds) {
-      const { exists: snapExists, data: snapData } = await getLadderData(ladderId);
-      if (snapExists) {
-        const ladderData = snapData;
-        // Lees huidige standen uit standen/{uid} — niet uit ladderData.spelers[]
-        const standenSnap = await getDocs(collection(db, 'ladders', ladderId, 'standen'));
-        const standenMap = {};
-        standenSnap.docs.forEach(d => { standenMap[d.id] = { uid: d.id, ...d.data() }; });
-
-        const spelerIds = new Set(ladderData.spelerIds || []);
-        const deelnemers = volgorde.filter(e =>
-          !e.s.gast && e.s.uid && spelerIds.has(e.s.uid) && standenMap[e.s.uid]
-        ); // v3.1.1: ≥5-partijen-filter verwijderd — iedere deelnemer in de uitslag telt mee op de ladder
-
-        if (deelnemers.length > 0) {
-          // Sla prevRank op
-          Object.values(standenMap).forEach(s => { s.prevRank = s.rank; });
-          // v5.11.8: NIET opnieuw sorteren. `volgorde` is al gesorteerd met de
-          // volledige regel (punten, onderling, winsten, handicap); een tweede
-          // sortering op alleen punten gooide die weer om, en dan kreeg de
-          // ladder een andere volgorde dan het scherm liet zien.
-          const gesorteerd = deelnemers;
-
-          gesorteerd.forEach(e => {
-            const sp = standenMap[e.s.uid];
-            if (!sp) return;
-            const pt = e.pt || 0;
-            if (pt === 0) return;
-            const oudeRank  = sp.rank;
-            const maxRank   = Object.keys(standenMap).length;
-            const nieuweRank = Math.max(1, Math.min(maxRank, oudeRank - pt));
-            if (nieuweRank === oudeRank) return;
-            if (nieuweRank < oudeRank) {
-              Object.values(standenMap).forEach(s => {
-                if (s.uid !== sp.uid && s.rank >= nieuweRank && s.rank < oudeRank) s.rank++;
-              });
-            } else {
-              Object.values(standenMap).forEach(s => {
-                if (s.uid !== sp.uid && s.rank > oudeRank && s.rank <= nieuweRank) s.rank--;
-              });
-            }
-            sp.rank = nieuweRank;
-          });
-
-          deelnemers.forEach(e => {
-            const sp = standenMap[e.s.uid];
-            if (sp) {
-              sp.partijen = (sp.partijen || 0) + (deelnemers.length - 1);
-              sp.gewonnen = (sp.gewonnen || 0) + (e.w || 0);
-            }
-          });
-
-          // Hernummer ranks 1..N
-          Object.values(standenMap).sort((a, b) => a.rank - b.rank).forEach((s, i) => { s.rank = i + 1; });
-
-          // v5.2.1: standen EN punten samen wegschrijven via de server.
-          // Voorheen werden alleen de standen bijgewerkt; punten.score bleef op
-          // de oude waarde staan. De ladderpositie klopte daarna wel (die komt
-          // uit standen), maar pasPuntenAan sorteert op punten en kon de ladder
-          // daardoor verkeerd herschikken bij een handmatige aanpassing.
-          const standenPayload = Object.values(standenMap).map(sp => ({
-            uid: sp.uid,
-            rank: sp.rank || 0,
-            partijen: sp.partijen || 0,
-            gewonnen: sp.gewonnen || 0,
-            prevRank: sp.prevRank ?? null,
-          }));
-          try {
-            await _verwerkToernooiStandenFn({ ladderId, isTest: IS_TEST, standen: standenPayload });
-          } catch (err) {
-            console.error('Toernooistanden wegschrijven mislukt:', err);
-            toast('Ladderstand bijwerken na toernooi mislukt — probeer opnieuw');
-          }
-
-          await slaSnapshotOp(`🏅 Na toernooi: ${t.naam}`, ladderId);
-        }
+      if (deelnemers.length === 0) break;
+      try {
+        await _verwerkToernooiStandenFn({ ladderId, isTest: IS_TEST, toernooiId: actieveToernooiId,
+          toernooiNaam: String(t.naam || '').slice(0, 100), deelnemers });
+      } catch (err) {
+        console.error('Toernooistanden wegschrijven mislukt:', err);
+        toast('Ladderstand bijwerken na toernooi mislukt — probeer opnieuw');
       }
     }
 

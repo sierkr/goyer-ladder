@@ -2,15 +2,14 @@
 //  archief.js
 // ============================================================
 import { db, auth, LADDERS_COL, TOERNOOIEN_COL, UITSLAGEN_COL, SNAPSHOTS_COL, ARCHIEF_DOC, UITDAGINGEN_DOC, USERS_DOC, INVITE_DOC, BANEN_DOC, DEFAULT_STATE, esc, escAttr, functions, httpsCallable, IS_TEST } from './config.js';
-// v5.2.1: seizoensreset ruimt ook punten, partijen en verwerkt op (server-side).
-const _resetSeizoenFn = httpsCallable(functions, 'resetLadderSeizoen');
+// v6.16.0: hier stond de oude seizoensreset (resetLadderSeizoen); een nieuw
+// seizoen gaat sinds 6.10.0 in één keer via startNieuwSeizoen.
 const _startNieuwSeizoenFn = httpsCallable(functions, 'startNieuwSeizoen');   // v6.10.0
 const _verwijderArchiefSeizoenFn = httpsCallable(functions, 'verwijderArchiefSeizoen');   // v6.10.0
 import { store, huidigeBruiker, archiefData, uitdagingenData, alleLadders, activeLadderId } from './store.js';
 import { getLadderData, getLadderConfig, getUsers, saveUsers, isBeheerderRol, isCoordinatorRol, toast, laadUitdagingen } from './auth.js';
 import { renderAdmin, renderProfiel } from './admin.js';
 import { renderLadder } from './ladder.js';
-import { slaSnapshotOp } from './beheer.js';   // v6.5.0: terugzetpunt vóór een nieuw seizoen
 import { getFirestore, doc, collection, onSnapshot, setDoc, getDoc, updateDoc, deleteDoc, deleteField, getDocs, addDoc, query, where, orderBy } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { closeModal } from './admin.js';
 

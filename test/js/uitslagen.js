@@ -269,20 +269,36 @@ function renderUitslagen() {
       ${_uitslagRegels(u)}
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">
         ${heeftScorekaart && !ouderDan30Dagen ? `<button class="btn btn-sm btn-ghost" onclick="openScorekaartDetail(${JSON.stringify(u).replace(/"/g,'&quot;')})">📋 Scorekaart</button>` : ''}
-        ${isBeheerder && u.partijId && u.teltMee !== false && u.teruggedraaid !== true ? `<button class="btn btn-sm btn-ghost" style="color:var(--red);border-color:#f5c6cb" onclick="draaiUitslagTerug('${escAttr(u.ladderId || '')}','${escAttr(u.partijId)}')" title="Zet de ladderstand terug naar vóór deze partij">↩ Terugdraaien</button>` : ''}
+        ${isBeheerder && u.partijId && _inLopendSeizoen(u) ? `<button class="btn btn-sm btn-ghost" onclick="corrigeerUitslag('${escAttr(u.ladderId || '')}','${escAttr(u.partijId)}')" title="Open Seizoen doorrekenen met deze partij">Corrigeren</button>` : ''}
       </div>
     </div>`;
   }).join('');
 }
 
 // ============================================================
-//  UITSLAG TERUGDRAAIEN — v5.0.0 (punt 2)
-//  Scores blijven optioneel, dus de server kan een verkeerd gerapporteerde
-//  uitslag niet tegenhouden. Daarom moet hij herstelbaar zijn: deze knop zet
-//  standen en punten terug naar de momentopname van vóór het verwerken.
-//  Alleen zichtbaar en toegestaan voor coordinator/beheerder.
+//  v6.16.0 (route stap 3b) — CORRIGEREN IN PLAATS VAN TERUGDRAAIEN
+// ------------------------------------------------------------
+//  Tot 6.15.3 stond hier "↩ Terugdraaien" (draaiPartijTerug). Dat kon alleen
+//  het allerlaatste dat met de stand gebeurde, en deed hetzelfde als
+//  "telt mee" uitzetten in Seizoen doorrekenen. Nu opent "Corrigeren" dat
+//  venster, met deze partij gemarkeerd en in beeld: daar kan hij op "telt
+//  niet mee", de winnaar omgedraaid, en alles erna wordt opnieuw doorgerekend.
+//  Alleen voor partijen van het lopende seizoen van die ladder (het venster
+//  toont alleen dat seizoen).
 // ============================================================
-const _draaiPartijTerugFn = httpsCallable(functions, 'draaiPartijTerug');
+function _inLopendSeizoen(u) {
+  const l = alleLadders.find(x => x.id === u.ladderId);
+  const start = Number(l?.data?.seizoen?.start || l?.seizoen?.start) || 0;
+  return !start || (Number(u.scoreTs) || 0) >= start;
+}
+
+function corrigeerUitslag(ladderId, partijId) {
+  if (!ladderId || !partijId) { toast('Deze uitslag kan niet worden gecorrigeerd (geen partij-id)'); return; }
+  if (typeof window.openSeizoenDoorrekenen !== 'function') { toast('Seizoen doorrekenen is nog niet geladen — probeer het zo nog eens'); return; }
+  window.openSeizoenDoorrekenen(ladderId, partijId);
+}
+
+
 
 // ============================================================
 //  v5.41.1 — HET STEMPEL OP EEN UITSLAG
@@ -299,65 +315,6 @@ function uitslagStempel(u) {
   if (u.teruggedraaid === true) return 'teruggedraaid';
   if (u.teltMee === false) return 'telt niet mee voor de stand';
   return '';
-}
-
-// ============================================================
-//  v5.41.1 — WAT ER MIS WAS AAN TERUGDRAAIEN
-// ------------------------------------------------------------
-//  De server zette standen en punten netjes terug, maar de VERMELDING in
-//  ladders/{id}.data.uitslagen bleef onaangeroerd. Twee gevolgen:
-//
-//   1. De knop bleef staan. Elke volgende klik meldde opnieuw "de ladderstand
-//      is hersteld", terwijl de server allang niets meer deed.
-//   2. Erger: die vermelding voedt de activiteitsberekening. Een
-//      teruggedraaide partij telde dus nog steeds als gespeelde partij én als
-//      ontmoeting, en duwde de speler via de frequentie- en diversiteitsbonus
-//      alsnog terug naar waar hij net was weggehaald.
-//
-//  De vermelding wordt nu gemarkeerd in plaats van verwijderd — zo blijft
-//  zichtbaar DAT er is teruggedraaid. `teltMee: false` doet het rekenwerk
-//  (berekenActiviteitsStats slaat hem over, sinds v5.41.0), `teruggedraaid`
-//  vertelt waarom.
-// ============================================================
-async function _markeerUitslagTeruggedraaid(ladderId, partijId) {
-  // Meteen zichtbaar op dit toestel.
-  const idx = alleLadders.findIndex(l => l.id === ladderId);
-  const lijst = idx >= 0 ? alleLadders[idx].data?.uitslagen : null;
-  if (Array.isArray(lijst)) {
-    lijst.forEach(u => {
-      if (u && u.partijId === partijId && u.teruggedraaid !== true) {
-        u.teruggedraaid = true;
-        u.teltMee = false;
-      }
-    });
-  }
-  // v6.7.0 (route stap 1b): in de database doet de server dit, in dezelfde
-  // schrijfactie als het terugdraaien zelf (draaiPartijTerug). Hier alleen nog
-  // de kopie op dit toestel, zodat het meteen zichtbaar is.
-  return true;
-}
-
-async function draaiUitslagTerug(ladderId, partijId) {
-  if (!ladderId || !partijId) { toast('Deze uitslag kan niet worden teruggedraaid (geen partij-id)'); return; }
-  if (!confirm('Deze uitslag terugdraaien? De ladderstand gaat terug naar de situatie vóór deze partij.')) return;
-  try {
-    const res = await _draaiPartijTerugFn({ ladderId, partijId, isTest: IS_TEST });
-    // v5.41.1: de server meldt dit als de partij al eerder is teruggedraaid.
-    // Dan is er niets hersteld en moet er ook niet gezegd worden dat dat wel zo is.
-    const alEerder = res?.data?.alTeruggedraaid === true;
-    const gemarkeerd = await _markeerUitslagTeruggedraaid(ladderId, partijId);
-    if (!gemarkeerd) {
-      toast('Ladderstand hersteld — maar de uitslag kon niet worden bijgewerkt. Ververs en probeer het nog eens.');
-    } else {
-      toast(alEerder
-        ? 'Deze uitslag was al teruggedraaid'
-        : 'Uitslag teruggedraaid — de ladderstand is hersteld');
-    }
-    renderUitslagen();
-  } catch(e) {
-    console.error('draaiPartijTerug mislukt:', e);
-    toast(serverFoutTekst(e, 'Terugdraaien mislukt'));   // v6.14.0 (C)
-  }
 }
 
 function openBeheerPartij(partijId) {
@@ -636,4 +593,4 @@ window.verversLiveScoreBord = verversLiveScoreBord;
 
 // ============================================================
 
-export { bevestigBeheerUitslag, openScorekaartDetail, renderUitslagen , draaiUitslagTerug };
+export { bevestigBeheerUitslag, openScorekaartDetail, renderUitslagen , corrigeerUitslag };

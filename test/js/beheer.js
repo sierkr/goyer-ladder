@@ -1,22 +1,20 @@
 // ============================================================
 //  beheer.js
 // ============================================================
-import { db, auth, IS_TEST, functions, httpsCallable, LADDERS_COL, TOERNOOIEN_COL, UITSLAGEN_COL, SNAPSHOTS_COL, ARCHIEF_DOC, UITDAGINGEN_DOC, USERS_DOC, INVITE_DOC, BANEN_DOC, DEFAULT_STATE, esc, escAttr } from './config.js';
+import { db, auth, IS_TEST, functions, httpsCallable, LADDERS_COL, TOERNOOIEN_COL, UITSLAGEN_COL, ARCHIEF_DOC, UITDAGINGEN_DOC, USERS_DOC, INVITE_DOC, BANEN_DOC, DEFAULT_STATE, esc, escAttr } from './config.js';
 import { SPELVORMEN, SPELVORM_VOLGORDE, spelvormZichtbaar } from './spelvormen.js';   // v5.51.0
-import { store, alleLadders, activeLadderId, huidigeBruiker, _bezigMetRegistratie, _standAanpassenSpelers, _standAanpassenLadderId, _instellingenLadderId, _ladderSpelersId, DEFAULT_LADDER_CONFIG, isGastProfiel, spelvormTeltMee } from './store.js';
+import { store, alleLadders, activeLadderId, huidigeBruiker, _bezigMetRegistratie, _standAanpassenSpelers, _instellingenLadderId, _ladderSpelersId, DEFAULT_LADDER_CONFIG, isGastProfiel, spelvormTeltMee } from './store.js';
 
 // v4.2.0: puntensysteem — handmatige aanpassing door de puntenbeheerder.
 const _pasPuntenAanFn = httpsCallable(functions, 'pasPuntenAan');
-// v5.2.0: snapshots en backup lopen via Cloud Functions, omdat punten/ en
-// verwerkt/ voor clients afgeschermd zijn (firestore.rules). Zonder deze
-// route zou een snapshot of backup die delen missen en een herstel dus een
-// half-consistente database opleveren.
-const _maakSnapshotFn        = httpsCallable(functions, 'maakLadderSnapshot');
-const _herstelSnapshotFn     = httpsCallable(functions, 'herstelLadderSnapshot');
+// v5.2.0: de backup loopt via Cloud Functions, omdat punten/ en verwerkt/
+// voor clients afgeschermd zijn (firestore.rules). Zonder deze route zou een
+// backup die delen missen en een herstel dus een half-consistente database
+// opleveren. v6.16.0: de snapshots (maken en terugzetten) zijn weg uit de app;
+// corrigeren gaat via Seizoen doorrekenen.
 const _exporteerExtraFn      = httpsCallable(functions, 'exporteerBackupExtra');
 const _importeerExtraFn      = httpsCallable(functions, 'importeerBackupExtra');
 // v5.2.1 — onderhoudsfuncties die ook de afgeschermde collecties opruimen.
-const _resetSeizoenFn        = httpsCallable(functions, 'resetLadderSeizoen');
 const _verwijderLadderFn     = httpsCallable(functions, 'verwijderLadderVolledig');
 // v6.10.0 (route stap 4a): ladderbeheer via de server.
 const _maakLadderFn          = httpsCallable(functions, 'maakLadder');
@@ -25,7 +23,7 @@ const _zetReservekopieFn     = httpsCallable(functions, 'zetReservekopieTerug');
 // Lokale cache van de zojuist geladen punten voor de open Spelers-modal,
 // gebruikt voor de live positie-preview terwijl je typt (geen extra reads).
 let _puntenModalScores = {}; // uid -> score
-import { getLadderData, getLadderConfig, getUsers, saveUsers, isBeheerderRol, isCoordinatorRol, toast, meldFout, laadUitdagingen, wijzigLadderLedenOpServer, herstelLadderIntegriteit } from './auth.js';
+import { getLadderData, getLadderConfig, getUsers, saveUsers, isBeheerderRol, isCoordinatorRol, toast, meldFout, laadUitdagingen, wijzigLadderLedenOpServer } from './auth.js';
 import { laadInviteStatus } from './auth.js';
 import { renderLadder } from './ladder.js';
 import { getFirestore, doc, collection, onSnapshot, setDoc, getDoc, getDocFromServer, updateDoc, deleteDoc, getDocs, addDoc, query, where, orderBy, limit, writeBatch } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
@@ -155,19 +153,22 @@ function leesSpelvormenTabel() {
 //  mislukte backup = stoppen). De automatische ronde op maandag
 //  (verwerkActiviteitPeriodiek, server) maakt bewust nog géén snapshot —
 //  Sierk vroeg het voor deze knop.
+//
+//  v6.16.0 (route stap 3b) — GEEN SNAPSHOT MEER, WEL EEN WEG TERUG. Snapshots
+//  zijn niet meer terug te zetten (één plek om te corrigeren). Elke
+//  activiteitsrun staat in het logboek, met het doel per speler; in
+//  Ladders › Beheren › Seizoen doorrekenen staat hij met een vinkje "telt
+//  mee". Uitvinken en doorrekenen zet hem terug, met alles erna opnieuw
+//  doorgerekend. Dat is het doel van Sierks vraag van 1 november, op de
+//  plek waar nu alle correcties zitten.
 // ============================================================
 const _verwerkActiviteitNuFn = httpsCallable(functions, 'verwerkActiviteitNu');
 
 async function draaiActiviteitNu() {
   const ladderId = _instellingenLadderId;
   if (!ladderId) return;
-  if (!confirm('Activiteitscorrectie nu verwerken? Spelers kunnen hierdoor van plek veranderen.\n\nEr wordt eerst een snapshot gemaakt, zodat je het kunt terugzetten.')) return;
+  if (!confirm('Activiteitscorrectie nu verwerken? Spelers kunnen hierdoor van plek veranderen.\n\nTerugzetten kan later in Seizoen doorrekenen (vinkje "telt mee" bij deze activiteit).')) return;
   try {
-    const snapshotGelukt = await slaSnapshotOp('Vóór activiteitscorrectie', ladderId);
-    if (!snapshotGelukt) {
-      toast('Snapshot maken mislukt — er is niets verwerkt');
-      return;
-    }
     const res = await _verwerkActiviteitNuFn({ ladderId, isTest: IS_TEST });
     const verschoven = res?.data?.verschoven || [];
     if (verschoven.length === 0) {
@@ -692,7 +693,7 @@ async function slaLadderSpelersOp() {
 // v6.5.1: het venster achter "Beheren". Elke knop doet precies wat de losse
 // knop in de rij tot v6.5.0 deed; wie wat ziet is ook gelijk gebleven: een
 // coördinator alleen Spelers, de beheerder ook Instellingen, Nieuw seizoen
-// en Verwijderen (niet bij MP). v6.13.1: de knock-out is weg. Elke knop sluit eerst dit
+// en Verwijderen (niet bij MP). v6.16.0: Seizoen doorrekenen voor beide. v6.13.1: de knock-out is weg. Elke knop sluit eerst dit
 // venster, zodat er nooit twee vensters over elkaar staan.
 function openLadderBeheren(ladderId) {
   const l = alleLadders.find(x => x.id === ladderId);
@@ -704,12 +705,15 @@ function openLadderBeheren(ladderId) {
     `${(l.spelerIds || []).length} spelers`;
   const knoppen = [
     `<button class="btn btn-ghost btn-block" onclick="closeModal('modal-ladder-beheren');openLadderSpelersModal('${id}')">Spelers</button>`,
+    // v6.11.0 (route stap 3a): het seizoen opnieuw doorrekenen. v6.16.0 (stap
+    // 3b): ook voor de coördinator — de server stond dat al toe, en dit is
+    // sindsdien de enige plek om de stand te corrigeren.
+    `<button class="btn btn-ghost btn-block" onclick="closeModal('modal-ladder-beheren');openSeizoenDoorrekenen('${id}')">Seizoen doorrekenen</button>`,
   ];
   if (isBeheerder) {
-    knoppen.push(`<button class="btn btn-ghost btn-block" onclick="closeModal('modal-ladder-beheren');openLadderInstellingen('${id}')">Instellingen</button>`);
-    knoppen.push(`<button class="btn btn-ghost btn-block" onclick="closeModal('modal-ladder-beheren');openNieuwSeizoenModal('${id}')">Nieuw seizoen</button>`);
-    // v6.11.0 (route stap 3a): het seizoen opnieuw doorrekenen.
-    knoppen.push(`<button class="btn btn-ghost btn-block" onclick="closeModal('modal-ladder-beheren');openSeizoenDoorrekenen('${id}')">Seizoen doorrekenen</button>`);
+    knoppen.splice(1, 0,
+      `<button class="btn btn-ghost btn-block" onclick="closeModal('modal-ladder-beheren');openLadderInstellingen('${id}')">Instellingen</button>`,
+      `<button class="btn btn-ghost btn-block" onclick="closeModal('modal-ladder-beheren');openNieuwSeizoenModal('${id}')">Nieuw seizoen</button>`);
     if (l.id !== 'mp') knoppen.push(`<button class="btn btn-block" style="background:#fde8e8;color:var(--red);border:none" onclick="closeModal('modal-ladder-beheren');verwijderLadder('${id}')">Ladder verwijderen</button>`);
   }
   document.getElementById('ladder-beheren-knoppen').innerHTML = knoppen.join('');
@@ -748,308 +752,14 @@ async function renderAdminLadders() {
 }
 
 // ============================================================
-//  LADDER SNAPSHOTS
+//  LADDER SNAPSHOTS — weg sinds v6.16.0 (route stap 3b)
+//  Hier stonden snapshot maken (maakSnapshotNu, slaSnapshotOp), het venster
+//  met terugzetten (herstelSnapshot, snapshotVerschil, ongedaanPartijen,
+//  bevestigSnapshotHerstel). Terugzetten haalde partijen uit de stand terwijl
+//  de uitslag bleef staan (René–Han, 5 dec 2026), en zette standen terug van
+//  wie geen lid meer was. Corrigeren gaat nu alleen via Seizoen doorrekenen
+//  (onderaan dit bestand). Verhaal: GESCHIEDENIS.md, v6.16.0.
 // ============================================================
-function openSnapshotsModal() {
-  document.getElementById('modal-snapshots').classList.add('open');
-  snapshotTerugNaarLijst();
-  laadSnapshots();
-}
-
-// ============================================================
-//  slaSnapshotOp — v5.2.1: nu ook mét punten
-// ------------------------------------------------------------
-//  v5.2.0 zette alleen de HANDMATIGE snapshot om naar de server. Deze functie
-//  — die na élke bevestigde partij en na elk toernooi draait, en dus verreweg
-//  de meeste snapshots maakt — bleef de client-versie gebruiken en legde
-//  alleen `standen` vast. Herstel je zo'n snapshot, dan kloppen de posities
-//  wel maar blijft de puntenadministratie staan zoals hij was: precies de
-//  half-consistente toestand die v5.2.0 moest voorkomen.
-//
-//  Nu loopt alles via maakLadderSnapshot. Lukt dat niet (offline, functie nog
-//  niet gedeployed), dan valt hij terug op de oude client-versie — een
-//  onvolledige snapshot is nog altijd beter dan géén snapshot, en die wordt
-//  bij herstel herkend aan het ontbreken van `bevatPunten`.
-//
-//  v6.2.1: geeft true terug als er een snapshot staat (server of terugval),
-//  anders false. draaiActiviteitNu() stopt op false; de andere aanroepers
-//  kijken er niet naar en werken zoals voorheen.
-// ============================================================
-async function slaSnapshotOp(label, ladderId) {
-  if (!ladderId) ladderId = activeLadderId;
-  if (!ladderId) return false;
-  try {
-    await _maakSnapshotFn({ ladderId, isTest: IS_TEST, label });
-    return true;
-  } catch (e) {
-    // v6.10.0 (route stap 4a): geen terugval meer waarbij de app zelf een
-    // snapshot (zonder punten) schreef. Mislukt het op de server, dan is er
-    // geen snapshot; de aanroeper krijgt false en meldt dat.
-    console.warn('Snapshot via server mislukt:', e?.message || e);
-    return false;
-  }
-}
-
-// ============================================================
-//  Handmatige snapshot — v5.2.0
-//  Tot nu toe werd er alleen automatisch een snapshot gemaakt (na een partij,
-//  na een toernooi, vóór een herstel). Er was geen manier om er zelf een te
-//  maken vlak voordat je iets ingrijpends doet.
-// ============================================================
-// ============================================================
-//  snapshotLadderId — v6.5.7
-//  Van welke ladder het snapshotvenster de snapshots toont. Tot nu was dat
-//  activeLadderId, en die kan LEEG zijn: na een verse inlog met de echte
-//  databaseregels wordt de opstartvraag naar ladders/ vóór het inloggen
-//  geweigerd ("Firestore init error ... list"), en dan zet het opstarten de
-//  actieve ladder nooit. Het venster zocht dan snapshots van geen enkele ladder
-//  en zei "Nog geen snapshots voor deze ladder" (gemeten 5 dec 2026 in de
-//  browserproef met regels; past bij Sierk na de uitrol van 6.5.6: "Er zijn nu
-//  geen snapshots meer", later "Nu zie ik ze ineens weer" — op zijn telefoon
-//  niet gemeten). Leeg → zoals het opstarten zelf kiest: MP, anders de eerste.
-//  De opstartfout zelf staat in OPENSTAAND.
-// ============================================================
-function snapshotLadderId() {
-  return _standAanpassenLadderId || activeLadderId
-    || (alleLadders.find(l => l.id === 'mp') || alleLadders[0])?.id || null;
-}
-
-async function maakSnapshotNu() {
-  const ladderId = _instellingenLadderId || snapshotLadderId();
-  if (!ladderId) { toast('Kies eerst een ladder'); return; }
-  const ladder = alleLadders.find(l => l.id === ladderId);
-  const standaard = 'Handmatig — ' + new Date().toLocaleString('nl-NL');
-  const label = prompt(`Snapshot maken van "${ladder?.naam || ladderId}".\n\nGeef een omschrijving:`, standaard);
-  if (label === null) return;
-  try {
-    const res = await _maakSnapshotFn({ ladderId, isTest: IS_TEST, label: label.trim() || standaard });
-    toast(`Snapshot gemaakt — ${res?.data?.aantal ?? 0} spelers vastgelegd ✓`);
-    laadSnapshots();
-  } catch (e) {
-    console.error('maakSnapshotNu mislukt:', e);
-    toast(e?.message || 'Snapshot maken mislukt');
-  }
-}
-
-// ============================================================
-//  snapshotNaam — v6.5.6
-//  Tot v6.5.6 heette de snapshot na een partij "Partij: …". Het is de stand
-//  NÁ die partij; Sierk zette er op 5 december 2026 een terug om de eerste
-//  partij van het seizoen ongedaan te maken, en er veranderde niets. Nieuwe
-//  heten "Na partij: …"; de oude worden in het venster ook zo getoond. In de
-//  database verandert niets.
-// ============================================================
-function snapshotNaam(label) {
-  const t = String(label ?? '');
-  return t.startsWith('Partij: ') ? 'Na partij: ' + t.slice('Partij: '.length) : t;
-}
-
-async function laadSnapshots() {
-  const wrap = document.getElementById('snapshots-list');
-  if (!wrap) return;
-  try {
-    const snaps = await getDocs(query(SNAPSHOTS_COL, orderBy('timestamp', 'desc')));
-    const snapLadderId = snapshotLadderId();
-    const relevant = snaps.docs.filter(d => !d.data().ladderId || d.data().ladderId === snapLadderId);
-    if (relevant.length === 0) {
-      wrap.innerHTML = '<p style="font-size:13px;color:var(--light);padding:12px 16px">Nog geen snapshots voor deze ladder.</p>';
-      return;
-    }
-    wrap.innerHTML = relevant.map(d => {
-      const data = d.data();
-      return `<div style="display:flex;align-items:center;padding:10px 16px;border-bottom:1px solid var(--border);gap:10px">
-        <div style="flex:1">
-          <div style="font-weight:500;font-size:13px">${esc(snapshotNaam(data.label))}</div>
-          <div style="font-size:11px;color:var(--light)">${esc(data.datum)}${data.ladderNaam ? ' · ' + esc(data.ladderNaam) : ''}</div>
-        </div>
-        <button class="btn btn-sm btn-ghost" onclick="herstelSnapshot('${escAttr(d.id)}')">↩ Herstel</button>
-      </div>`;
-    }).join('');
-  } catch(e) {
-    wrap.innerHTML = '<p style="font-size:13px;color:var(--light);padding:12px 16px">Snapshots laden mislukt.</p>';
-  }
-}
-
-// ============================================================
-//  Snapshot herstellen — v5.2.0 via Cloud Function
-//  Was client-side en zette alleen `standen` terug. De punten (score en de
-//  activiteitsboekhouding) bleven staan zoals ze waren, waardoor de posities
-//  wel klopten maar het systeem dacht dat de activiteitscorrectie al was
-//  toegepast — de eerstvolgende periodieke run rekende dan met een verkeerd
-//  verschil. De server zet nu beide terug, en maakt eerst automatisch een
-//  snapshot van de huidige staat.
-//
-//  v6.5.7 — EERST ZIEN WAT ER VERANDERT. Sierk, 5 december 2026: "wat heb ik
-//  aan snapshots als die niet werken". Hij zette een snapshot terug om de
-//  eerste partij van het seizoen ongedaan te maken; die snapshot was de stand
-//  NÁ de partij, er veranderde niets, en het venster zei alleen "67 spelers
-//  worden teruggezet". Nu toont het venster eerst wie er verschuift (zelfde
-//  rekenwijze als herstelLadderSnapshot op de server), en "verandert niets"
-//  als de snapshot gelijk is aan de huidige stand. Pas de knop Terugzetten
-//  doet iets (BOUWNORMEN: aantikken heeft geen gevolgen).
-// ============================================================
-
-// Rekent uit wat terugzetten doet, precies zoals herstelLadderSnapshot:
-// de spelers uit de snapshot op volgorde van hun plek (zonder plek achteraan),
-// opnieuw genummerd 1..N; wie nu in de ladder staat maar niet in de snapshot,
-// verliest zijn stand. Alleen de spelers van de ladder (`leden`) tellen, want
-// alleen die staan in beeld.
-//   snapSpelers: snapshot.spelers   huidig: { uid: {rank, partijen, gewonnen} }
-//   leden: [uid]                    namen: { uid: naam } (voor wie niet in de snapshot staat)
-function snapshotVerschil(snapSpelers, huidig, leden, namen) {
-  const bewaard = (Array.isArray(snapSpelers) ? snapSpelers : []).filter(x => x && x.uid);
-  const volgorde = [...bewaard].sort((a, b) => (a.rank || 9999) - (b.rank || 9999));
-  const nieuw = {};
-  volgorde.forEach((x, i) => { nieuw[x.uid] = { rank: i + 1, partijen: x.partijen ?? 0, gewonnen: x.gewonnen ?? 0, naam: x.naam }; });
-  const nu = huidig || {};
-  const verschuivingen = [];
-  const zonderPlek = [];
-  let tellers = 0;
-  for (const uid of (Array.isArray(leden) ? leden : [])) {
-    const h = nu[uid] || {};
-    const n = nieuw[uid];
-    const naam = (n && n.naam) || (namen && namen[uid]) || uid;
-    if (!n) { zonderPlek.push(naam); continue; }
-    const van = h.rank || 0;
-    if (van !== n.rank) verschuivingen.push({ uid, naam, van, naar: n.rank });
-    if ((h.partijen || 0) !== (n.partijen || 0) || (h.gewonnen || 0) !== (n.gewonnen || 0)) tellers++;
-  }
-  verschuivingen.sort((a, b) => a.naar - b.naar);
-  return { verschuivingen, tellers, zonderPlek,
-           gelijk: verschuivingen.length === 0 && tellers === 0 && zonderPlek.length === 0 };
-}
-
-// De tekst in het venster. `max`: zoveel verschuivingen noemen, de rest telt.
-function snapshotBevestigHtml(verschil, opties) {
-  const o = opties || {};
-  const max = o.max || 12;
-  if (verschil.gelijk) {
-    return `<p style="font-size:13px;margin:0 0 8px">Deze snapshot is gelijk aan de huidige stand.
-      Terugzetten verandert niets.</p>`;
-  }
-  const v = verschil.verschuivingen;
-  let html = `<p style="font-size:13px;margin:0 0 8px"><strong>Bij bevestigen:</strong> de stand van
-    ${esc(o.ladderNaam || 'deze ladder')} gaat terug naar dit moment. Alles wat daarna kwam gaat ook terug.
-    De huidige stand wordt eerst als snapshot bewaard.</p>`;
-  if (v.length) {
-    html += `<p style="font-size:13px;margin:0 0 4px">Wie verschuift:</p>
-      <ul id="snapshot-verschuivingen" style="font-size:13px;margin:0 0 8px;padding-left:18px">` +
-      v.slice(0, max).map(x => `<li>${esc(x.naam)}: ${x.van || 'geen plek'} naar ${x.naar}</li>`).join('') +
-      (v.length > max ? `<li>en ${v.length - max} anderen</li>` : '') + '</ul>';
-  } else {
-    html += '<p style="font-size:13px;margin:0 0 8px">Niemand verschuift.</p>';
-  }
-  if (verschil.tellers) {
-    html += `<p style="font-size:13px;margin:0 0 8px">Bij ${verschil.tellers} ${verschil.tellers === 1 ? 'speler gaan' : 'spelers gaan'}
-      gespeeld en gewonnen terug naar dat moment.</p>`;
-  }
-  if (Array.isArray(o.ongedaan) && o.ongedaan.length) {
-    html += `<p style="font-size:13px;margin:0 0 4px">Deze partijen worden ongedaan gemaakt (de uitslag blijft in de lijst staan):</p>
-      <ul id="snapshot-ongedaan" style="font-size:13px;margin:0 0 8px;padding-left:18px">` +
-      o.ongedaan.map(t => `<li>${esc(t)}</li>`).join('') + '</ul>';
-  }
-  if (verschil.zonderPlek.length) {
-    html += `<p style="font-size:13px;margin:0 0 8px">Niet in deze snapshot, en dus zonder plek:
-      ${verschil.zonderPlek.map(esc).join(', ')}.</p>`;
-  }
-  if (o.zonderPunten) {
-    html += `<p style="font-size:13px;margin:0 0 8px">Let op: deze snapshot is gemaakt vóór v5.2.0 en bevat
-      geen punten. Alleen de plekken worden teruggezet.</p>`;
-  }
-  return html;
-}
-
-// v6.6.1 (stap 0, kaart L8): welke partijen maakt terugzetten ongedaan? Uit
-// de verwerkt-stempels ná het moment van de snapshot. René–Han (5 dec 2026)
-// verdween zo uit de stand zonder dat iemand het zag.
-function ongedaanPartijen(stempels) {
-  return (Array.isArray(stempels) ? stempels : [])
-    .filter(r => r && Number(r.verwerktOp) > 0)
-    .sort((a, b) => Number(a.verwerktOp) - Number(b.verwerktOp))
-    .map(r => {
-      const c = (r.changes || [])[0];
-      const wie = (c && c.winnaar && c.verliezer) ? `${c.winnaar} – ${c.verliezer}`
-        : ((r.spelerRegels || []).map(x => x && x.naam).filter(Boolean).join(' – ') || 'een partij');
-      const d = new Date(Number(r.verwerktOp));
-      const wanneer = `${d.getDate()}-${d.getMonth() + 1} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-      return `${wie} (${wanneer})`;
-    });
-}
-
-let _snapshotKeuze = null;   // { snapId, ladderId, ladderNaam }
-
-function snapshotTerugNaarLijst() {
-  _snapshotKeuze = null;
-  const lijst = document.getElementById('snapshots-list');
-  const bev = document.getElementById('snapshot-bevestig');
-  if (lijst) lijst.style.display = '';
-  if (bev) bev.style.display = 'none';
-}
-
-// Tik op "Herstel": nog niets terugzetten, eerst laten zien wat er verandert.
-async function herstelSnapshot(snapId) {
-  try {
-    const snapDoc = await getDoc(doc(db, 'snapshots', snapId));
-    if (!snapDoc.exists()) { toast('Snapshot niet gevonden'); return; }
-    const data = snapDoc.data();
-    const ladderId = data.ladderId;
-    if (!ladderId) { toast('Snapshot heeft geen ladderId'); return; }
-    const ladderNaam = data.ladderNaam || ladderId;
-
-    const [ladderSnap, standenSnap] = await Promise.all([
-      getDoc(doc(db, 'ladders', ladderId)),
-      getDocs(collection(db, 'ladders', ladderId, 'standen')),
-    ]);
-    const leden = ((ladderSnap.exists() ? ladderSnap.data().spelerIds : null) || [])
-      .filter(id => typeof id === 'string' && id.length > 10);
-    const huidig = {};
-    standenSnap.docs.forEach(d => { huidig[d.id] = d.data(); });
-    const namen = {};
-    (store._usersCache || []).forEach(u => { if (u && u.uid) namen[u.uid] = u.naam; });
-
-    const verschil = snapshotVerschil(data.spelers, huidig, leden, namen);
-    // v6.6.1: welke partijen gaan hierdoor ongedaan?
-    let ongedaan = [];
-    try {
-      const st = await getDocs(query(collection(db, 'ladders', ladderId, 'verwerkt'),
-        where('verwerktOp', '>', Number(data.timestamp) || 0)));
-      ongedaan = ongedaanPartijen(st.docs.map(d => d.data()));
-    } catch (e) { console.warn('verwerkt-stempels lezen mislukt:', e); }
-    _snapshotKeuze = { snapId, ladderId, ladderNaam };
-
-    document.getElementById('snapshot-bevestig-titel').textContent =
-      `${snapshotNaam(data.label)} (${data.datum || ''})`;
-    document.getElementById('snapshot-bevestig-tekst').innerHTML =
-      snapshotBevestigHtml(verschil, { ladderNaam, zonderPunten: data.bevatPunten !== true, ongedaan });
-    document.getElementById('snapshot-terugzetten-knop').style.display = verschil.gelijk ? 'none' : '';
-    document.getElementById('snapshots-list').style.display = 'none';
-    document.getElementById('snapshot-bevestig').style.display = '';
-  } catch(e) {
-    console.error('herstelSnapshot (voorbeeld) mislukt:', e);
-    toast(e?.message || 'Snapshot bekijken mislukt');
-  }
-}
-
-// De knop Terugzetten: nu pas gebeurt het.
-async function bevestigSnapshotHerstel() {
-  const keuze = _snapshotKeuze;
-  if (!keuze) return;
-  const knop = document.getElementById('snapshot-terugzetten-knop');
-  if (knop) knop.disabled = true;
-  try {
-    const res = await _herstelSnapshotFn({ ladderId: keuze.ladderId, isTest: IS_TEST, snapshotId: keuze.snapId });
-    const n = res?.data?.hersteld ?? 0;
-    renderLadder();
-    toast(`Ladderstand "${keuze.ladderNaam}" teruggezet — ${n} spelers ✓`);
-    snapshotTerugNaarLijst();
-    closeModal('modal-snapshots');
-  } catch(e) {
-    console.error('herstelSnapshot mislukt:', e);
-    toast(e?.message || 'Terugzetten mislukt');
-  } finally {
-    if (knop) knop.disabled = false;
-  }
-}
 
 // ============================================================
 //  UITNODIGINGSLINK
@@ -1277,7 +987,7 @@ window.kiesBackupBestand = kiesBackupBestand;
 // Expose functions to global scope (needed because script is type=module)
 // ============================================================
 
-export { openLadderBeheren, openLadderInstellingen, slaLadderInstellingenOp, bevestigInstellingen, instellingenTerug, openNieuweLadderModal, maakNieuweLadder, verschuifLadder, verwijderLadder, openLadderSpelersModal, slaLadderSpelersOp, puntenVeldGewijzigd, renderAdminLadders, openSnapshotsModal, slaSnapshotOp, laadSnapshots, herstelSnapshot , draaiActiviteitNu , maakSnapshotNu, bevestigSnapshotHerstel, snapshotTerugNaarLijst };
+export { openLadderBeheren, openLadderInstellingen, slaLadderInstellingenOp, bevestigInstellingen, instellingenTerug, openNieuweLadderModal, maakNieuweLadder, verschuifLadder, verwijderLadder, openLadderSpelersModal, slaLadderSpelersOp, puntenVeldGewijzigd, renderAdminLadders, draaiActiviteitNu };
 
 // ============================================================
 //  v6.11.0 (route stap 3a) — HET SEIZOEN OPNIEUW DOORREKENEN
@@ -1297,9 +1007,11 @@ function _sdTijd(ms) {
   return ms ? new Date(ms).toLocaleString('nl-NL', { timeZone: 'Europe/Amsterdam', weekday: 'short', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
 }
 
-async function openSeizoenDoorrekenen(ladderId) {
+// v6.16.0 (route stap 3b): `partijId` = de partij waarop je bij de uitslag
+// "Corrigeren" tikte; die staat in het venster gemarkeerd en in beeld.
+async function openSeizoenDoorrekenen(ladderId, partijId = null) {
   const l = alleLadders.find(x => x.id === ladderId);
-  _sd = { ladderId, ov: null, toegevoegd: [], voorbeeld: null };
+  _sd = { ladderId, ov: null, toegevoegd: [], voorbeeld: null, focusPartij: partijId || null };
   document.getElementById('sd-titel').textContent = `Seizoen doorrekenen — ${l?.naam || ladderId}`;
   document.getElementById('sd-inhoud').innerHTML = '<p style="color:var(--mid)">Seizoen laden…</p>';
   document.getElementById('sd-gevolg').style.display = 'none';
@@ -1314,6 +1026,20 @@ async function openSeizoenDoorrekenen(ladderId) {
     return;
   }
   tekenSeizoenDoorrekenen();
+  _sdToonFocus();
+}
+
+// De gekozen partij in beeld brengen (na het tekenen).
+function _sdToonFocus() {
+  const id = _sd?.focusPartij;
+  if (!id) return;
+  const el = [...document.querySelectorAll('[data-sd-partij]')].find(x => x.getAttribute('data-sd-partij') === id);
+  if (!el) {
+    const uit = document.getElementById('sd-inhoud');
+    if (uit) uit.insertAdjacentHTML('afterbegin', '<p id="sd-focus-weg" style="color:var(--mid)">De partij die je koos hoort niet bij dit seizoen; hij staat hieronder niet.</p>');
+    return;
+  }
+  try { el.scrollIntoView({ block: 'center' }); } catch (_) { /* oude browser */ }
 }
 
 function tekenSeizoenDoorrekenen() {
@@ -1321,21 +1047,35 @@ function tekenSeizoenDoorrekenen() {
   if (!ov) return;
   const uit = document.getElementById('sd-inhoud');
   if (ov.toernooiInSeizoen) {
-    uit.innerHTML = '<p style="color:#c0392b">In dit seizoen telde een toernooi mee. Doorrekenen over een toernooi heen kan pas later (route stap 5).</p>';
+    uit.innerHTML = '<p style="color:#c0392b">In dit seizoen telde een toernooi mee van vóór het logboek (6 december 2026). Dat kan niet opnieuw worden doorgerekend.</p>';
     document.getElementById('sd-knop').disabled = true;
     return;
   }
   const beginRijen = ov.begin.map(r => `<tr><td style="padding:2px 8px 2px 0;text-align:right">${r.plek}</td><td>${esc(r.naam)}</td></tr>`).join('');
-  const partijen = (ov.uitslagen || []).map((u, ui) => {
+  // v6.16.0: partijen en de andere gebeurtenissen (activiteit, toernooi,
+  // spelers erbij/eraf, plek, punten) in één lijst, op tijd, elk met "telt mee".
+  const items = [];
+  (ov.uitslagen || []).forEach((u, ui) => {
     const regels = (u.matchups || []).map((m, mi) => `
       <div style="margin:2px 0 2px 18px">${esc(m.a)} – ${esc(m.b)}: <strong data-sd-winnaar="${ui}-${mi}">${esc(m.winnaar)}</strong> won
         <label style="margin-left:8px;font-size:12px"><input type="checkbox" data-sd-omdraaien="${ui}-${mi}" onchange="sdGewijzigd()"> winnaar omdraaien</label></div>`).join('');
-    return `<div style="padding:8px 0;border-bottom:1px solid var(--border)">
+    const focus = _sd.focusPartij && u.partijId === _sd.focusPartij;
+    items.push({ t: u.scoreTs || 0, html: `<div data-sd-partij="${escAttr(u.partijId || '')}" style="padding:8px ${focus ? '6px' : '0'};border-bottom:1px solid var(--border)${focus ? ';background:var(--gold-pale);outline:2px solid var(--gold);outline-offset:-2px' : ''}">
+      ${focus ? '<div id="sd-focus" style="font-size:11px;font-weight:700;margin-bottom:4px">DEZE PARTIJ KOOS JE BIJ DE UITSLAG</div>' : ''}
       <label><input type="checkbox" data-sd-telt="${ui}" ${u.telt ? 'checked' : ''} ${u.tellenKan ? '' : 'disabled'} onchange="sdGewijzigd()">
         <strong>${esc(_sdTijd(u.scoreTs))}</strong> — ${esc((u.spelers || []).join(', '))}${u.speltype && u.speltype !== 'matchplay' ? ' (' + esc(u.speltype) + ')' : ''}
         ${u.standaard ? '' : '<span style="color:var(--mid)">(stond op: telt niet mee)</span>'}</label>${regels}
-      ${u.tellenKan ? '' : '<div style="margin-left:18px;color:#c0392b">Kan niet worden doorgerekend: wie won staat niet in de uitslag.</div>'}</div>`;
-  }).join('') || '<p style="color:var(--mid)">Nog geen uitslagen in dit seizoen.</p>';
+      ${u.tellenKan ? '' : '<div style="margin-left:18px;color:#c0392b">Kan niet worden doorgerekend: wie won staat niet in de uitslag.</div>'}</div>` });
+  });
+  (ov.gebeurtenissen || []).forEach(g => {
+    items.push({ t: g.op || 0, html: `<div data-sd-gebeurtenis-rij="${escAttr(g.id)}" style="padding:8px 0;border-bottom:1px solid var(--border)">
+      <label><input type="checkbox" data-sd-gebeurtenis="${escAttr(g.id)}" ${g.telt ? 'checked' : ''} onchange="sdGewijzigd()">
+        <strong>${esc(_sdTijd(g.op))}</strong> — ${esc(g.tekst || g.soort)}
+        ${g.standaard ? '' : '<span style="color:var(--mid)">(stond op: telt niet mee)</span>'}</label>
+      ${g.kan ? '' : '<div style="margin-left:18px;color:#c0392b">Kan niet worden doorgerekend; alleen "telt niet mee" kan.</div>'}</div>` });
+  });
+  items.sort((a, b) => a.t - b.t);
+  const lijst = items.map(x => x.html).join('') || '<p style="color:var(--mid)">Nog niets gebeurd in dit seizoen.</p>';
   const opties = (ov.leden || []).slice().sort((a, b) => a.naam.localeCompare(b.naam))
     .map(x => `<option value="${escAttr(x.uid)}">${esc(x.naam)}</option>`).join('');
   const toegevoegd = (_sd.toegevoegd || []).map((x, i) => {
@@ -1346,7 +1086,9 @@ function tekenSeizoenDoorrekenen() {
   const overgeslagen = (ov.overgeslagen || []).length
     ? `<p style="color:var(--mid)">Wordt overgeslagen (dat waren reparaties): ${(ov.overgeslagen || []).map(x => esc(x.soort) + ' ' + esc(_sdTijd(x.op))).join('; ')}.</p>` : '';
   uit.innerHTML = `
-    <p>Seizoen sinds ${esc(_sdTijd(ov.start))}. De server rekent vanaf de beginstand alle partijen hieronder opnieuw door, in volgorde.</p>
+    ${ov.zonderSeizoen
+      ? '<p>Deze ladder heeft nog geen seizoen. Doorrekenen zet de huidige stand recht: alleen leden, plekken 1 tot het aantal leden.</p>'
+      : `<p>Seizoen sinds ${esc(_sdTijd(ov.start))}. De server rekent vanaf de beginstand alles hieronder opnieuw door, in volgorde. Wat je uitvinkt, telt niet mee.</p>`}
     <h4 style="margin:10px 0 4px">Beginstand</h4>
     <p style="color:var(--mid);margin:0 0 4px">Gevonden in: ${esc(ov.bron)}.</p>
     <details><summary>Toon de beginstand (${ov.begin.length} spelers)</summary><table style="font-size:12px;margin-top:4px">${beginRijen}</table></details>
@@ -1354,8 +1096,8 @@ function tekenSeizoenDoorrekenen() {
     ${(ov.vertrokken || []).length ? `<p>Gaan eruit (geen lid meer): ${(ov.vertrokken).map(x => esc(x.naam)).join(', ')}.</p>` : ''}
     <label style="display:block;margin:6px 0"><input type="checkbox" id="sd-begin-klopt" onchange="sdGewijzigd()"> De beginstand klopt</label>
     <label style="display:block;margin:6px 0"><input type="checkbox" id="sd-onderaan" ${ov.zonderPartijenOnderaan ? 'checked' : ''} onchange="sdGewijzigd()"> Spelers zonder partijen onderaan</label>
-    <h4 style="margin:12px 0 4px">Partijen</h4>
-    ${partijen}
+    <h4 style="margin:12px 0 4px">Partijen en andere gebeurtenissen</h4>
+    ${lijst}
     <h4 style="margin:12px 0 4px">Vergeten partij toevoegen</h4>
     ${toegevoegd}
     <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
@@ -1367,6 +1109,12 @@ function tekenSeizoenDoorrekenen() {
     </div>
     ${overgeslagen}`;
   sdGewijzigd();
+}
+
+// v6.16.0: de logboekregels die je uitvinkte (niet meetellen).
+function _sdUitGebeurtenissen() {
+  return (_sd?.ov?.gebeurtenissen || []).map(g => g.id)
+    .filter(id => { const v = [...document.querySelectorAll('[data-sd-gebeurtenis]')].find(x => x.getAttribute('data-sd-gebeurtenis') === id); return v && !v.checked; });
 }
 
 function _sdKeuzes() {
@@ -1394,9 +1142,11 @@ function sdGewijzigd() {
 // Bij opnieuw tekenen (na toevoegen of weghalen) blijven de vinkjes staan.
 function _sdHerteken() {
   const keuzes = _sdKeuzes();
+  const uitG = _sdUitGebeurtenissen();
   const klopt = !!document.getElementById('sd-begin-klopt')?.checked;
   const onderaan = !!document.getElementById('sd-onderaan')?.checked;
   tekenSeizoenDoorrekenen();
+  document.querySelectorAll('[data-sd-gebeurtenis]').forEach(v => { v.checked = !uitG.includes(v.getAttribute('data-sd-gebeurtenis')); });
   (_sd?.ov?.uitslagen || []).forEach((u, ui) => {
     const k = keuzes[u.partijId];
     if (!k) return;
@@ -1423,6 +1173,7 @@ async function seizoenDoorrekenenStap() {
   if (!_sd?.ov) return;
   const knop = document.getElementById('sd-knop');
   const invoer = { ladderId: _sd.ladderId, isTest: IS_TEST, keuzes: _sdKeuzes(), toegevoegd: _sd.toegevoegd,
+    uitGebeurtenissen: _sdUitGebeurtenissen(),   // v6.16.0
     zonderPartijenOnderaan: !!document.getElementById('sd-onderaan')?.checked };
   knop.disabled = true;
   try {
@@ -1435,7 +1186,7 @@ async function seizoenDoorrekenenStap() {
         .map(r => `<tr><td>${esc(r.naam)}</td><td style="text-align:right">${r.oud ?? '–'}</td><td>naar</td><td>${r.nieuw}</td><td style="color:var(--mid)">${r.partijen} gespeeld</td></tr>`).join('');
       const g = document.getElementById('sd-gevolg');
       g.innerHTML = `<strong>Bij bevestigen</strong> wordt dit de stand: ${v?.gewijzigd || 0} ${v?.gewijzigd === 1 ? 'speler verandert' : 'spelers veranderen'} van plek of tellers.
-        Eerst komt er een snapshot "Vóór doorrekenen seizoen".
+        Wil je het later anders, zet dan hier de vinkjes anders en reken opnieuw door.
         ${rijen ? `<table style="font-size:12px;margin-top:6px">${rijen}</table>` : '<p>De stand verandert niet.</p>'}`;
       g.style.display = '';
       knop.textContent = 'Bevestigen';

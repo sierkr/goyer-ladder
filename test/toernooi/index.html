@@ -1769,25 +1769,8 @@
   </div>
 </div>
 
-<!-- Snapshots modal -->
-<div class="modal-overlay" id="modal-snapshots">
-  <div class="modal">
-    <h3>Ladderstand herstellen</h3>
-    <p style="font-size:13px;color:var(--mid);margin-bottom:12px">Kies een moment om naar terug te keren. Snapshots worden 2 jaar bewaard. De huidige stand wordt automatisch vastgelegd voordat er hersteld wordt.</p>
-    <p id="snapshots-uitleg-partij" style="font-size:13px;color:var(--mid);margin-bottom:12px">Terugzetten zet de hele ladder terug naar dat moment; alles wat daarna kwam gaat ook terug. "Vóór partij" is de stand vlak vóór die partij. Oudere snapshots "Na partij" zijn de stand erna. Je ziet eerst wie er verschuift. Een partij ongedaan maken kan ook bij Uitslag, met Terugdraaien.</p>
-    <div id="snapshots-list"></div>
-    <!-- v6.5.7: eerst zien wat terugzetten doet; pas de knop Terugzetten doet het. -->
-    <div id="snapshot-bevestig" style="display:none">
-      <p id="snapshot-bevestig-titel" style="font-weight:600;font-size:14px;margin:0 0 8px"></p>
-      <div id="snapshot-bevestig-tekst"></div>
-      <div class="modal-actions">
-        <button class="btn btn-ghost" style="flex:1" onclick="snapshotTerugNaarLijst()">Terug</button>
-        <button class="btn btn-gold" style="flex:2" id="snapshot-terugzetten-knop" onclick="bevestigSnapshotHerstel()">Terugzetten</button>
-      </div>
-    </div>
-    <button class="btn btn-ghost btn-block" style="margin-top:16px" onclick="closeModal('modal-snapshots')">Sluiten</button>
-  </div>
-</div>
+<!-- v6.16.0 (route stap 3b): hier stond het venster "Ladderstand herstellen"
+     (snapshots terugzetten). -->
 
 <!-- v3.0.0-11.104: Spelermatrix modal -->
 <div class="modal-overlay" id="modal-spelermatrix">
@@ -2796,22 +2779,9 @@
       <div id="admin-ladders-list"></div>
     </div>
   </div>
-  <div class="card">
-    <!-- v3.0.8: Ladder herstellen UI weer standaard zichtbaar voor de beheerder.
-         Automatische snapshots worden aangemaakt en bewaard; terugzetten kan hier. -->
-    <div class="card-header inklapbaar ingeklapt" onclick="toggleAdminKaart(this)">
-      <h2>Ladder herstellen</h2>
-      <div onclick="event.stopPropagation()">
-        <button class="btn btn-sm btn-ghost" onclick="maakSnapshotNu()" title="Leg de huidige stand vast voordat je iets ingrijpends doet">📸 Snapshot maken</button>
-        <button class="btn btn-sm btn-ghost" onclick="openSnapshotsModal()">Bekijk snapshots</button>
-      </div>
-    </div>
-    <div class="card-collapse ingeklapt">
-      <div class="card-body">
-        <p style="font-size:13px;color:var(--mid)">Na elke afgeronde partij wordt automatisch een snapshot opgeslagen. Je kunt de ladderstand terugzetten naar elk moment van de afgelopen 30 dagen.</p>
-      </div>
-    </div>
-  </div>
+  <!-- v6.16.0 (route stap 3b): hier stond de kaart "Ladder herstellen"
+       (snapshot maken, snapshots terugzetten). Corrigeren gaat nu alleen via
+       Ladders › Beheren › Seizoen doorrekenen. -->
   <div class="card">
     <div class="card-header inklapbaar ingeklapt" onclick="toggleAdminKaart(this)">
       <h2>Uitnodigingslink</h2>
@@ -2926,8 +2896,9 @@
       <div class="card-body">
         <p style="font-size:13px;color:var(--mid);margin-bottom:14px">
           Elke nacht rekent de server de stand na uit het logboek en vergelijkt
-          die met de echte stand. Een verschil betekent dat er iets buiten het
-          logboek om veranderde, of dat een partij nu anders rekent dan toen.
+          die met de echte stand, en kijkt hij of iedereen in de ladder precies
+          één plek heeft. Vindt hij een verschil, herstel het dan met
+          Ladders › Beheren › Seizoen doorrekenen.
         </p>
         <div id="narekenen-resultaat" style="font-size:13px;margin-bottom:10px"></div>
         <button class="btn btn-secondary btn-block" onclick="narekenenNuUI()">Nu narekenen</button>
@@ -2935,28 +2906,9 @@
     </div>
   </div>
 
-  <!-- v3.0.0-11.105: Ladder-integriteit (wees-standen, ontbrekende standen, rang-normalisatie) -->
-  <div class="card" id="admin-sectie-integriteit">
-    <div class="card-header inklapbaar ingeklapt" onclick="toggleAdminKaart(this); if(window.vulIntegriteitSelect) window.vulIntegriteitSelect()">
-      <h2>Ladder-integriteit</h2>
-    </div>
-    <div class="card-collapse ingeklapt">
-      <div class="card-body">
-        <p style="font-size:13px;color:var(--mid);margin-bottom:14px">
-          Controleer of de spelerslijst en de standen consistent zijn: wees-standen,
-          ontbrekende standen, en rang-gaten of dubbele rangen. Herstellen ruimt op en
-          hernummert de rangen netjes naar 1–N.
-        </p>
-        <div class="form-group">
-          <label>Ladder</label>
-          <select id="integriteit-ladder-select"></select>
-        </div>
-        <button class="btn btn-secondary btn-block" style="margin-bottom:10px" onclick="controleerLadderIntegriteit()">🔍 Controleren</button>
-        <button class="btn btn-ghost btn-block" onclick="herstelLadderIntegriteitUI()">🛠️ Herstellen</button>
-        <div id="integriteit-resultaat" style="margin-top:12px;font-size:13px"></div>
-      </div>
-    </div>
-  </div>
+  <!-- v6.16.0 (route stap 3b): hier stond de kaart "Ladder-integriteit". De
+       controle zit nu in Narekenen (elke nacht), het herstel in Seizoen
+       doorrekenen. -->
 </div>
 
 <!-- Uitslag modal -->

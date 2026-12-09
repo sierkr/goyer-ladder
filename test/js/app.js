@@ -22,12 +22,12 @@ import { renderRonde, renderScorecard, updateScore, scoreVakInvoer, toggleScorec
   editPartijHcp, sluitUitslagEnGaNaarLadder, showLadderChanges,
   zetAmerikaaanjePositie, zetHighlowWinnaar, toonEindstandKeuze,
   annuleerEigenPartij, verwijderActievePartij , vraagWatchPin } from './ronde.js';
-import { renderUitslagen, openScorekaartDetail, bevestigBeheerUitslag , draaiUitslagTerug } from './uitslagen.js';
+import { renderUitslagen, openScorekaartDetail, bevestigBeheerUitslag , corrigeerUitslag } from './uitslagen.js';
 import { renderAdmin, renderAdminSpelersEnAccounts, openAddPlayer,
   toggleHandmatigToevoegen, voegAccountToeAlsSpeler, saveNewPlayer,
   openEditPlayer, saveEditPlayer, removePlayer, renderProfiel,
   slaProfielHcpOp, kiesWeergave, renderAdminUsers, openEditUser, saveEditUser,
-  openAddUser, saveNewUser, removeUser, verschuifRank, resetData,
+  openAddUser, saveNewUser, removeUser, resetData,
   closeModal, kopieerCredentials,
   vraagResetWachtwoord,
   toggleWachtwoordBeheer, slaInitieelWachtwoordOp,
@@ -58,8 +58,7 @@ import { renderToernooi, herlaadToernooien, selecteerToernooi, gaNaarToernooiOve
 import { openLadderInstellingen, slaLadderInstellingenOp, bevestigInstellingen, instellingenTerug,
   openNieuweLadderModal, maakNieuweLadder, verschuifLadder,
   verwijderLadder, openLadderSpelersModal, slaLadderSpelersOp, openLadderBeheren,
-  renderAdminLadders, openSnapshotsModal, slaSnapshotOp,
-  herstelSnapshot , draaiActiviteitNu, maakSnapshotNu, bevestigSnapshotHerstel, snapshotTerugNaarLijst } from './beheer.js';
+  renderAdminLadders, draaiActiviteitNu } from './beheer.js';   // v6.16.0: de snapshotfuncties zijn weg
 // v6.13.1: de knock-out is weg (besluit Sierk 7 dec 2026); toggleAdminKaart
 // staat nu in config.js.
 import { toggleAdminKaart } from './config.js';
@@ -168,7 +167,6 @@ window.saveEditUser = saveEditUser;
 window.openAddUser = openAddUser;
 window.saveNewUser = saveNewUser;
 window.removeUser = removeUser;
-window.verschuifRank = verschuifRank;
 window.resetData = resetData;
 window.closeModal = closeModal;
 window.openNieuwSeizoenModal = openNieuwSeizoenModal;
@@ -241,21 +239,14 @@ window.openLadderSpelersModal = openLadderSpelersModal;
 window.openLadderBeheren = openLadderBeheren;   // v6.5.1
 window.slaLadderSpelersOp = slaLadderSpelersOp;
 window.renderAdminLadders = renderAdminLadders;
-window.openSnapshotsModal = openSnapshotsModal;
-window.slaSnapshotOp = slaSnapshotOp;
-window.herstelSnapshot = herstelSnapshot;
-window.bevestigSnapshotHerstel = bevestigSnapshotHerstel;   // v6.5.7
-window.snapshotTerugNaarLijst = snapshotTerugNaarLijst;     // v6.5.7
 // v5.1.0: activiteitscorrectie handmatig draaien (coordinator/beheerder).
 window.draaiActiviteitNu = draaiActiviteitNu;
-// v5.2.0: handmatig een snapshot maken (coordinator/beheerder).
-window.maakSnapshotNu = maakSnapshotNu;
 window.toggleAdminKaart = toggleAdminKaart;
 
 // ─── Versienummer — direct zetten zodat zichtbaar is dat app.js laadt ────────
 // v3.0.0-11.3: TEST-suffix als app draait onder /test/ (maakt productie vs test zichtbaar)
 document.addEventListener('DOMContentLoaded', () => {
-  const VERSION = 'v6.15.3';
+  const VERSION = 'v6.16.0';
   const IS_TEST = location.pathname.includes('/test/');
   const label = VERSION + (IS_TEST ? ' TEST' : '');
   const badge = document.getElementById('versie-badge');
@@ -281,8 +272,9 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 window.openScorekaartDetail = openScorekaartDetail;
-// v5.0.0 (punt 2): coordinator kan een uitslag terugdraaien.
-window.draaiUitslagTerug = draaiUitslagTerug;
+// v6.16.0 (route stap 3b): Corrigeren opent Seizoen doorrekenen met die
+// partij (tot 6.15.3: draaiUitslagTerug).
+window.corrigeerUitslag = corrigeerUitslag;
 // v5.0.0 (punt 1): watch-PIN wordt op verzoek server-side gemaakt.
 window.vraagWatchPin = vraagWatchPin;
 window.bevestigBeheerUitslag = bevestigBeheerUitslag;
@@ -299,7 +291,7 @@ window.kiesTRankingLadder = kiesTRankingLadder;
 // In plaats daarvan een niet-storende banner met "Update beschikbaar" knop.
 // Zo wordt scoring nooit onderbroken door een automatische reload.
 (function initVersieCheck() {
-  const LOKALE_VERSIE = 'v6.15.3';
+  const LOKALE_VERSIE = 'v6.16.0';
   let _versieCheckBezig = false;
   let _updateBannerZichtbaar = false;
 
