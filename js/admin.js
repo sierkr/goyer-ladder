@@ -29,7 +29,7 @@ import { store, alleLadders, activeLadderId,
   huidigeBruiker, isGastProfiel, _usersCache } from './store.js';
 import { getLadderData, getLadderConfig, getUsers, saveUsers,
   isBeheerderRol, isCoordinatorRol, toast, meldFout, laadUitdagingen,
-  wijzigLadderLedenOpServer, verschuifPlekOpServer, ladderIntegriteitsRapport, herstelLadderIntegriteit,
+  wijzigLadderLedenOpServer,
   herstelVerbinding, leesHerstelSpoor, leesOpstartSpoor, opstartTekst } from './auth.js';
 
 // v3.0.0-11.103: gebruikersbeheer (aanmaken/verwijderen/wachtwoord-reset) loopt
@@ -80,7 +80,9 @@ function renderAdmin() {
 
   // v5.47.0: 'admin-sectie-kijkalsspeler' erbij — "Bekijk als gewone speler"
   // is alleen voor de beheerder, niet voor een coordinator.
-  ['admin-sectie-kijkalsspeler','admin-sectie-spelers','admin-sectie-wachtwoord','admin-sectie-uistijl'].forEach(id => {
+  // v6.16.0: ook 'admin-sectie-backup' — de backup lukte bij een coördinator
+  // nooit (ladder/config is alleen voor de beheerder; gemeten 8 dec 2026).
+  ['admin-sectie-kijkalsspeler','admin-sectie-spelers','admin-sectie-wachtwoord','admin-sectie-uistijl','admin-sectie-backup'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.style.display = isBeheerder ? '' : 'none';
   });
@@ -909,19 +911,9 @@ async function removeUser(uid) {
 //  HELPERS
 // ============================================================
 
-async function verschuifRank(uid, delta) {
-  try {
-    if (!activeLadderId) return;
-    // v6.8.0 (route stap 2a): via de server — ruilt met de buur, nummert de
-    // leden opnieuw en schrijft een regel in het logboek. Tot nu ruilde de app
-    // de twee plekken zelf (en schreef daarbij de hele standregel terug).
-    await verschuifPlekOpServer(activeLadderId, uid, delta);
-    renderAdmin();
-  } catch(e) {
-    console.error('verschuifRank mislukt:', e);
-    toast('Plek verschuiven mislukt: ' + (e?.message || 'controleer je verbinding'), 7000);
-  }
-}
+// v6.16.0: hier stond verschuifRank (één plek omhoog of omlaag). Er was al
+// sinds lang geen knop meer voor; een plek corrigeren gaat via Seizoen
+// doorrekenen.
 
 function resetData() { toast('Reset is momenteel uitgeschakeld'); }
 
@@ -1050,68 +1042,12 @@ async function kiesUiStijl(waarde) {
 // ============================================================
 
 // ============================================================
-//  LADDER-INTEGRITEIT — beheer-UI (v3.0.0-11.105)
+//  LADDER-INTEGRITEIT — weg sinds v6.16.0 (route stap 3b)
+//  De controle (heeft elk lid precies één plek) zit nu in het narekenen,
+//  elke nacht; het herstel in Seizoen doorrekenen. Wat hier gerepareerd werd,
+//  maakten snapshot terugzetten, backup terugzetten en een toernooi; die
+//  nummeren de leden nu zelf netjes 1..N.
 // ============================================================
-function vulIntegriteitSelect() {
-  const sel = document.getElementById('integriteit-ladder-select');
-  if (!sel) return;
-  const huidige = sel.value;
-  sel.innerHTML = alleLadders.map(l => `<option value="${escAttr(l.id)}">${esc(l.naam)}</option>`).join('');
-  if (huidige && alleLadders.find(l => l.id === huidige)) sel.value = huidige;
-  else if (activeLadderId) sel.value = activeLadderId;
-}
-
-async function controleerLadderIntegriteit() {
-  const sel = document.getElementById('integriteit-ladder-select');
-  const uit = document.getElementById('integriteit-resultaat');
-  const ladderId = sel?.value;
-  if (!ladderId || !uit) return;
-  uit.innerHTML = '<span style="color:var(--mid)">Bezig met controleren…</span>';
-  try {
-    const r = await ladderIntegriteitsRapport(ladderId);
-    if (r.schoon) {
-      uit.innerHTML = `<div style="padding:10px 12px;background:rgba(29,122,61,0.12);border-radius:8px;color:#1d7a3d">
-        ✓ Geen problemen. ${r.aantalSpelerIds} spelers, ${r.aantalStanden} standen, rangen sluitend 1–${r.aantalSpelerIds}.</div>`;
-      return;
-    }
-    const regels = [];
-    if (r.weesStanden.length)            regels.push(`${r.weesStanden.length} wees-stand(en) — stand zonder lidmaatschap`);
-    if (r.ontbrekendeStanden.length)     regels.push(`${r.ontbrekendeStanden.length} ontbrekende stand(en) — lid zonder rang`);
-    if (r.spelerIdsZonderProfiel.length) regels.push(`${r.spelerIdsZonderProfiel.length} lid/leden zonder spelerprofiel`);
-    if (r.rangGaten)                     regels.push('rang-gaten of rangen buiten 1–N');
-    if (r.rangDuplicaten.length)         regels.push(`dubbele rang(en): ${r.rangDuplicaten.join(', ')}`);
-    uit.innerHTML = `<div style="padding:10px 12px;background:rgba(192,57,43,0.10);border-radius:8px;color:var(--dark)">
-      <strong style="color:#c0392b">Problemen gevonden:</strong>
-      <ul style="margin:6px 0 0;padding-left:18px">${regels.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
-      <p style="margin:8px 0 0;font-size:12px;color:var(--mid)">Klik op "Herstellen" om wezen op te ruimen, ontbrekende standen aan te maken en de rangen te normaliseren.</p>
-    </div>`;
-  } catch (e) {
-    console.error('integriteitscheck mislukt:', e);
-    uit.innerHTML = '<span style="color:#c0392b">Controle mislukt — zie console.</span>';
-  }
-}
-
-async function herstelLadderIntegriteitUI() {
-  const sel = document.getElementById('integriteit-ladder-select');
-  const uit = document.getElementById('integriteit-resultaat');
-  const ladderId = sel?.value;
-  if (!ladderId || !uit) return;
-  const naam = alleLadders.find(l => l.id === ladderId)?.naam || ladderId;
-  if (!confirm(`Integriteit herstellen voor "${naam}"?\n\nDit verwijdert wees-standen, maakt ontbrekende standen aan en hernummert de rangen naar 1–N. De onderlinge volgorde blijft behouden.`)) return;
-  uit.innerHTML = '<span style="color:var(--mid)">Bezig met herstellen…</span>';
-  try {
-    const res = await herstelLadderIntegriteit(ladderId);
-    uit.innerHTML = `<div style="padding:10px 12px;background:rgba(29,122,61,0.12);border-radius:8px;color:#1d7a3d">
-      ✓ Hersteld — ${res.weesVerwijderd} wees-stand(en) verwijderd, ${res.standenAangemaakt} stand(en) aangemaakt, ${res.rangenGewijzigd} rang(en) genormaliseerd.</div>`;
-    if (typeof renderLadder === 'function') renderLadder();
-    if (typeof renderAdminLadders === 'function') renderAdminLadders();
-  } catch (e) {
-    console.error('herstel mislukt:', e);
-    uit.innerHTML = '<span style="color:#c0392b">Herstel mislukt — zie console.</span>';
-  }
-}
-
-window.vulIntegriteitSelect = vulIntegriteitSelect;
 
 // ============================================================
 //  v6.9.0 (route stap 2b) — NAREKENEN
@@ -1144,14 +1080,30 @@ function _verslagRegel(l, v) {
   if (!v) return `<div style="padding:6px 0;border-bottom:1px solid var(--border)"><strong>${naam}</strong> — nog niet nagerekend</div>`;
   const wanneer = new Date(v.op).toLocaleString('nl-NL', { timeZone: 'Europe/Amsterdam', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' });
   if (!v.begonnen) return `<div style="padding:6px 0;border-bottom:1px solid var(--border)"><strong>${naam}</strong> — nog geen logboek met een volledige stand (${esc(wanneer)})</div>`;
+  // v6.16.0: ook of elk lid precies één plek heeft (tot 6.15.3 de kaart
+  // Ladder-integriteit). Oudere verslagen hebben `leden` niet.
+  const ledenTekst = v.leden != null ? `, ${v.leden} leden met elk één plek` : '';
   if (!v.aantalVerschillen) {
     return `<div style="padding:6px 0;border-bottom:1px solid var(--border)"><strong>${naam}</strong> — <span style="color:#1d7a3d">geen verschil</span>
-      <span style="color:var(--light)">(${esc(wanneer)}, ${v.nagerekend} ${v.nagerekend === 1 ? 'partij' : 'partijen'} nagerekend)</span></div>`;
+      <span style="color:var(--light)">(${esc(wanneer)}, ${v.nagerekend} ${v.nagerekend === 1 ? 'partij' : 'partijen'} nagerekend${ledenTekst})</span></div>`;
   }
-  const lijst = (v.verschillen || []).slice(0, 8).map(d => d.fout
-    ? `${esc(d.waar)}: ${esc(d.fout)}`
-    : `${esc(d.waar === 'nu' ? 'nu' : d.waar)}: ${esc(_naamVanUid(d.uid))} — staat op ${d.verwacht ? d.verwacht.rank : 'geen plek'}, nagerekend ${d.nagerekend ? d.nagerekend.rank : 'geen plek'}`
-  ).join('<br>');
+  const lijst = (v.verschillen || []).slice(0, 8).map(d => {
+    if (d.fout) return `${esc(d.waar)}: ${esc(d.fout)}`;
+    if (d.soort === 'plekZonderLid') return `nu: ${esc(_naamVanUid(d.uid))} heeft een plek maar is geen lid`;
+    if (d.soort === 'lidZonderPlek') return `nu: ${esc(_naamVanUid(d.uid))} is lid maar heeft geen plek`;
+    if (d.soort === 'dubbelePlek') return `nu: plek ${esc(d.plek)} komt meer dan één keer voor`;
+    if (d.soort === 'gatInPlekken') return `nu: de plekken lopen niet netjes van 1 tot het aantal leden${d.plek ? ' (plek ' + esc(d.plek) + ' ontbreekt)' : ''}`;
+    // v6.16.0: bij "nu" is `verwacht` de nagerekende stand en `nagerekend` de
+    // echte (narekenenUitLogboek vergelijkt zo); tot nu stonden de woorden
+    // daar omgedraaid. En verschilt alleen gespeeld/gewonnen, dan dat tonen
+    // in plaats van twee gelijke plekken.
+    const echt = d.waar === 'nu' ? d.nagerekend : d.verwacht;
+    const reken = d.waar === 'nu' ? d.verwacht : d.nagerekend;
+    const plek = x => x ? x.rank : 'geen plek';
+    const tel = x => x ? ` (${x.partijen || 0} gespeeld, ${x.gewonnen || 0} gewonnen)` : '';
+    const zelfdePlek = echt && reken && echt.rank === reken.rank;
+    return `${esc(d.waar === 'nu' ? 'nu' : d.waar)}: ${esc(_naamVanUid(d.uid))} — staat op ${plek(echt)}${zelfdePlek ? tel(echt) : ''}, nagerekend ${plek(reken)}${zelfdePlek ? tel(reken) : ''}`;
+  }).join('<br>');
   return `<div style="padding:6px 0;border-bottom:1px solid var(--border)"><strong>${naam}</strong> — <span style="color:#c0392b">${v.aantalVerschillen} ${v.aantalVerschillen === 1 ? 'verschil' : 'verschillen'}</span>
     <span style="color:var(--light)">(${esc(wanneer)})</span><div style="font-size:12px;color:var(--mid);margin-top:4px">${lijst}</div></div>`;
 }
@@ -1193,8 +1145,6 @@ async function controleerNarekenenMelding() {
 
 window.toonNarekenen = toonNarekenen;
 window.narekenenNuUI = narekenenNuUI;
-window.controleerLadderIntegriteit = controleerLadderIntegriteit;
-window.herstelLadderIntegriteitUI = herstelLadderIntegriteitUI;
 
 // ============================================================
 //  EXPORTS
@@ -1206,7 +1156,7 @@ export {
   renderProfiel, slaProfielHcpOp, kiesWeergave, renderWeergaveKeuze,
   sorteerUsers, renderAdminUsers, openEditUser, saveEditUser,
   openAddUser, saveNewUser, removeUser,
-  verschuifRank, resetData, closeModal,
+  resetData, closeModal,
   kopieerCredentials, vraagResetWachtwoord,
   toggleWachtwoordBeheer, slaInitieelWachtwoordOp,
   renderUiStijlKaart, kiesUiStijl,

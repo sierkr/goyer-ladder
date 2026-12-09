@@ -2354,71 +2354,16 @@ const _wijzigLedenFn   = httpsCallable(functions, 'wijzigLadderLeden');
 const _maakUitnodigingFn = httpsCallable(functions, 'maakUitnodiging');            // v6.12.0
 const _registreerFn      = httpsCallable(functions, 'registreerViaUitnodiging');   // v6.12.0
 const _controleerUitnodigingFn = httpsCallable(functions, 'controleerUitnodiging');   // v6.14.0 (J)
-const _verschuifPlekFn = httpsCallable(functions, 'verschuifLadderPlek');
-const _herstelStandFn  = httpsCallable(functions, 'herstelLadderStand');
 
 export async function wijzigLadderLedenOpServer(ladderId, { erbij = [], eraf = [], viaUitnodiging = false } = {}) {
   const res = await _wijzigLedenFn({ ladderId, isTest: IS_TEST, erbij, eraf, viaUitnodiging });
   return res?.data || {};
 }
-export async function verschuifPlekOpServer(ladderId, uid, delta) {
-  const res = await _verschuifPlekFn({ ladderId, isTest: IS_TEST, uid, delta });
-  return res?.data || {};
-}
+// v6.16.0: hier stond verschuifPlekOpServer (plek verschuiven, zonder knop).
 
-// Read-only integriteitsrapport voor één ladder.
-// Returnt { weesStanden, ontbrekendeStanden, spelerIdsZonderProfiel, rangGaten,
-//           rangDuplicaten, aantalSpelerIds, aantalStanden }.
-export async function ladderIntegriteitsRapport(ladderId) {
-  const ladder = alleLadders.find(l => l.id === ladderId);
-  const spelerIds = (ladder?.data?.spelerIds || ladder?.spelerIds || [])
-    .filter(id => typeof id === 'string' && id.length > 10);
-  const spelerIdSet = new Set(spelerIds);
-
-  const standenSnap = await getDocs(collection(db, 'ladders', ladderId, 'standen'));
-  const standUids = standenSnap.docs.map(d => d.id);
-  const standUidSet = new Set(standUids);
-  const rangen = standenSnap.docs
-    .filter(d => spelerIdSet.has(d.id))           // alleen geldige leden tellen voor rang-checks
-    .map(d => d.data().rank || 0);
-
-  // Wees-standen: stand-document waarvan de uid niet (meer) in spelerIds zit.
-  const weesStanden = standUids.filter(uid => !spelerIdSet.has(uid));
-  // Ontbrekende standen: speler die meedoet maar geen stand-document heeft.
-  const ontbrekendeStanden = spelerIds.filter(uid => !standUidSet.has(uid));
-  // spelerIds zonder profiel in _usersCache.
-  const profielUids = new Set((_usersCache || []).map(u => u.uid));
-  const spelerIdsZonderProfiel = spelerIds.filter(uid => !profielUids.has(uid));
-
-  // Rang-gaten / duplicaten: voor de geldige leden moeten de rangen 1..M zijn.
-  const M = spelerIds.length;
-  const gezien = {};
-  let rangDuplicaten = [];
-  for (const r of rangen) gezien[r] = (gezien[r] || 0) + 1;
-  rangDuplicaten = Object.entries(gezien).filter(([r, n]) => n > 1).map(([r]) => Number(r));
-  let rangGaten = false;
-  for (let i = 1; i <= M; i++) { if (!gezien[i]) { rangGaten = true; break; } }
-  // Ook standen met rang 0 of buiten 1..M tellen als probleem.
-  const rangBuitenBereik = rangen.some(r => r < 1 || r > M);
-
-  return {
-    weesStanden, ontbrekendeStanden, spelerIdsZonderProfiel,
-    rangGaten: rangGaten || rangBuitenBereik, rangDuplicaten,
-    aantalSpelerIds: spelerIds.length, aantalStanden: standUids.length,
-    schoon: weesStanden.length === 0 && ontbrekendeStanden.length === 0 &&
-            spelerIdsZonderProfiel.length === 0 && !rangGaten && !rangBuitenBereik &&
-            rangDuplicaten.length === 0,
-  };
-}
-
-// Herstel de integriteit van één ladder: standen van oud-leden weg, leden
-// zonder stand onderaan, opnieuw 1..N. v6.8.0: op de server (herstelLadderStand),
-// met een regel in het logboek. Zelfde antwoord als voorheen.
-export async function herstelLadderIntegriteit(ladderId) {
-  const res = await _herstelStandFn({ ladderId, isTest: IS_TEST });
-  const d = res?.data || {};
-  return { weesVerwijderd: d.weesVerwijderd || 0, standenAangemaakt: d.standenAangemaakt || 0, rangenGewijzigd: d.rangenGewijzigd || 0 };
-}
+// v6.16.0 (route stap 3b): hier stonden ladderIntegriteitsRapport en
+// herstelLadderIntegriteit (Beheer › Ladder-integriteit). De controle zit nu
+// in het narekenen op de server, het herstel in Seizoen doorrekenen.
 
 // ============================================================
 //  RESUME-REFRESH — v3.0.6

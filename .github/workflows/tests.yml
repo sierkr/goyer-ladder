@@ -195,7 +195,7 @@ jobs:
           ./tests/node_modules/.bin/firebase emulators:exec
           --config firebase.regels.json
           --project demo-goyer --only firestore,auth,functions
-          "node tests/e2e/seed.cjs && ./tests/node_modules/.bin/playwright test --config=playwright.config.cjs app.spec -g 'RONDE-QR|SPELERS-QR|SPELVORM-|NIEUW SEIZOEN|SNAPSHOT |TWEE TEGELIJK|INSTELLINGEN TWEE|PARTIJBLAD|BEHEER-LEDEN|NAREKENEN|BETAALD:|LADDERS:|SEIZOEN DOORREKENEN|REGISTREREN|SPELERSBEHEER|BANEN:|RONDE-TOTAAL|SCORE-INVOER|WACHT-OP-BEREIK|GEEN-BEREIK|VERSCHIL:' && ./tests/node_modules/.bin/playwright test --config=playwright.config.cjs toernooi.spec"
+          "node tests/e2e/seed.cjs && ./tests/node_modules/.bin/playwright test --config=playwright.config.cjs app.spec -g 'RONDE-QR|SPELERS-QR|SPELVORM-|NIEUW SEIZOEN|STEMPEL BIJ PARTIJ|HERSTELPLEKKEN|CORRIGEREN|TWEE TEGELIJK|INSTELLINGEN TWEE|PARTIJBLAD|BEHEER-LEDEN|NAREKENEN|BETAALD:|LADDERS:|SEIZOEN DOORREKENEN|REGISTREREN|SPELERSBEHEER|BANEN:|RONDE-TOTAAL|SCORE-INVOER|WACHT-OP-BEREIK|GEEN-BEREIK|VERSCHIL:' && ./tests/node_modules/.bin/playwright test --config=playwright.config.cjs toernooi.spec"
 
       - name: Rapport bewaren bij een fout
         if: failure()

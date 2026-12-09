@@ -20,7 +20,7 @@ const suites = [
   ['Toernooipagina',             './toernooipagina.test.cjs'],  // v6.0.0
   ['Exact & playing handicap',   './toernooihcp.test.cjs'],     // v6.1.0
   ['Dag afsluiten',              './afsluiten.test.cjs'],       // v6.1.3
-  ['Snapshot vóór activiteit',   './snapshot.test.cjs'],        // v6.2.1
+  ['Eén plek om te corrigeren',  './snapshot.test.cjs'],        // v6.2.1; v6.16.0 vervangen
   ['Nieuw seizoen: beginstand',  './seizoen.test.cjs'],         // v6.5.0
   ['Ladderinstellingen',         './instellingen.test.cjs'],    // v6.6.0
   ['Seizoen en activiteit',      './seizoen-activiteit.test.cjs'], // v6.6.2

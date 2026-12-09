@@ -535,11 +535,10 @@ function laadSnapshotKern() {
       _log.push('snapshot-client:' + obj.label + ':' + obj.ladderId);
       return { id: 'x' };
     };
-    ${knip('js/beheer.js', ['slaSnapshotOp', 'draaiActiviteitNu'], 'async ')}   // v6.10.0: geen terugval meer
+    ${knip('js/beheer.js', ['draaiActiviteitNu'], 'async ')}   // v6.16.0: zonder snapshot (de snapshotfuncties zijn weg)
     let _standAanpassenLadderId = null;
-    ${knip('js/beheer.js', ['snapshotNaam', 'snapshotVerschil', 'snapshotBevestigHtml', 'snapshotLadderId', 'ongedaanPartijen'])}
     return {
-      draaiActiviteitNu, slaSnapshotOp, snapshotNaam, snapshotVerschil, snapshotBevestigHtml, snapshotLadderId, ongedaanPartijen,
+      draaiActiviteitNu,
       _zetAlleLadders: (lijst) => { alleLadders.length = 0; alleLadders.push(...lijst); },
       _log, _meldingen,
       _zetAntwoord:            (v) => { _antwoord = v; },
@@ -613,4 +612,5 @@ module.exports = { laadAppActiviteitKern, laadInstellingenKern, laadStijlKern, l
                    laadNaamKern, laadMarkerKern, laadGastloginKern, laadQrKern, laadAfsluitKern,
                    laadSnapshotKern,
                    laadSeizoenKern,
+                   knip,   // v6.16.0: voor tests/snapshot.test.cjs (server-kern)
                    maakChecker };

@@ -1366,11 +1366,10 @@ test.describe.serial('Spelvormen', () => {
       const ninaNa = await voor(nina.uid);
       expect(ninaNa.gewonnen, 'Nina boekt een winst').toBe((ninaVoor.gewonnen || 0) + 1);
       expect(ninaNa.rank, 'en staat hoger dan voorheen').toBeLessThan(ninaVoor.rank);
-      // v6.5.7: ook een spelvorm krijgt een snapshot "Vóór partij" (door de server).
-      await expect.poll(async () => (await beheerDb.collection('snapshots')
-        .where('partijId', '==', partij.partijId).get()).docs.map(d => d.data().label),
-        { timeout: 15000, message: 'snapshot bij de Wolf-partij' })
-        .toEqual([expect.stringMatching(/^Vóór partij: /)]);
+      // v6.5.7 kreeg een spelvorm een snapshot "Vóór partij"; v6.16.0 niet
+      // meer (de stand ervóór staat in het stempel en het logboek).
+      expect((await beheerDb.collection('snapshots').where('partijId', '==', partij.partijId).get()).size,
+        'v6.16.0: geen snapshot bij de Wolf-partij').toBe(0);
     } finally {
       await ctx.close();
     }
@@ -1385,7 +1384,7 @@ test.describe.serial('Spelvormen', () => {
   //  de app. Sinds v6.5.7 legt verwerkPartijUitslag de stand VÓÓR de partij
   //  vast; de app maakt er geen bij. Cees is een gewone speler.
   // ============================================================
-  test('SNAPSHOT BIJ PARTIJ: gewone speler sluit matchplay af, precies één "Vóór partij"', async ({ browser }) => {
+  test('STEMPEL BIJ PARTIJ: gewone speler sluit matchplay af, geen snapshot, de stand ervóór in het stempel', async ({ browser }) => {
     test.setTimeout(180000);
     const ctx = await browser.newContext();
     const cees = await ctx.newPage();
@@ -1417,21 +1416,20 @@ test.describe.serial('Spelvormen', () => {
       await expect.poll(async () => ((await beheerDb.doc('ladders/mp').get()).data()?.actievePartijen || [])
         .some(p => p.partijId === partij.partijId), { timeout: 20000, message: 'de partij is afgerond' }).toBe(false);
 
-      // De server maakte hem: hij draagt het partijId en bevat punten.
-      await expect.poll(async () => (await beheerDb.collection('snapshots')
-        .where('partijId', '==', partij.partijId).get()).docs.map(d => [d.data().label, d.data().bevatPunten]),
-        { timeout: 15000, message: 'snapshot bij de partij, door de server' })
-        .toEqual([['Vóór partij: Cees Speler vs Nina Nieuw', true]]);
-      // En het is de stand van VÓÓR de partij.
-      const sn = (await beheerDb.collection('snapshots').where('partijId', '==', partij.partijId).get()).docs[0].data();
-      const inSnap = Object.fromEntries(sn.spelers.map(x => [x.uid, `${x.rank}:${x.partijen || 0}`]));
-      expect(inSnap, 'de snapshot is de stand van vlak vóór de partij').toEqual(voorDePartij);
-      // En de app maakte er geen tweede bij (die zou geen partijId hebben).
+      // v6.16.0 (route stap 3b): geen snapshot meer. De stand van VÓÓR de
+      // partij staat in het stempel (voorStanden) — daar haalt Seizoen
+      // doorrekenen hem vandaan.
+      await expect.poll(async () => (await beheerDb.doc(`ladders/mp/verwerkt/${partij.partijId}`).get()).exists,
+        { timeout: 15000, message: 'het stempel van de partij' }).toBe(true);
+      const st = (await beheerDb.doc(`ladders/mp/verwerkt/${partij.partijId}`).get()).data() || {};
+      const inStempel = Object.fromEntries(Object.entries(st.voorStanden || {}).map(([uid, x]) => [uid, `${x.rank}:${x.partijen || 0}`]));
+      for (const [uid, waarde] of Object.entries(inStempel)) {
+        expect(waarde, 'het stempel draagt de stand van vlak vóór de partij').toBe(voorDePartij[uid]);
+      }
       await cees.waitForTimeout(3000);
       const sindsBegin = (await beheerDb.collection('snapshots').where('ladderId', '==', 'mp').get()).docs
         .map(d => d.data()).filter(d => (d.timestamp || 0) >= begin);
-      expect(sindsBegin.map(d => d.label), 'precies één snapshot sinds het begin van deze proef')
-        .toEqual(['Vóór partij: Cees Speler vs Nina Nieuw']);
+      expect(sindsBegin.map(d => d.label), 'v6.16.0: geen snapshot sinds het begin van deze proef').toEqual([]);
     } finally {
       await ctx.close();
     }
@@ -1445,7 +1443,7 @@ test.describe.serial('Spelvormen', () => {
   //  met status), de lopende lijst, de uitslagenlijst, de scorekaart en het
   //  logboek — allemaal door de server geschreven.
   // ============================================================
-  test('PARTIJBLAD: starten, annuleren, afsluiten en terugdraaien — blad, lijsten en logboek', async ({ browser }) => {
+  test('PARTIJBLAD: starten, annuleren, afsluiten en Corrigeren — blad, lijsten en logboek', async ({ browser }) => {
     test.setTimeout(240000);
     const ctx = await browser.newContext();
     const cees = await ctx.newPage();
@@ -1520,16 +1518,15 @@ test.describe.serial('Spelvormen', () => {
       expect((await beheerDb.doc(`uitslagen/${p2}`).get()).data()?.type, 'de scorekaart (door de server)').toBe('partij');
       expect(await log(p2), 'één regel in het logboek').toEqual(['partij']);
 
-      // ── 4. De coördinator draait terug, op het tabblad Uitslag ──
+      // ── 4. v6.16.0: de coördinator ziet "Corrigeren" (geen Terugdraaien);
+      //    dat opent Seizoen doorrekenen. Het hele corrigeren: proef CORRIGEREN. ──
       await coord.click('#nav-ladder-btn').catch(() => {});
       await coord.click('#nav-uitslagen-btn');
-      const knop = coord.locator(`button[onclick*="${p2}"]:has-text("Terugdraaien")`);
-      await expect(knop).toBeVisible({ timeout: 20000 });
-      await knop.click();
-      await expect.poll(async () => (await blad(p2))?.status, { timeout: 20000, message: 'teruggedraaid' }).toBe('teruggedraaid');
-      const u4 = ((await ladder()).uitslagen || []).find(u => u.partijId === p2);
-      expect([u4?.teruggedraaid, u4?.teltMee], 'uitslag gemarkeerd (door de server)').toEqual([true, false]);
-      expect(await log(p2), 'en een regel "terugdraaien"').toEqual(['partij', 'terugdraaien']);
+      await expect(coord.locator(`button[onclick*="${p2}"]:has-text("Corrigeren")`)).toBeVisible({ timeout: 20000 });
+      await expect(coord.locator('#uitslagen-list button:has-text("Terugdraaien")'), 'geen Terugdraaien meer').toHaveCount(0);
+      await coord.locator(`button[onclick*="${p2}"]:has-text("Corrigeren")`).click();
+      await expect(coord.locator('#modal-seizoen-doorrekenen')).toHaveClass(/open/, { timeout: 15000 });
+      expect(await log(p2), 'Corrigeren openen verandert niets').toEqual(['partij']);
     } finally {
       await ctx.close();
       await ctxC.close();
@@ -1543,7 +1540,7 @@ test.describe.serial('Spelvormen', () => {
   //  Beheer › Spelers iemand aan en iemand uit, en herstelt daarna de
   //  integriteit. Na elke stap: de ledenlijst, de standen en het logboek.
   // ============================================================
-  test('BEHEER-LEDEN: aanvinken, uitvinken en integriteit herstellen — via de server, met logboek', async ({ page }) => {
+  test('BEHEER-LEDEN: aanvinken, uitvinken, en narekenen meldt een plek zonder lid — via de server, met logboek', async ({ page }) => {
     test.setTimeout(180000);
     page.on('dialog', d => d.accept());
     const uidVan = async naam => (await beheerDb.collection('spelers').where('naam', '==', naam).get()).docs[0].id;
@@ -1574,15 +1571,16 @@ test.describe.serial('Spelvormen', () => {
       expect(await stand(), 'Bram weg, Cees onderaan, 1..2').toEqual({ [anna]: 1, [cees]: 2 });
       expect(await log(), 'één regel "leden" in het logboek').toEqual(['leden']);
 
-      // Integriteit: een wees-stand en een lid zonder stand, dan Herstellen.
+      // v6.16.0: de kaart Ladder-integriteit is weg; het narekenen meldt een
+      // plek zonder lid en een lid zonder plek.
+      await expect(page.locator('#admin-sectie-integriteit'), 'geen kaart Ladder-integriteit').toHaveCount(0);
       await beheerDb.doc(`ladders/${L}/standen/${bram}`).set({ rank: 1, partijen: 0, gewonnen: 0 });
       await beheerDb.doc(`ladders/${L}/standen/${cees}`).delete();
-      await page.click('#admin-sectie-integriteit .card-header');
-      await page.selectOption('#integriteit-ladder-select', L);
-      await page.click('#admin-sectie-integriteit button:has-text("Herstellen")');
-      await expect(page.locator('#integriteit-resultaat')).toContainText('1 wees-stand(en) verwijderd, 1 stand(en) aangemaakt', { timeout: 20000 });
-      expect(await stand(), 'wees weg, Cees weer onderaan').toEqual({ [anna]: 1, [cees]: 2 });
-      expect(await log(), 'en een regel "herstel"').toEqual(['leden', 'herstel']);
+      await page.click('#admin-sectie-narekenen .card-header');
+      await page.click('#admin-sectie-narekenen button:has-text("Nu narekenen")');
+      const regel = page.locator('#narekenen-resultaat div', { hasText: 'Ledenproef' });
+      await expect(regel).toContainText('Bram Speler heeft een plek maar is geen lid', { timeout: 30000 });
+      await expect(regel).toContainText('Cees Speler is lid maar heeft geen plek');
     } finally {
       await beheerDb.recursiveDelete(beheerDb.doc(`ladders/${L}`));
     }
@@ -1697,85 +1695,106 @@ test.describe.serial('Spelvormen', () => {
   }));
 
   // ============================================================
-  //  v6.5.7 (punt B en C) — TERUGZETTEN: EERST ZIEN WIE ER VERSCHUIFT
+  //  v6.16.0 (route stap 3b) — ÉÉN PLEK OM TE CORRIGEREN
   // ------------------------------------------------------------
-  //  Sierk, 5 dec 2026: "wat heb ik aan snapshots als die niet werken". Hij
-  //  zette een snapshot terug die gelijk was aan de stand; er veranderde niets
-  //  en het venster zei alleen "67 spelers worden teruggezet". Nu: tikken op
-  //  Herstel laat eerst zien wat er gebeurt (en "verandert niets"); pas de
-  //  knop Terugzetten zet de stand terug. Met echte klikken.
+  //  Sierk, 9 dec 2026: "3 plekken om de ladder te herstellen … Hoeveel is
+  //  dubbel". Ladder herstellen (snapshots) en Ladder-integriteit zijn weg uit
+  //  Beheer; Data backup alleen voor de beheerder; Seizoen doorrekenen ook
+  //  voor de coördinator.
   // ============================================================
-  test('SNAPSHOT TERUGZETTEN: eerst wie verschuift, "verandert niets", pas de knop zet terug', async ({ page }) => {
+  test('HERSTELPLEKKEN: Beheer zonder snapshots en integriteit, Seizoen doorrekenen ook voor de coördinator', async ({ page }) => {
+    test.setTimeout(120000);
+    await inloggen(page, 'coord');
+    await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+    await page.click('#nav-admin-btn');
+    await expect(page.locator('#page-admin h2:has-text("Ladder herstellen")'), 'geen kaart Ladder herstellen').toHaveCount(0);
+    await expect(page.locator('#admin-sectie-integriteit'), 'geen kaart Ladder-integriteit').toHaveCount(0);
+    await expect(page.locator('#modal-snapshots'), 'geen snapshotvenster').toHaveCount(0);
+    await expect(page.locator('#admin-sectie-backup'), 'Data backup niet voor de coördinator').toBeHidden();
+    await expect(page.locator('#admin-sectie-narekenen')).toBeVisible();
+    await page.click('#admin-sectie-ladders .card-header');
+    const rij = page.locator('#admin-ladders-list .admin-row').first();
+    await expect(rij).toBeVisible({ timeout: 20000 });
+    await rij.locator('button:has-text("Beheren")').click();
+    await expect(page.locator('#ladder-beheren-knoppen button'), 'coördinator: Spelers en Seizoen doorrekenen')
+      .toHaveText(['Spelers', 'Seizoen doorrekenen']);
+    await page.click('#modal-ladder-beheren .btn-ghost:has-text("Sluiten")').catch(() => {});
+  });
+
+  test('HERSTELPLEKKEN: de beheerder ziet Data backup en de volle Beheren-knoppen', async ({ page }) => alsBeheerder(async () => {
+    test.setTimeout(120000);
+    await inloggen(page, 'coord');
+    await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+    await page.click('#nav-admin-btn');
+    await expect(page.locator('#admin-sectie-backup'), 'Data backup voor de beheerder').toBeVisible();
+    await page.click('#admin-sectie-ladders .card-header');
+    const rij = page.locator('#admin-ladders-list .admin-row', { hasText: 'MP' }).first();
+    await expect(rij).toBeVisible({ timeout: 20000 });
+    await rij.locator('button:has-text("Beheren")').click();
+    await expect(page.locator('#ladder-beheren-knoppen button')).toHaveText(['Spelers', 'Instellingen', 'Nieuw seizoen', 'Seizoen doorrekenen']);
+  }));
+
+  // ============================================================
+  //  v6.16.0 — CORRIGEREN VANUIT DE UITSLAG, MET ECHTE KLIKKEN
+  // ------------------------------------------------------------
+  //  Een coördinator (géén beheerder) tikt bij een uitslag op Corrigeren. Het
+  //  venster Seizoen doorrekenen gaat open met die partij gemarkeerd; het
+  //  toernooi in het seizoen staat erin met "telt mee". Hij vinkt het toernooi
+  //  uit, ziet eerst "Bij bevestigen", en pas Bevestigen verandert de stand.
+  // ============================================================
+  test('CORRIGEREN: bij de uitslag, partij gemarkeerd, toernooi uitvinken, eerst Bij bevestigen', async ({ page }) => {
     test.setTimeout(180000);
-    const idVan = async (naam) => (await beheerDb.collection('spelers').where('naam', '==', naam).get()).docs[0]?.id;
-    const coordId = await idVan('Coen Coordinator');
-    const begin = Date.now();
-    // Bewaar mp precies zoals hij is; de andere proeven leunen erop.
-    const standenVoor = (await beheerDb.collection('ladders/mp/standen').get()).docs.map(d => [d.id, d.data()]);
-    const puntenVoor  = (await beheerDb.collection('ladders/mp/punten').get()).docs.map(d => [d.id, d.data()]);
-    const leden = ((await beheerDb.doc('ladders/mp').get()).data()?.spelerIds || []);
-    const naamVan = {};
-    for (const d of (await beheerDb.collection('spelers').get()).docs) naamVan[d.id] = d.data().naam;
-    const spelers = standenVoor.map(([uid, st]) => ({ uid, naam: naamVan[uid] || uid, rank: st.rank || 0,
-      partijen: st.partijen || 0, gewonnen: st.gewonnen || 0, score: null, activiteitVerschuiving: 0 }));
-    const opPlek = spelers.filter(x => leden.includes(x.uid)).sort((a, b) => a.rank - b.rank);
-    expect(opPlek.map(x => x.rank), 'voorwaarde: de plekken van mp lopen 1..N').toEqual(opPlek.map((_, i) => i + 1));
-    const [een, twee] = opPlek;
-    const anders = spelers.map(x => x.uid === een.uid ? { ...x, rank: 2 } : x.uid === twee.uid ? { ...x, rank: 1 } : x);
-    const snapGelijk = await beheerDb.collection('snapshots').add({ label: 'Proef gelijk', ladderId: 'mp', ladderNaam: 'MP',
-      timestamp: Date.now() + 60000, datum: 'proef', spelers, bevatPunten: true });
-    const snapAnders = await beheerDb.collection('snapshots').add({ label: 'Proef anders', ladderId: 'mp', ladderNaam: 'MP',
-      timestamp: Date.now() + 61000, datum: 'proef', spelers: anders, bevatPunten: true });
-    await beheerDb.doc(`spelers/${coordId}`).update({ rol: 'beheerder' });
-    // v6.6.1: een verwerkt-stempel ná "Proef anders": het venster moet die
-    // partij noemen als "wordt ongedaan gemaakt".
-    const stempel = beheerDb.doc('ladders/mp/verwerkt/proef_ongedaan');
-    await stempel.set({ partijId: 'proef_ongedaan', verwerktOp: Date.now() + 61500,
-      changes: [{ winnaar: 'René Proef', verliezer: 'Han Proef' }] });
-    const plekVan = async uid => (await beheerDb.doc(`ladders/mp/standen/${uid}`).get()).data()?.rank;
+    page.on('dialog', d => d.accept());
+    const uidVan = async naam => (await beheerDb.collection('spelers').where('naam', '==', naam).get()).docs[0].id;
+    const anna = await uidVan('Anna Speler'), bram = await uidVan('Bram Speler'), cees = await uidVan('Cees Speler');
+    const L = 'corrigeerproef';
+    const start = Date.now() - 3600000;
+    await beheerDb.doc(`ladders/${L}`).set({ naam: 'Corrigeerproef', spelerIds: [anna, bram, cees], actievePartijen: [], standVersie: 2,
+      seizoen: { naam: 'Proef', start },
+      config: { laagStijg: 4, laagZak: 2, hoogStijg: 1, hoogZak: 1, inactiviteitAan: false, frequentieBonusAan: false, diversiteitsBonusAan: false, zonderPartijenOnderaan: false },
+      uitslagen: [
+        { partijId: 'pc_b', scoreTs: start + 3000, datum: '9-12-2026', baan: 'Proefbaan', spelers: ['Cees Speler', 'Bram Speler'], spelerUids: [cees, bram],
+          matchups: [{ a: 'Cees Speler', b: 'Bram Speler', winnaar: 'Cees Speler' }], matchupUids: [{ a: cees, b: bram, winnaar: cees }] },
+        { partijId: 'pc_a', scoreTs: start + 1000, datum: '9-12-2026', baan: 'Proefbaan', spelers: ['Bram Speler', 'Anna Speler'], spelerUids: [bram, anna],
+          matchups: [{ a: 'Bram Speler', b: 'Anna Speler', winnaar: 'Bram Speler' }], matchupUids: [{ a: bram, b: anna, winnaar: bram }] },
+      ] });
+    await beheerDb.doc(`ladders/${L}/gebeurtenissen/g1`).set({ nr: 1, op: start, soort: 'seizoen',
+      stand: [{ uid: anna, rank: 1, partijen: 0, gewonnen: 0 }, { uid: bram, rank: 2, partijen: 0, gewonnen: 0 }, { uid: cees, rank: 3, partijen: 0, gewonnen: 0 }] });
+    await beheerDb.doc(`ladders/${L}/gebeurtenissen/g2`).set({ nr: 2, op: start + 2000, soort: 'toernooi', toernooiNaam: 'Proefcup',
+      deelnemers: [{ uid: anna, pt: 2, w: 2 }], leden: [anna, bram, cees], regels: { zonderPartijenOnderaan: false } });
+    for (const [uid, r] of [[anna, 1], [bram, 2], [cees, 3]]) await beheerDb.doc(`ladders/${L}/standen/${uid}`).set({ rank: r, partijen: 0, gewonnen: 0 });
+    const stand = async () => Object.fromEntries((await beheerDb.collection(`ladders/${L}/standen`).get()).docs.map(d => [d.id, d.data().rank]));
     try {
-      await inloggen(page, 'coord@MPladder.stb');
+      await inloggen(page, 'coord');
       await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
-      await page.click('#nav-admin-btn');
-      await page.click('button:has-text("Bekijk snapshots")');
-      const venster = page.locator('#modal-snapshots');
-      await expect(venster).toHaveClass(/open/);
-      const rij = (label) => page.locator('#snapshots-list > div', { hasText: label });
-      await expect(rij('Proef gelijk')).toBeVisible({ timeout: 15000 });
-
-      // ── Gelijk aan de stand: "verandert niets", geen knop ──
-      await rij('Proef gelijk').locator('button').click();
-      await expect(page.locator('#snapshot-bevestig')).toBeVisible({ timeout: 15000 });
-      await expect(page.locator('#snapshot-bevestig-tekst')).toContainText('Terugzetten verandert niets');
-      await expect(page.locator('#snapshot-terugzetten-knop'), 'geen knop als er niets verandert').toBeHidden();
-      await expect(page.locator('#snapshots-list')).toBeHidden();
-      await page.click('#snapshot-bevestig button:has-text("Terug")');
-      await expect(page.locator('#snapshots-list')).toBeVisible();
-
-      // ── Anders: eerst zien wie verschuift; tikken alleen verandert niets ──
-      await rij('Proef anders').locator('button').click();
-      await expect(page.locator('#snapshot-bevestig-tekst')).toContainText('Bij bevestigen', { timeout: 15000 });
-      await expect(page.locator('#snapshot-verschuivingen')).toContainText(`${twee.naam}: 2 naar 1`);
-      await expect(page.locator('#snapshot-verschuivingen')).toContainText(`${een.naam}: 1 naar 2`);
-      await expect(page.locator('#snapshot-ongedaan'), 'v6.6.1: de latere partij wordt genoemd').toContainText('René Proef – Han Proef');
-      await expect(page.locator('#snapshot-terugzetten-knop')).toBeVisible();
-      expect([await plekVan(een.uid), await plekVan(twee.uid)], 'na alleen tikken is er niets teruggezet').toEqual([1, 2]);
-
-      // ── Pas de knop zet terug ──
-      await page.click('#snapshot-terugzetten-knop');
-      await expect(venster, 'het venster gaat dicht').not.toHaveClass(/open/, { timeout: 20000 });
-      await expect.poll(async () => [await plekVan(een.uid), await plekVan(twee.uid)],
-        { timeout: 20000, message: 'teruggezet naar de snapshot' }).toEqual([2, 1]);
+      await page.click('#nav-uitslagen-btn');
+      const knop = page.locator('button[onclick*="pc_b"]:has-text("Corrigeren")');
+      await expect(knop).toBeVisible({ timeout: 20000 });
+      await knop.click();
+      await expect(page.locator('#modal-seizoen-doorrekenen')).toHaveClass(/open/, { timeout: 15000 });
+      await expect(page.locator('#sd-titel')).toContainText('Corrigeerproef');
+      const blok = page.locator('[data-sd-partij="pc_b"]');
+      await expect(blok.locator('#sd-focus'), 'de gekozen partij is gemarkeerd').toContainText('DEZE PARTIJ KOOS JE BIJ DE UITSLAG', { timeout: 20000 });
+      await expect(page.locator('[data-sd-partij="pc_a"] #sd-focus'), 'de andere niet').toHaveCount(0);
+      const toernooi = page.locator('[data-sd-gebeurtenis="g2"]');
+      await expect(page.locator('[data-sd-gebeurtenis-rij="g2"]')).toContainText('Toernooi Proefcup');
+      await expect(toernooi, 'het toernooi telt mee').toBeChecked();
+      await page.check('#sd-begin-klopt');
+      await toernooi.uncheck();
+      await page.click('#sd-knop');
+      await expect(page.locator('#sd-gevolg')).toContainText('Bij bevestigen', { timeout: 20000 });
+      expect(await stand(), 'het voorbeeld verandert niets').toEqual({ [anna]: 1, [bram]: 2, [cees]: 3 });
+      await page.click('#sd-knop');
+      await expect(page.locator('#modal-seizoen-doorrekenen')).not.toHaveClass(/open/, { timeout: 20000 });
+      const dg = (await beheerDb.collection(`ladders/${L}/gebeurtenissen`).where('soort', '==', 'doorgerekend').get()).docs.map(d => d.data())[0] || {};
+      expect(dg.uitGebeurtenissen, 'het toernooi staat op "telt niet mee"').toEqual(['g2']);
+      const echt = await stand();
+      expect(Object.fromEntries((dg.stand || []).map(r => [r.uid, r.rank])), 'de stand = wat er werd doorgerekend').toEqual(echt);
+      expect(Object.values(echt).sort().join(','), 'plekken 1..3').toBe('1,2,3');
     } finally {
-      await beheerDb.doc(`spelers/${coordId}`).update({ rol: 'coordinator' });
-      for (const d of (await beheerDb.collection('ladders/mp/standen').get()).docs) await d.ref.delete();
-      for (const [uid, data] of standenVoor) await beheerDb.doc(`ladders/mp/standen/${uid}`).set(data);
-      for (const d of (await beheerDb.collection('ladders/mp/punten').get()).docs) await d.ref.delete();
-      for (const [uid, data] of puntenVoor) await beheerDb.doc(`ladders/mp/punten/${uid}`).set(data);
-      await snapGelijk.delete(); await snapAnders.delete(); await stempel.delete();
-      for (const d of (await beheerDb.collection('snapshots').where('ladderId', '==', 'mp').get()).docs) {
-        if ((d.data().timestamp || 0) >= begin && String(d.data().label).startsWith('Voor herstel')) await d.ref.delete();
-      }
+      await beheerDb.recursiveDelete(beheerDb.doc(`ladders/${L}`));
+      const sn = await beheerDb.collection('snapshots').where('ladderId', '==', L).get();
+      for (const d of sn.docs) await d.ref.delete();
     }
   });
 });
@@ -1980,7 +1999,8 @@ test.describe('Ladders beheren', () => {
     }
   });
 
-  test('LADDERS: een coördinator ziet in Beheren alleen Spelers', async ({ page }) => {
+  // v6.16.0 (route stap 3b): sindsdien ook Seizoen doorrekenen.
+  test('LADDERS: een coördinator ziet in Beheren Spelers en Seizoen doorrekenen', async ({ page }) => {
     await inloggen(page, 'coord@MPladder.stb');
     await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
     await page.click('#nav-admin-btn');
@@ -1988,7 +2008,7 @@ test.describe('Ladders beheren', () => {
     const knopMp = page.locator(`#admin-ladders-list button[onclick="openLadderBeheren('mp')"]`);
     await expect(knopMp).toBeVisible({ timeout: 20000 });
     await knopMp.click();
-    expect(await page.locator('#ladder-beheren-knoppen button').allTextContents()).toEqual(['Spelers']);
+    expect(await page.locator('#ladder-beheren-knoppen button').allTextContents()).toEqual(['Spelers', 'Seizoen doorrekenen']);
   });
 });
 

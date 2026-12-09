@@ -1546,7 +1546,7 @@ test.describe('Toernooi — de hele route', () => {
   //  toernooi: een keer met de ladder pas achteraf gekozen (na de afgesloten
   //  dag), een keer met de ladder vanaf het begin. Beide keren vanaf dezelfde
   //  MP-stand; daarna moet de ladder precies gelijk zijn bijgewerkt, de scores
-  //  ongemoeid, en er moet een snapshot van vlak ervoor staan.
+  //  ongemoeid, en (sinds 6.16.0) het toernooi met zijn uitslag in het logboek.
   // ============================================================
   test('LADDER ACHTERAF: kiezen na de dag en afsluiten werkt als een ladder vanaf het begin', async ({ page }) => {
     test.setTimeout(300000);
@@ -1600,12 +1600,18 @@ test.describe('Toernooi — de hele route', () => {
       await page.click('#modal-toernooi-afsluiten button:has-text("Bevestigen")');
       await expect.poll(async () => (await haalToernooi(naam).catch(() => null))?.status ?? 'weg',
         { timeout: 30000, message: 'het toernooi is afgesloten' }).not.toBe('actief');
-      // Snapshot van VLAK ERVOOR, met de stand van vóór het bijwerken.
+      // v6.5.2 maakte hier een snapshot "Vóór toernooi". v6.16.0 (route stap
+      // 3b): geen snapshot meer; de server zet het toernooi in het logboek, mét
+      // de uitslag, zodat Seizoen doorrekenen hem kan overslaan of opnieuw
+      // doorrekenen.
+      const regels = (await beheerDb.collection('ladders/mp/gebeurtenissen').where('soort', '==', 'toernooi').get()).docs
+        .map(d => d.data()).filter(x => x.toernooiNaam === naam);
+      expect(regels.length, 'één regel "toernooi" in het logboek').toBe(1);
+      expect((regels[0].deelnemers || []).length, 'met de uitslag (Anna, Bram, Cees)').toBe(3);
+      expect(regels[0].deelnemers[0].pt, 'Anna won alles: de meeste punten, als eerste').toBeGreaterThan(regels[0].deelnemers[2].pt);
       const snaps = (await beheerDb.collection('snapshots').where('ladderId', '==', 'mp').get()).docs.map(d => d.data())
-        .filter(x => x.label === `Vóór toernooi: ${naam}`);
-      expect(snaps.length, 'snapshot vóór het bijwerken').toBe(1);
-      const anna = begin.find(x => (snaps[0].spelers || []).some(sp => sp.uid === x.uid && sp.rank === x.rank));
-      expect(!!anna, 'de snapshot heeft de stand van vóór het toernooi').toBe(true);
+        .filter(x => String(x.label || '').includes(naam));
+      expect(snaps.length, 'v6.16.0: geen snapshot meer bij het toernooi').toBe(0);
       return mpStand();
     };
 
