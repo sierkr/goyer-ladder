@@ -3,6 +3,7 @@
 //  Primaire identifier: uid (Firebase Auth uid)
 //  Bron van waarheid:   spelers/{uid} (profiel), standen/{uid} (ranking)
 // ============================================================
+import { tekenPincodeKnop } from './pincode.js';   // v6.18.0
 import { db, auth, IS_TEST, LADDERS_COL, TOERNOOIEN_COL, UITSLAGEN_COL,
   SNAPSHOTS_COL, ARCHIEF_DOC, UITDAGINGEN_DOC, USERS_DOC,
   INVITE_DOC, BANEN_DOC, DEFAULT_STATE, esc, escAttr,
@@ -549,7 +550,7 @@ async function vraagResetWachtwoord(uid, naam) {
   if (_blokkeerInTest('Wachtwoord resetten')) return;
   const bevestig = confirm(
     `Wachtwoord van ${naam} resetten naar ${store.initieelWachtwoord}?\n\n` +
-    `De speler moet bij eerstvolgende inlog een nieuw wachtwoord kiezen en zijn handicap opnieuw instellen.`
+    `De speler moet bij eerstvolgende inlog een nieuw wachtwoord en een nieuwe pincode kiezen en zijn handicap opnieuw instellen.`
   );
   if (!bevestig) return;
 
@@ -680,6 +681,7 @@ async function removePlayer(uid) {
 function renderProfiel() {
   if (!huidigeBruiker) return;
   renderWeergaveKeuze(); // v5.6.0
+  tekenPincodeKnop();    // v6.18.0
 
   // v3.0.0-9c: uid-gebaseerde speler lookup via view-laag
   const uid = huidigeBruiker.uid;

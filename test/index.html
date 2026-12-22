@@ -1426,7 +1426,10 @@
       Inloggen met Google
     </button>
 
-    <div class="form-group">
+    <!-- v6.18.0: naam + pincode is de gewone weg, het wachtwoord de reserve.
+         js/pincode.js (zetInlogStand) kiest wat er zichtbaar is. -->
+    <div id="login-dag" style="display:none;text-align:center;font-size:20px;font-weight:600;margin-bottom:14px"></div>
+    <div class="form-group" id="login-naam-groep">
       <label>Login</label>
       <input type="text" id="login-email" placeholder="voornaam.achternaam" autocomplete="username" inputmode="email">
       <!-- ⚠ v5.44.0: hier stond dat een toernooigast hier zijn inlognaam en
@@ -1444,7 +1447,11 @@
         organisatie hebt gekregen.</span>
       </p>
     </div>
-    <div class="form-group">
+    <div class="form-group" id="login-pin-groep" style="display:none">
+      <label>Pincode</label>
+      <input id="login-pin" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" placeholder="••••••" style="width:100%;letter-spacing:.4em;text-align:center;font-size:20px" onkeydown="if(event.key==='Enter') loginSubmit()">
+    </div>
+    <div class="form-group" id="login-ww-groep">
       <label>Wachtwoord</label>
       <input type="password" id="login-pass" placeholder="••••••" autocomplete="current-password" onkeydown="if(event.key==='Enter') loginSubmit()">
     </div>
@@ -1452,7 +1459,10 @@
          TWEE knoppen met de klasse btn-primary op dit scherm, en een proef die
          op de klasse zocht klikte de verkeerde (de verborgen). -->
     <button id="login-knop" class="btn btn-primary btn-block" onclick="loginSubmit()" style="margin-top:4px">Inloggen →</button>
-    <button onclick="openWachtwoordVergeten()" style="background:none;border:none;color:var(--light);font-size:13px;margin-top:12px;width:100%;cursor:pointer;font-family:'DM Sans',sans-serif">
+    <button id="login-naar-wachtwoord" onclick="naarWachtwoord()" style="display:none;background:none;border:none;color:var(--green);font-size:14px;margin-top:14px;width:100%;cursor:pointer">Inloggen met wachtwoord</button>
+    <button id="login-niet-ik" onclick="ikBenHetNiet()" style="display:none;background:none;border:none;color:var(--mid);font-size:14px;margin-top:12px;width:100%;cursor:pointer"></button>
+    <button id="login-naar-pin" onclick="naarPincode()" style="display:none;background:none;border:none;color:var(--green);font-size:14px;margin-top:14px;width:100%;cursor:pointer">Inloggen met pincode</button>
+    <button id="login-ww-vergeten" onclick="openWachtwoordVergeten()" style="background:none;border:none;color:var(--light);font-size:13px;margin-top:12px;width:100%;cursor:pointer;font-family:'DM Sans',sans-serif">
       Wachtwoord vergeten?
     </button>
     <div class="login-versie" style="text-align:right;margin-top:8px;font-size:11px;color:var(--light);font-family:'DM Mono',monospace">v2.x</div>
@@ -1800,6 +1810,21 @@
     <div class="modal-actions">
       <button class="btn btn-ghost" style="flex:1" onclick="closeModal('modal-wachtwoord-vergeten')">Annuleren</button>
       <button class="btn btn-primary" style="flex:2" onclick="stuurResetEmail()">Verstuur link</button>
+    </div>
+  </div>
+</div>
+
+<!-- v6.18.0: pincode kiezen (Profiel, en één keer na inloggen met wachtwoord) -->
+<div class="modal-overlay" id="modal-pincode">
+  <div class="modal">
+    <h3>Pincode kiezen</h3>
+    <p style="font-size:15px;line-height:1.5;margin:0 0 14px">Kies zes cijfers. Daarmee log je voortaan in. Je wachtwoord blijft ook werken.</p>
+    <div class="form-group"><label>Pincode</label><input id="pincode-1" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" placeholder="••••••" style="width:100%;letter-spacing:.4em;text-align:center;font-size:20px"></div>
+    <div class="form-group"><label>Nog een keer</label><input id="pincode-2" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" placeholder="••••••" style="width:100%;letter-spacing:.4em;text-align:center;font-size:20px" onkeydown="if(event.key==='Enter') slaPincodeOp()"></div>
+    <div id="pincode-fout" style="display:none;color:var(--red);font-size:13px;margin-bottom:10px"></div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" style="flex:1" id="pincode-later" onclick="closeModal('modal-pincode')">Annuleren</button>
+      <button class="btn btn-primary" style="flex:2;justify-content:center" id="pincode-opslaan" onclick="slaPincodeOp()">Opslaan</button>
     </div>
   </div>
 </div>
@@ -2495,6 +2520,7 @@
         </p>
       </div>
       <div class="divider"></div>
+      <button class="btn btn-ghost btn-block" id="profiel-pincode-knop" onclick="openPincodeKiezen()" style="display:none;margin-bottom:10px">Pincode kiezen</button>
       <button class="btn btn-ghost btn-block" onclick="openWachtwoordWijzigen()" style="margin-bottom:10px">🔑 Wachtwoord wijzigen</button>
       <button class="btn btn-ghost btn-block" onclick="uitloggen()" style="color:var(--red);border-color:#f5c6cb">↩ Uitloggen</button>
     </div>

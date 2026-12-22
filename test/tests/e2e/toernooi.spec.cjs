@@ -75,6 +75,11 @@ test.beforeEach(async () => {
 
 const WACHTWOORD = 'test1234';
 const klikInloggen = (page) => page.click('#login-knop');   // v5.38.0: eigen id
+// v6.18.0: het inlogscherm opent op naam + pincode; het wachtwoord zit achter een link.
+const wachtwoordVak = async (page) => {
+  const link = page.locator('#login-naar-wachtwoord');
+  if (await link.isVisible()) await link.click();
+};
 
 // v6.0.0: het toernooi heeft een eigen ingang (…/toernooi/, eigen inlog). Alle
 // toernooiproeven gaan daar binnen; de ladder-app heeft geen toernooischerm meer.
@@ -84,6 +89,7 @@ const inloggen = async (page, login) => {
   await page.goto(TOERNOOI_PAGINA);
   await page.waitForSelector('#login-scherm', { state: 'visible' });
   await page.fill('#login-email', login);
+  await wachtwoordVak(page);
   await page.fill('#login-pass', WACHTWOORD);
   await klikInloggen(page);
   await page.waitForSelector('#login-scherm', { state: 'hidden', timeout: 20000 });
@@ -2081,6 +2087,7 @@ test.describe('Toernooi — de hele route', () => {
       await anna.goto(`${TOERNOOI_PAGINA}?t=${encodeURIComponent(eerste._id)}`);
       await anna.waitForSelector('#login-scherm', { state: 'visible' });
       await anna.fill('#login-email', 'anna@MPladder.stb');
+      await wachtwoordVak(anna);
       await anna.fill('#login-pass', WACHTWOORD);
       await anna.click('#login-knop');
       await anna.waitForSelector('#login-scherm', { state: 'hidden', timeout: 20000 });
@@ -2848,6 +2855,7 @@ test.describe('Toernooi — de hele route', () => {
       await p.goto('/index.html');
       await p.waitForSelector('#login-scherm', { state: 'visible' });
       await p.fill('#login-email', 'anna@MPladder.stb');
+      await wachtwoordVak(p);
       await p.fill('#login-pass', WACHTWOORD);
       await p.click('#login-knop');
       await p.waitForSelector('#login-scherm', { state: 'hidden', timeout: 20000 });
@@ -2865,6 +2873,7 @@ test.describe('Toernooi — de hele route', () => {
 
       // Log in op de toernooipagina als Coen…
       await p.fill('#login-email', 'coord@MPladder.stb');
+      await wachtwoordVak(p);
       await p.fill('#login-pass', WACHTWOORD);
       await p.click('#login-knop');
       await p.waitForSelector('#login-scherm', { state: 'hidden', timeout: 20000 });
@@ -2910,6 +2919,7 @@ test.describe('Toernooi — de hele route', () => {
     await page.goto('/index.html');
     await page.waitForSelector('#login-scherm', { state: 'visible' });
     await page.fill('#login-email', email);
+    await wachtwoordVak(page);
     await page.fill('#login-pass', WACHTWOORD);
     await page.click('#login-knop');
     await page.waitForSelector('#login-scherm', { state: 'hidden', timeout: 20000 });
@@ -2939,6 +2949,7 @@ test.describe('Toernooi — de hele route', () => {
       await p.goto('/index.html');
       await p.waitForSelector('#login-scherm', { state: 'visible' });
       await p.fill('#login-email', 'coord@MPladder.stb');
+      await wachtwoordVak(p);
       await p.fill('#login-pass', WACHTWOORD);
       await klikInloggen(p);
       await p.waitForSelector('#login-scherm', { state: 'hidden', timeout: 20000 });
@@ -2952,6 +2963,7 @@ test.describe('Toernooi — de hele route', () => {
       await p.waitForURL(/\/toernooi\/$/, { timeout: 15000 });
       await expect(p.locator('#login-scherm')).toHaveClass(/actief/, { timeout: 20000 });
       await p.fill('#login-email', 'coord@MPladder.stb');
+      await wachtwoordVak(p);
       await p.fill('#login-pass', WACHTWOORD);
       await klikInloggen(p);
       await p.waitForSelector('#login-scherm', { state: 'hidden', timeout: 20000 });

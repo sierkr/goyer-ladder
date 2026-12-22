@@ -25,11 +25,17 @@ const WACHTWOORD = 'test1234';
 // omvalt nog voordat er iets getest is. btn-primary komt precies een keer
 // voor in het loginscherm.
 const klikInloggen = (page) => page.click('#login-knop');   // v5.38.0: eigen id
+// v6.18.0: het inlogscherm opent op naam + pincode; het wachtwoord zit achter een link.
+const wachtwoordVak = async (page) => {
+  const link = page.locator('#login-naar-wachtwoord');
+  if (await link.isVisible()) await link.click();
+};
 
 const inloggen = async (page, login) => {
   await page.goto('/index.html');
   await page.waitForSelector('#login-scherm', { state: 'visible' });
   await page.fill('#login-email', login);
+  await wachtwoordVak(page);
   await page.fill('#login-pass', WACHTWOORD);
   await klikInloggen(page);
 };
@@ -128,15 +134,17 @@ test.describe('Inloggen en ladderstand', () => {
     await inloggen(page, 'nieuw');
 
     // De verplichte profielflow: handicap en nieuw wachtwoord kiezen.
-    const hcpVeld = page.locator('#eerste-login-hcp, #profiel-hcp, input[type=number]').first();
-    if (await hcpVeld.isVisible().catch(() => false)) {
-      await hcpVeld.fill('18');
-      const wwVelden = page.locator('input[type=password]:visible');
-      const aantal = await wwVelden.count();
-      for (let i = 0; i < aantal; i++) await wwVelden.nth(i).fill('nieuw12345');
-      await page.locator('button:has-text("Opslaan"), button:has-text("Bevestig"), button:has-text("Voltooi")')
-        .first().click();
-    }
+    // v6.18.0: ook zijn eigen pincode. Tot dan vulde deze proef in een
+    // vangnet-lus "wat er zichtbaar is"; dat slaagde ook als het venster bleef staan.
+    const venster = page.locator('#modal-eerste-login');
+    await expect(venster).toBeVisible({ timeout: 25000 });
+    await page.fill('#el-hcp', '18');
+    await page.fill('#el-pass-1', 'nieuw12345'); await page.fill('#el-pass-2', 'nieuw12345');
+    await venster.locator('.btn-primary').click();
+    await expect(page.locator('#el-fout'), 'zonder pincode niet verder').toContainText('zes cijfers');
+    await page.fill('#el-pin-1', '735190'); await page.fill('#el-pin-2', '735190');
+    await venster.locator('.btn-primary').click();
+    await expect(venster, 'het venster gaat dicht').toHaveCount(0, { timeout: 20000 });
 
     await expect(page.locator('#page-ladder')).toHaveClass(/active/, { timeout: 25000 });
     const lijst = page.locator('#ladder-list-mp');
@@ -165,6 +173,7 @@ test.describe('Inloggen en ladderstand', () => {
     await page.goto('/index.html');
     await page.waitForSelector('#login-scherm', { state: 'visible' });
     await page.fill('#login-email', 'anna');
+    await wachtwoordVak(page);
     await page.fill('#login-pass', 'fout-wachtwoord');
     await klikInloggen(page);
     await expect(page.locator('#login-fout')).not.toBeEmpty({ timeout: 15000 });
@@ -911,6 +920,7 @@ test.describe('Beheer', () => {
 
       // Opnieuw inloggen in hetzelfde scherm: weer gewoon beheerder.
       await page.fill('#login-email', 'coord');
+      await wachtwoordVak(page);
       await page.fill('#login-pass', WACHTWOORD);
       await klikInloggen(page);
       await expect(beheer, 'opnieuw inloggen = weer beheerder').toBeVisible({ timeout: 25000 });
@@ -2914,6 +2924,76 @@ test.describe('Kaartcontrole (v6.15.0)', () => {
     } finally {
       await beheerDb.recursiveDelete(beheerDb.doc(`ladders/${L}`));
     }
+  });
+
+  // ============================================================
+  //  v6.18.0 — INLOGGEN MET EEN PINCODE, MET ECHTE KLIKKEN
+  // ============================================================
+  test('PINCODE: kiezen na wachtwoord, daarna Dag Cees met alleen cijfers, en terug naar het wachtwoord', async ({ page }) => {
+    test.setTimeout(180000);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const foto = async (n) => { if (process.env.FOTOMAP) await page.screenshot({ path: `${process.env.FOTOMAP}/${n}.png` }); };
+    const cees = (await beheerDb.collection('spelers').where('naam', '==', 'Cees Speler').get()).docs[0].ref;
+    await cees.update({ pincode: false });
+    const binnen = () => expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+    const uit = async () => { await page.click('#logout-btn'); await expect(page.locator('#login-scherm')).toBeVisible({ timeout: 15000 }); };
+    try {
+      await page.goto('/index.html');
+      await page.waitForSelector('#login-scherm', { state: 'visible' });
+      await expect(page.locator('#login-pin'), 'nieuw toestel: naam en pincode').toBeVisible();
+      await expect(page.locator('#login-email')).toBeVisible();
+      await expect(page.locator('#login-pass')).toBeHidden();
+      await foto('5-nieuw-toestel');
+      await inloggen(page, 'cees');
+      await expect(page.locator('#modal-pincode'), 'na het wachtwoord: kies een pincode').toHaveClass(/open/, { timeout: 25000 });
+      await expect(page.locator('#pincode-later')).toHaveText('Later');
+      await page.fill('#pincode-1', '482913'); await page.fill('#pincode-2', '482914');
+      await page.click('#pincode-opslaan');
+      await expect(page.locator('#pincode-fout')).toContainText('niet gelijk');
+      await page.fill('#pincode-1', '123456'); await page.fill('#pincode-2', '123456');
+      await page.click('#pincode-opslaan');
+      await expect(page.locator('#pincode-fout'), 'de server weigert een makkelijke code').toContainText('te makkelijk', { timeout: 15000 });
+      await page.fill('#pincode-1', '482913'); await page.fill('#pincode-2', '482913');
+      await foto('6-kiezen');
+      await page.click('#pincode-opslaan');
+      await expect(page.locator('#modal-pincode')).not.toHaveClass(/open/, { timeout: 15000 });
+      await uit();
+      await expect(page.locator('#login-dag'), 'het toestel onthoudt de naam').toHaveText('Dag Cees');
+      await expect(page.locator('#login-email')).toBeHidden();
+      await foto('7-dag-cees');
+      await page.fill('#login-pin', '482919'); await klikInloggen(page);
+      await expect(page.locator('#login-fout')).toContainText('klopt niet', { timeout: 15000 });
+      await page.fill('#login-pin', '482913'); await klikInloggen(page);
+      await binnen();
+      await expect(page.locator('#modal-pincode'), 'geen tweede vraag').not.toHaveClass(/open/);
+      await page.click('#nav-uitslagen-btn');
+      await page.click('#uitslag-invullen-knop');
+      await expect(page.locator('#modal-uitslag-invullen'), 'een pincodesessie kan alles wat een speler kan').toHaveClass(/open/);
+      await page.click('#modal-uitslag-invullen .btn-ghost:has-text("Annuleren")');
+      await page.reload();
+      await binnen();
+      await uit();
+      await page.click('#login-naar-wachtwoord');
+      await expect(page.locator('#login-email'), 'de naam staat er al').toHaveValue('cees');
+      await expect(page.locator('#login-pass')).toBeVisible();
+      await page.click('#login-naar-pin');
+      await page.click('#login-niet-ik');
+      await expect(page.locator('#login-email'), 'iemand anders: naam en pincode').toHaveValue('');
+      await page.fill('#login-email', 'cees'); await page.fill('#login-pin', '482913'); await klikInloggen(page);
+      await binnen();
+    } finally {
+      await beheerDb.doc(`pincodes/${cees.id}`).delete();
+      await cees.update({ pincode: true });
+    }
+  });
+
+  test('PINCODE: niet voor de coördinator — geen vraag en geen knop', async ({ page }) => {
+    await inloggen(page, 'coord');
+    await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+    await expect(page.locator('#modal-pincode')).not.toHaveClass(/open/);
+    await page.click('#nav-profiel-btn');
+    await expect(page.locator('#page-profiel')).toHaveClass(/active/);
+    await expect(page.locator('#profiel-pincode-knop')).toBeHidden();
   });
 });
 
