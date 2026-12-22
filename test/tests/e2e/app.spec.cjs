@@ -2371,8 +2371,10 @@ test.describe('Banen (v6.13.0)', () => {
       await speler.click('#nav-partij-btn');
       await speler.selectOption('#baan-select', 'Handmatig invoeren');
       await expect(speler.locator('#baan-naam-nieuw')).toBeVisible({ timeout: 10000 });
-      await speler.fill('#baan-naam-nieuw', NAAM);
+      // Eerst wachten tot de app de cursor op hole 1 heeft gezet (na 0,1 s): begint
+      // het intikken eerder, dan springt de cursor er tussendoor weg.
       await expect(speler.locator('#mpar-1'), 'de app zet zelf de cursor klaar').toBeFocused();
+      await speler.fill('#baan-naam-nieuw', NAAM);
       for (let i = 1; i <= 9; i++) { await speler.fill(`#mpar-${i}`, '4'); await speler.fill(`#msi-${i}`, String(i)); }
       await speler.click('#baan-handmatig button:has-text("Baan opslaan voor iedereen")');
       await expect.poll(lijst, { timeout: 20000, message: 'de baan staat in de lijst, de andere ook' }).toEqual([...voor, NAAM]);
