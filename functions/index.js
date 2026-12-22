@@ -1296,9 +1296,11 @@ async function getInitieelWachtwoord(isTest) {
 //  een trage afdruk (scrypt): een miljoen codes is anders zo doorgerekend.
 //  Op het profiel staat alleen `pincode: true/false`, voor de schermen.
 //
-//  Niet voor de coördinator, de beheerder en de toernooileider: zes cijfers
-//  zijn te licht voor wie alles kan wijzigen. Dat wordt bij het kiezen én bij
-//  elke inlog gekeken, in beide databases.
+//  Sinds v6.19.1 voor iedereen (Sierk: "Iedereen een pincode aub"), met een
+//  strenger slot voor de coördinator, de beheerder en de toernooileider: na
+//  vijf foute codes vervalt hun pincode, zonder kwartier. Anders kan iemand dag
+//  na dag blijven proberen op een account dat alles mag. De rol wordt bij elke
+//  inlog gekeken, in beide databases.
 //
 //  De sessie die hieruit komt is een GEWONE sessie, zonder `viaPin`: die
 //  stempel hoort bij de gedeelde toernooi-pincode en sluit de ladder af.
@@ -1332,9 +1334,10 @@ async function _profielenVan(uid) {
     throw e;
   })));
 }
-async function _magPincode(uid) {
-  const profielen = await _profielenVan(uid);
-  return profielen.some(p => p.exists) && !profielen.some(p => p.exists && _isLeiding((p.data() || {}).rol));
+/** null zonder profiel; anders of het strenge slot geldt. */
+async function _pincodeSlot(uid) {
+  const profielen = (await _profielenVan(uid)).filter(p => p.exists);
+  return profielen.length ? { streng: profielen.some(p => _isLeiding((p.data() || {}).rol)) } : null;
 }
 async function _bewaarPincode(uid, pin) {
   const zout = crypto.randomBytes(16).toString('hex');
@@ -1357,7 +1360,7 @@ exports.zetPincode = onCall({ region: 'europe-west1' }, async (request) => {
   const uid = request.auth?.uid;
   if (!uid) throw new HttpsError('unauthenticated', 'Je moet ingelogd zijn.');
   _eisPincode(request.data?.pin);
-  if (!(await _magPincode(uid))) throw new HttpsError('permission-denied', 'Voor dit account is er geen pincode. Log in met je wachtwoord.');
+  if (!(await _pincodeSlot(uid))) throw new HttpsError('permission-denied', 'Dit account heeft geen profiel. Vraag de beheerder.');
   await _bewaarPincode(uid, request.data.pin);
   return { success: true };
 });
@@ -1382,19 +1385,28 @@ exports.wisselPincode = onCall({ region: 'europe-west1' }, async (request) => {
   // je IN een transactie gooit, draait ook de teller terug.)
   const nu = Date.now();
   const ref = _pincodeRef(uid);
+  const slot = await _pincodeSlot(uid);
+  if (!slot) { await _pincodeAfdruk(pin, 'niemand'); throw klopNiet(); }
+  const vervallen = async () => {
+    await _wisPincode(uid);
+    return new HttpsError('resource-exhausted', 'Te vaak een verkeerde pincode: hij is vervallen. Log in met je wachtwoord en kies een nieuwe.');
+  };
   const st = await fsVoor(false).runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     if (!snap.exists) return null;
     const d = snap.data() || {};
-    const fouten = nu - (d.laatsteFout || 0) < PINCODE_SLOT_MS ? (d.fouten || 0) : 0;
+    const fouten = slot.streng || nu - (d.laatsteFout || 0) < PINCODE_SLOT_MS ? (d.fouten || 0) : 0;
     if (fouten >= PINCODE_MAX_FOUT) return { slot: true };
     tx.update(ref, { fouten: fouten + 1, laatsteFout: nu });
-    return d;
+    return { ...d, poging: fouten + 1 };
   });
+  if (st?.slot && slot.streng) throw await vervallen();
   if (st?.slot) throw new HttpsError('resource-exhausted', 'Te vaak een verkeerde pincode. Probeer het over 15 minuten opnieuw, of log in met je wachtwoord.');
   const afdruk = await _pincodeAfdruk(pin, st ? st.zout : 'niemand');
-  if (!st || !crypto.timingSafeEqual(Buffer.from(afdruk), Buffer.from(st.afdruk))) throw klopNiet();
-  if (!(await _magPincode(uid))) throw klopNiet();
+  if (!st || !crypto.timingSafeEqual(Buffer.from(afdruk), Buffer.from(st.afdruk))) {
+    if (st && slot.streng && st.poging >= PINCODE_MAX_FOUT) throw await vervallen();
+    throw klopNiet();
+  }
   await ref.update({ fouten: 0, laatsteFout: 0 });
   try { return { customToken: await getAuth().createCustomToken(uid) }; }
   catch (e) {
@@ -1530,7 +1542,7 @@ exports.voltooiEersteLogin = onCall(
       // Stap 4: Auth-wachtwoord zetten (Admin SDK — geen recentheidseis)
       await getAuth().updateUser(auth.uid, { password: nieuwWachtwoord });
 
-      if (pincode !== null && await _magPincode(auth.uid)) await _bewaarPincode(auth.uid, pincode);   // v6.18.0
+      if (pincode !== null && await _pincodeSlot(auth.uid)) await _bewaarPincode(auth.uid, pincode);   // v6.18.0
 
       // Stap 5: profiel bijwerken — hcp + eersteLogin:false
       await spelerRef.update({ hcp, eersteLogin: false });

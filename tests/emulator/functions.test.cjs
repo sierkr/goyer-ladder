@@ -1759,7 +1759,7 @@ async function main() {
     R.check('v6.18.0 pincode: kiezen zonder inlog mag niet', (await probeer(() => roepAan('zetPincode', { pin: '482913' }, null)))?.fout, 'UNAUTHENTICATED');
     R.check('v6.18.0 pincode: te makkelijk geweigerd', (await probeer(() => roepAan('zetPincode', { pin: '123456' }, tokenPiet)))?.fout, 'INVALID_ARGUMENT');
     R.check('v6.18.0 pincode: vijf cijfers geweigerd', (await probeer(() => roepAan('zetPincode', { pin: '48291' }, tokenPiet)))?.fout, 'INVALID_ARGUMENT');
-    R.check('v6.18.0 pincode: niet voor de beheerder', (await probeer(() => roepAan('zetPincode', { pin: '482913' }, tokenBeh)))?.fout, 'PERMISSION_DENIED');
+    R.check('v6.19.1 pincode: ook de beheerder kan er een kiezen', (await probeer(() => roepAan('zetPincode', { pin: '482913' }, tokenBeh)))?.success, true);
     R.check('v6.18.0 pincode: kiezen lukt', (await roepAan('zetPincode', { pin: '482913' }, tokenPiet))?.success, true);
     R.check('v6.18.0 pincode: op het profiel alleen dat hij er is', await vlag(), true);
     R.check('v6.18.0 pincode: de code staat nergens leesbaar', JSON.stringify([await blad(), (await db.doc(`spelers/${PIET}`).get()).data()]).includes('482913'), false);
@@ -1781,7 +1781,21 @@ async function main() {
     R.check('v6.18.0 slot: na een kwartier weer open', !!(await inlog('482913'))?.customToken, true);
 
     await db.doc(`spelers/${PIET}`).update({ rol: 'coordinator' });
-    R.check('v6.18.0 pincode: wie coördinator wordt, komt er niet meer mee binnen', (await inlog('482913'))?.fout, 'PERMISSION_DENIED');
+    R.check('v6.19.1 pincode: wie coördinator wordt, houdt zijn pincode', !!(await inlog('482913'))?.customToken, true);
+    for (const rol of ['coordinator', 'toernooileider', 'beheerder']) {
+      await db.doc(`spelers/${PIET}`).update({ rol });
+      await roepAan('zetPincode', { pin: '482913' }, tokenPiet);
+      for (let i = 0; i < 4; i++) await inlog('111112');
+      await db.doc(`pincodes/${PIET}`).update({ laatsteFout: Date.now() - 86400000 });
+      const vijfde = await inlog('111112');
+      R.check(`v6.19.1 streng slot (${rol}): de vijfde fout, ook een dag later → vervallen`, [vijfde?.fout, /vervallen/.test(vijfde?.bericht || ''), await blad(), await vlag()], ['RESOURCE_EXHAUSTED', true, undefined, false]);
+      R.check(`v6.19.1 streng slot (${rol}): de goede code werkt niet meer`, (await inlog('482913'))?.fout, 'PERMISSION_DENIED');
+    }
+    await roepAan('zetPincode', { pin: '482913' }, tokenPiet);
+    await inlog('111112'); await inlog('482913');
+    R.check('v6.19.1 streng slot: een goede inlog zet de teller op nul', (await blad())?.fouten, 0);
+    const veel = await Promise.all(Array.from({ length: 12 }, () => inlog('111112')));
+    R.check('v6.19.1 streng slot: twaalf tegelijk → vervallen, geen enkele binnen', [veel.some(x => x.customToken), await blad()], [false, undefined]);
     await db.doc(`spelers/${PIET}`).update({ rol: 'speler' });
 
     await roepAan('resetSpelerWachtwoord', { targetUid: PIET }, tokenBeh);

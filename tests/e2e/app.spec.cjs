@@ -2998,13 +2998,27 @@ test.describe('Kaartcontrole (v6.15.0)', () => {
     }
   });
 
-  test('PINCODE: niet voor de coördinator — geen vraag en geen knop', async ({ page }) => {
-    await inloggen(page, 'coord');
-    await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
-    await expect(page.locator('#modal-pincode')).not.toHaveClass(/open/);
-    await page.click('#nav-profiel-btn');
-    await expect(page.locator('#page-profiel')).toHaveClass(/active/);
-    await expect(page.locator('#profiel-pincode-knop')).toBeHidden();
+  test('PINCODE: ook voor de coördinator — kiezen in Profiel en ermee in Beheer', async ({ page }) => {
+    test.setTimeout(120000);
+    const coen = (await beheerDb.collection('spelers').where('naam', '==', 'Coen Coordinator').get()).docs[0].ref;
+    try {
+      await inloggen(page, 'coord');
+      await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+      await page.click('#nav-profiel-btn');
+      await page.click('#profiel-pincode-knop');
+      await page.fill('#pincode-1', '482913'); await page.fill('#pincode-2', '482913');
+      await page.click('#pincode-opslaan');
+      await expect(page.locator('#modal-pincode')).not.toHaveClass(/open/, { timeout: 15000 });
+      await page.click('#logout-btn');
+      await expect(page.locator('#login-dag')).toHaveText('Dag Coen');
+      await page.fill('#login-pin', '482913'); await klikInloggen(page);
+      await expect(page.locator('#login-scherm')).toBeHidden({ timeout: 25000 });
+      await page.click('#nav-admin-btn');
+      await expect(page.locator('#page-admin')).toHaveClass(/active/);
+    } finally {
+      await beheerDb.doc(`pincodes/${coen.id}`).delete();
+      await coen.update({ pincode: true });
+    }
   });
 });
 
