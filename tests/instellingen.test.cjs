@@ -20,7 +20,7 @@ const K = laadInstellingenKern();
 module.exports = (async () => {
   console.log('\n══ ÉÉN BRON: FORMULIER, NAMEN EN SERVER ══\n');
   const velden = K.formulierVelden.slice().sort();
-  check('het formulier heeft 21 instellingen', velden.length, 21);
+  check('het formulier heeft 22 instellingen', velden.length, 22);
   check('elk veld uit het formulier kent de server', velden.filter(v => !K.INSTELLING_TYPES[v]), []);
   check('de server kent geen veld dat het formulier niet heeft', Object.keys(K.INSTELLING_TYPES).filter(v => !velden.includes(v)), []);
   check('elk veld heeft een naam in het venster', velden.filter(v => !K.INSTELLING_NAMEN[v]), []);

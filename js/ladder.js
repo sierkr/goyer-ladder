@@ -913,35 +913,19 @@ export { renderLadder, toggleLadderKaart, renderLadderRij, getLadderSpelersWeerg
 // ============================================================
 //  DEEL ALS AFBEELDING — WhatsApp stijl
 // ============================================================
-async function deelLadderAlsAfbeelding(ladderId) {
-  try {
-  const ladder = alleLadders.find(l => l.id === ladderId);
-  const spelers = getLadderSpelersWeergave(ladderId);
-  if (spelers.length === 0) { toast('Geen spelers om te delen'); return; }
-  // v5.3.1: nooit een afbeelding delen van een stand die nog niet geladen is.
-  if (!ladderStandenGeladen(ladderId)) { toast('Ladderstand is nog aan het laden — probeer zo opnieuw'); return; }
-
-  const naam = ladder?.naam || 'Ladder';
-  const datum = new Date().toLocaleDateString('nl-NL', { day: 'numeric', month: 'short' });
-
-  // Canvas instellingen
+// v6.19.0: het tekenen zelf. ⚠ LETTERLIJK gelijk aan functions/avondbericht.js
+// (het avondbericht tekent dezelfde afbeelding); rekentest "Avondbericht".
+function tekenLadderstand(maakCanvas, naam, datum, spelers) {
   const colW = 190;          // ~2/3 van 280
   const rowH = 20;           // compact
   const headerH = 46;
   const padding = 8;
   const helft = Math.ceil(spelers.length / 2);
-  const rows = helft;
   const canvasW = colW * 2 + padding * 3;
-  const canvasH = headerH + rows * rowH + padding;
-
-  const canvas = document.createElement('canvas');
-  canvas.width = canvasW * 2; // retina
-  canvas.height = canvasH * 2;
-  canvas.style.width = canvasW + 'px';
-  canvas.style.height = canvasH + 'px';
-
+  const canvasH = headerH + helft * rowH + padding;
+  const canvas = maakCanvas(canvasW * 2, canvasH * 2);   // dubbel: scherp op een telefoon
   const ctx = canvas.getContext('2d');
-  ctx.scale(2, 2); // retina
+  ctx.scale(2, 2);
 
   // Achtergrond geel
   ctx.fillStyle = '#FFE600';
@@ -985,7 +969,7 @@ async function deelLadderAlsAfbeelding(ladderId) {
       ctx.fillStyle = '#000';
       ctx.font = 'bold 13px Arial';
       ctx.textAlign = 'right';
-      ctx.fillText(String(s._weergaveRang ?? s.rank), xOffset + 28, y + rowH - 5);
+      ctx.fillText(String(s.rank), xOffset + 28, y + rowH - 5);
 
       // Naam
       ctx.font = '13px Arial';
@@ -1004,6 +988,25 @@ async function deelLadderAlsAfbeelding(ladderId) {
 
   renderKolom(0, padding);
   renderKolom(helft, canvasW / 2 + padding / 2);
+  return canvas;
+}
+
+async function deelLadderAlsAfbeelding(ladderId) {
+  try {
+  const ladder = alleLadders.find(l => l.id === ladderId);
+  const spelers = getLadderSpelersWeergave(ladderId);
+  if (spelers.length === 0) { toast('Geen spelers om te delen'); return; }
+  // v5.3.1: nooit een afbeelding delen van een stand die nog niet geladen is.
+  if (!ladderStandenGeladen(ladderId)) { toast('Ladderstand is nog aan het laden — probeer zo opnieuw'); return; }
+
+  const naam = ladder?.naam || 'Ladder';
+  const datum = new Date().toLocaleDateString('nl-NL', { day: 'numeric', month: 'short' });
+
+  const canvas = tekenLadderstand((w, h) => {
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    return c;
+  }, naam, datum, spelers);
 
   // Exporteren
   canvas.toBlob(async blob => {

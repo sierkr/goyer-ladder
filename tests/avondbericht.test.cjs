@@ -1,0 +1,58 @@
+// ============================================================
+//  Avondbericht — v6.19.0 (Sierk, 22 dec 2026)
+// ============================================================
+//  De foto wordt op de server getekend en moet dezelfde zijn als "Deel als
+//  afbeelding" in de app; het verhaaltje mag alleen feiten bevatten. Het
+//  versturen en onthouden: tests/emulator/functions.test.cjs.
+// ============================================================
+const fs = require('fs');
+const path = require('path');
+const { maakChecker } = require('./harnas.cjs');
+const { staat, check } = maakChecker();
+const wortel = path.join(__dirname, '..');
+const lees = (f) => fs.readFileSync(path.join(wortel, f), 'utf8');
+const knip = (bron, naam) => (bron.match(new RegExp(`^function ${naam}\\([\\s\\S]*?\\n\\}`, 'm')) || [null])[0];
+
+console.log('\n══ AVONDBERICHT (v6.19.0) ══\n');
+const srv = lees('functions/avondbericht.js'), ladder = lees('js/ladder.js'), partij = lees('js/partij.js'), idx = lees('functions/index.js');
+check('de foto: app en server tekenen letterlijk hetzelfde', [!!knip(srv, 'tekenLadderstand'), knip(srv, 'tekenLadderstand') === knip(ladder, 'tekenLadderstand')], [true, true]);
+for (const f of ['splitsNaam', 'kortNaam'])
+  check(`korte namen: ${f} is letterlijk gelijk`, [!!knip(srv, f), knip(srv, f) === knip(partij, f)], [true, true]);
+
+const A = require('../functions/avondbericht.js');
+check('standaard: alleen de MP-ladder', [A.avondberichtAan('mp', {}), A.avondberichtAan('x', {}), A.avondberichtAan('mp', { avondbericht: false }), A.avondberichtAan('x', { avondbericht: true })], [true, false, false, true]);
+
+const namen = { a: 'Anna Speler', b: 'Bob Visser', c: 'Jan Smit', d: 'Jan Bakker' };
+const stand = [{ uid: 'a', rank: 1 }, { uid: 'b', rank: 2 }, { uid: 'c', rank: 3 }, { uid: 'd', rank: 4 }];
+const voor = [{ uid: 'b', rank: 1 }, { uid: 'c', rank: 2 }, { uid: 'a', rank: 3 }, { uid: 'd', rank: 4 }];
+const P = (id, w, l, score, extra = {}) => ({ partijId: id, scoreTs: 1000, spelerUids: [w, l],
+  matchups: [{ a: namen[w], b: namen[l], winnaar: namen[w], score }], matchupUids: [{ a: w, b: l, winnaar: w }], ...extra });
+const f = A.maakFeiten([P('1', 'a', 'b', '3&2'), P('2', 'c', 'd', '2 up')], stand, voor, namen);
+check('feiten: uitslagen in woorden, twee Jannen met een letter', f.regels, ['Anna won van Bob met 3&2', 'Jan S won van Jan B met 2 up']);
+check('feiten: alleen wie steeg krijgt een plek', f.gestegen, [{ naam: 'Anna', van: 3, naar: 1 }]);
+const vraag = A.maakVraag(f);
+check('de vraag noemt geen achternamen en geen dalers', [/Speler|Visser|Smit|Bakker/.test(vraag), /Bob: van plek/.test(vraag)], [false, false]);
+const goed = 'Anna won van Bob met 3&2 en klom van plek 3 naar plek 1. Jan S won van Jan B met 2 up.';
+const keur = (t) => A.keurTekst(t, f);
+check('keuring: goede tekst', keur(goed), null);
+check('keuring: een vraag', keur(goed + ' Wie volgt?'), 'een vraag');
+check('keuring: hij of zij', keur(goed + ' Hij speelde sterk.'), 'hij of zij');
+check('keuring: verzonnen score', keur(goed + ' Bijna 5&4.'), 'een score die niet bestaat');
+check('keuring: verzonnen plek', keur(goed + ' Bob staat op plek 2.'), 'een plek die niet klopt');
+check('keuring: uitslag vergeten', keur('Anna won van Bob met 3&2.'), 'een uitslag ontbreekt');
+check('keuring: te lang', keur(goed + ' x'.repeat(500)), 'te lang');
+check('keuring: opmaak zou het kopieerblok breken', keur(goed + ' <b>'), 'opmaak');
+check('terugval: de lijst komt zelf door de lengtegrens', A.gewoneLijst({ regels: Array(60).fill('Anna won van Bob met 3&2') }).length <= 900, true);
+
+const nu = 100 * 86400000, u = (id, ts, x = {}) => ({ partijId: id, scoreTs: ts, ...x });
+const ids = (l, v) => A.nieuweUitslagen(l, v, nu).map(x => x.partijId);
+const lijst = [u('oud', nu - 3 * 86400000), u('later', nu - 3 * 86400000, { toegevoegdOp: nu - 1000 }), u('nieuw', nu - 5000),
+  u('niet', nu - 4000, { teltMee: false }), u('terug', nu - 3000, { teruggedraaid: true })];
+check('eerste keer: alleen het laatste etmaal, ook wat later is ingevuld', ids(lijst, null), ['later', 'nieuw']);
+check('daarna: alles wat nog niet gemeld is', ids(lijst, { gemeld: ['oud', 'later'] }), ['nieuw']);
+
+const blok = idx.slice(idx.indexOf('exports.avondbericht = onSchedule('), idx.indexOf('exports.verwerkActiviteitPeriodiek'));
+check('elke avond 21:30 Nederlandse tijd, alleen de echte ladders', [/every day 21:30/.test(blok), /Europe\/Amsterdam/.test(blok), /fsVoor\(false\)/.test(blok)], [true, true, true]);
+check('een fout noemt nooit het adres met de sleutel', /catch \(_\) \{ throw new Error\('Telegram niet bereikbaar'\)/.test(srv), true);
+check('de letters en hun licentie gaan mee', ['LiberationSans-Regular.ttf', 'LiberationSans-Bold.ttf', 'LICENTIE.txt'].filter(x => !fs.existsSync(path.join(wortel, 'functions/lettertype', x))), []);
+module.exports = staat;
