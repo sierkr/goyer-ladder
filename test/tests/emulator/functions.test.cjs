@@ -1993,6 +1993,41 @@ async function main() {
     R.check('v6.14.0 J: zonder code', (await roepAan('controleerUitnodiging', { ladderId: 'mp' }))?.geldig, false);
   }
 
+  // ══ v6.19.0: het avondbericht (zonder internet: Claude en Telegram nagespeeld) ══
+  {
+    const { avondberichtVoorLadder } = require('../../functions/avondbericht.js');
+    await zetLadderKlaar();
+    const nu = Date.now(), post = [];
+    let antwoord = 'Bram won van Anna met 3&2 en klom van plek 2 naar plek 1.', vragen = 0, stuk = false;
+    const draai = (t = nu) => avondberichtVoorLadder({ fs: db, ladderId: 'mp', nu: t,
+      vraagClaude: async () => { vragen++; if (antwoord === null) throw new Error('weg'); return antwoord; },
+      stuurTelegram: async (foto, tekst) => { if (stuk) throw new Error('Telegram niet bereikbaar'); post.push({ foto, tekst }); } });
+    const uitslag = (id, ts) => ({ partijId: id, scoreTs: ts, teltMee: true, spelerUids: [SPELER_A, SPELER_B],
+      matchups: [{ a: 'Anna', b: 'Bram', winnaar: 'Bram', score: '3&2' }], matchupUids: [{ a: SPELER_A, b: SPELER_B, winnaar: SPELER_B }] });
+    R.check('v6.19.0 avond: geen uitslagen → geen bericht', [await draai(), post.length], [null, 0]);
+    const lref = db.doc('ladders/mp');
+    await lref.collection('gebeurtenissen').add({ nr: 1, op: nu - 7200000, soort: 'x', stand: [{ uid: SPELER_A, rank: 1 }, { uid: SPELER_B, rank: 2 }, { uid: SPELER_C, rank: 3 }] });
+    await lref.collection('gebeurtenissen').add({ nr: 2, op: nu - 3600000, soort: 'partij', stand: [{ uid: SPELER_B, rank: 1 }, { uid: SPELER_A, rank: 2 }, { uid: SPELER_C, rank: 3 }] });
+    await db.doc(`ladders/mp/standen/${SPELER_A}`).update({ rank: 2 });
+    await db.doc(`ladders/mp/standen/${SPELER_B}`).update({ rank: 1 });
+    await lref.update({ uitslagen: [uitslag('oud', nu - 5 * 86400000), uitslag('n1', nu - 3600000)] });
+    stuk = true;
+    await draai().then(() => 0, () => 0);
+    R.check('v6.19.0 avond: versturen mislukt → niets onthouden, morgen opnieuw', (await db.doc('avondberichten/mp').get()).exists, false);
+    stuk = false;
+    R.check('v6.19.0 avond: één bericht met de tekst van Claude', [await draai(), post.length], [{ uitslagen: 1, bron: 'claude' }, 1]);
+    R.check('v6.19.0 avond: een echte foto en één kopieerblok', [post[0]?.foto?.subarray(1, 4).toString(), /^<pre>⛳ \*Ladder MP, [^*]+\*\n\nBram won van Anna met 3&amp;2 .*<\/pre>$/s.test(post[0]?.tekst || '')], ['PNG', true]);
+    R.check('v6.19.0 avond: dezelfde uitslag komt niet nog eens', [await draai(nu + 86400000), post.length], [null, 1]);
+    await lref.update({ uitslagen: [uitslag('oud', nu - 5 * 86400000), uitslag('n1', nu - 3600000), { ...uitslag('laat', nu - 9 * 86400000), toegevoegdOp: nu + 1000 }] });
+    antwoord = 'Bram staat nu op plek 7, wie durft?'; vragen = 0;
+    R.check('v6.19.0 avond: later ingevuld gaat mee; onjuiste tekst → twee pogingen, dan de lijst',
+      [await draai(nu + 86400000), vragen, /\n\nBram won van Anna met 3&amp;2<\/pre>$/.test(post[1]?.tekst || '')], [{ uitslagen: 1, bron: 'lijst' }, 2, true]);
+    await lref.update({ uitslagen: [uitslag('n4', nu)], 'config.avondbericht': false });
+    R.check('v6.19.0 avond: uitgezet bij Instellingen → niets', [await draai(nu + 86400000), post.length], [null, 2]);
+    const lijstTekst = post.map(x => x.tekst).join('');
+    R.check('v6.19.0 avond: past onder een Telegram-foto', post.every(x => x.tekst.length <= 1024) && !lijstTekst.includes('undefined'), true);
+  }
+
   return toonRapport(R);
 }
 

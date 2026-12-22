@@ -88,6 +88,8 @@ function _vulInstellingenFormulier(ladder, cfg) {
   };
 
   document.getElementById('cfg-icoon-aan').checked = cfg.icoonAan ?? true;
+  // v6.19.0: standaard alleen de MP-ladder (avondberichtAan op de server).
+  document.getElementById('cfg-avondbericht').checked = cfg.avondbericht ?? ladder.id === 'mp';
   // v6.2.0
   document.getElementById('cfg-zonder-partijen-onderaan').checked = cfg.zonderPartijenOnderaan === true;
 
@@ -227,6 +229,7 @@ const INSTELLING_NAMEN = {
   diversiteitsBonusDrempel: 'Diversiteitsbonus vanaf (tegenstanders)',
   diversiteitsBonusPlekken: 'Diversiteitsbonus (plekken)',
   icoonAan: 'Activiteitsicoontjes',
+  avondbericht: 'Avondbericht',
   spelvormenZichtbaar: 'Spelvormen zichtbaar',
   spelvormenMee: 'Spelvormen tellen mee',
 };
@@ -305,6 +308,7 @@ function leesInstellingenFormulier() {
     diversiteitsBonusDrempel: parseInt(document.getElementById('cfg-diversiteit-drempel').value) || 6,
     diversiteitsBonusPlekken: parseInt(document.getElementById('cfg-diversiteit-plekken').value) || 2,
     icoonAan: document.getElementById('cfg-icoon-aan').checked,
+    avondbericht: document.getElementById('cfg-avondbericht').checked,   // v6.19.0
     zonderPartijenOnderaan: document.getElementById('cfg-zonder-partijen-onderaan').checked,   // v6.2.0
     spelvormenMee,
     spelvormenZichtbaar,   // v5.51.0

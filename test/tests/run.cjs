@@ -27,6 +27,7 @@ const suites = [
   ['Partij via de server',       './partij-server.test.cjs'],   // v6.7.0
   ['Uitslag invullen',           './uitslag-invullen.test.cjs'], // v6.17.0
   ['Inloggen met pincode',       './pincode.test.cjs'],          // v6.18.0
+  ['Avondbericht',               './avondbericht.test.cjs'],      // v6.19.0
 ];
 
 let totOk = 0, totFout = 0;

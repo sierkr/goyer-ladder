@@ -30,6 +30,9 @@ const QRCode = require('qrcode');
 initializeApp();
 
 const anthropicKey = defineSecret('ANTHROPIC_API_KEY');
+// v6.19.0: 'bottoken|chatnummer' van de eigen bot van het avondbericht
+// (telegram-instellen.sh in de app-map zet hem).
+const telegramSleutel = defineSecret('LADDER_TELEGRAM');
 
 // ============================================================
 //  WATCH-LOGIN — v5.0.0  (vervangt de onveilige PIN-opzet)
@@ -3770,6 +3773,24 @@ exports.narekenenNu = onCall(
 //  zakt daardoor netjes tot zijn ingestelde maximum en niet verder; speelt hij
 //  weer, dan klimt hij in één keer terug.
 // ============================================================
+// v6.19.0: het avondbericht (functions/avondbericht.js). Alleen de echte
+// ladders: de testomgeving stuurt niets.
+exports.avondbericht = onSchedule(
+  { region: 'europe-west1', schedule: 'every day 21:30', timeZone: 'Europe/Amsterdam', timeoutSeconds: 300, memory: '512MiB',
+    secrets: [anthropicKey, telegramSleutel] },
+  async () => {
+    const { avondberichtVoorLadder, telegramMet, claudeMet } = require('./avondbericht.js');
+    const fs = fsVoor(false);
+    const stuurTelegram = telegramMet(telegramSleutel.value()), vraagClaude = claudeMet(anthropicKey.value());
+    for (const d of (await fs.collection('ladders').get()).docs) {
+      try {
+        const r = await avondberichtVoorLadder({ fs, ladderId: d.id, nu: Date.now(), vraagClaude, stuurTelegram });
+        console.log('avondbericht', d.id, r ? `${r.uitslagen} uitslag(en), tekst: ${r.bron}` : 'niets te melden');
+      } catch (e) { console.error('avondbericht mislukt voor', d.id, e?.message); }
+    }
+  }
+);
+
 exports.verwerkActiviteitPeriodiek = onSchedule(
   { region: 'europe-west1', schedule: 'every monday 04:00', timeZone: 'Europe/Amsterdam' },
   async () => {
@@ -4091,6 +4112,7 @@ const INSTELLING_TYPES = {
   frequentieBonusAan: 'janee', frequentieBonusPartijen: 'getal', frequentieBonusPlekken: 'getal',
   diversiteitsBonusAan: 'janee', diversiteitsBonusDrempel: 'getal', diversiteitsBonusPlekken: 'getal',
   icoonAan: 'janee', zonderPartijenOnderaan: 'janee',
+  avondbericht: 'janee',   // v6.19.0
   activiteitPeriode: ['maand', 'week'],
   spelvormenZichtbaar: 'spelvormen', spelvormenMee: 'spelvormen',
 };
