@@ -180,16 +180,16 @@ exports.wisselWatchPin = onCall(
 
     // Transactie: foutteller checken/bijwerken én PIN verbruiken in één keer,
     // zodat twee gelijktijdige pogingen dezelfde PIN niet allebei kunnen gebruiken.
-    const uid = await fs.runTransaction(async (tx) => {
+    // v6.19.2: de fout komt ná de transactie; erin gegooid draaide hij ook de
+    // teller terug, en telde die dus nooit.
+    const uitkomst = await fs.runTransaction(async (tx) => {
       const [foutSnap, pinSnap] = await Promise.all([tx.get(foutRef), tx.get(pinRef)]);
 
       const fout = foutSnap.exists ? (foutSnap.data() || {}) : {};
       const vensterStart = typeof fout.venster === 'number' ? fout.venster : 0;
       const binnenVenster = (nu - vensterStart) < WATCH_FOUT_VENSTER;
       const fouten = binnenVenster ? (fout.fouten || 0) : 0;
-      if (fouten >= WATCH_MAX_FOUT) {
-        throw new HttpsError('resource-exhausted', 'Te veel mislukte pogingen. Probeer het over 10 minuten opnieuw.');
-      }
+      if (fouten >= WATCH_MAX_FOUT) return { dicht: true };
 
       const pins = pinSnap.exists ? (pinSnap.data() || {}) : {};
       const sessie = pins[hash];
@@ -200,14 +200,17 @@ exports.wisselWatchPin = onCall(
           fouten: fouten + 1,
           venster: binnenVenster ? vensterStart : nu,
         });
-        throw new HttpsError('permission-denied', 'Ongeldige of verlopen PIN.');
+        return {};
       }
 
       // v5.1.1: de PIN wordt hier NIET meer verbruikt. Alleen de foutteller
       // resetten. Zie de toelichting onder deze transactie.
       tx.set(foutRef, { fouten: 0, venster: nu });
-      return sessie.uid;
+      return { uid: sessie.uid };
     });
+    if (uitkomst.dicht) throw new HttpsError('resource-exhausted', 'Te veel mislukte pogingen. Probeer het over 10 minuten opnieuw.');
+    if (!uitkomst.uid) throw new HttpsError('permission-denied', 'Ongeldige of verlopen PIN.');
+    const uid = uitkomst.uid;
 
     // ────────────────────────────────────────────────────────
     //  v5.1.1: eerst het token maken, dan pas de PIN verbruiken.
@@ -370,14 +373,20 @@ const DEFAULT_LADDER_CONFIG = {
 //
 //  ⚠ DE FOUTTELLER IS EEN AFWEGING, GEEN GRATIS BEVEILIGING. Vier cijfers zijn
 //  10.000 mogelijkheden. Met TOERNOOI_PIN_MAX_FOUT pogingen per venster duurt
-//  raden bij elkaar opgeteld dagen, en een toernooi duurt een dag. De prijs:
+//  raden bij elkaar opgeteld dagen, en een toernooi duurt een dag.
+//  v6.19.2: de teller telde niet (hij stond in de transactie die daarna een
+//  fout gaf, en die draait alles terug); 40 foute codes konden zo achter
+//  elkaar. Nu geeft de transactie een uitkomst terug en komt de fout erna. Ook
+//  nieuw: eerst een grens per naam, zodat één vergissing niet iedereen raakt.
+//  De prijs van de grens voor het hele toernooi:
 //  wie moedwillig fout tikt, zet de pincode voor iedereen even op slot. Dat is
 //  bewust zo gekozen — een dichte deur is beter dan een deur die opengaat voor
 //  wie lang genoeg rammelt. De coordinator kan altijd zelf inloggen en een
 //  nieuwe pincode instellen.
 // ============================================================
 
-const TOERNOOI_PIN_MAX_FOUT     = 15;             // mislukte pogingen per venster
+const TOERNOOI_PIN_MAX_NAAM     = 5;              // mislukte pogingen op één naam, per venster
+const TOERNOOI_PIN_MAX_FOUT     = 30;             // en in het hele toernooi
 const TOERNOOI_PIN_FOUT_VENSTER = 10 * 60 * 1000; // en dat venster is 10 minuten
 
 /**
@@ -441,17 +450,17 @@ exports.wisselToernooiPin = onCall(
 
     // Foutteller nakijken en de afdruk vergelijken in één transactie, zodat
     // twintig pogingen tegelijk de teller niet kunnen omzeilen.
-    await fs.runTransaction(async (tx) => {
+    const uitkomst = await fs.runTransaction(async (tx) => {
       const [foutSnap, pinSnap] = await Promise.all([tx.get(foutRef), tx.get(pinRef)]);
 
       const fout          = foutSnap.exists ? (foutSnap.data() || {}) : {};
       const vensterStart  = typeof fout.venster === 'number' ? fout.venster : 0;
       const binnenVenster = (nu - vensterStart) < TOERNOOI_PIN_FOUT_VENSTER;
       const fouten        = binnenVenster ? (fout.fouten || 0) : 0;
-      if (fouten >= TOERNOOI_PIN_MAX_FOUT) {
-        throw new HttpsError('resource-exhausted',
-          'Te veel mislukte pogingen. Probeer het over 10 minuten opnieuw.');
-      }
+      const perNaam       = binnenVenster ? { ...(fout.perNaam || {}) } : {};
+      const opNaam        = perNaam[spelerUid] || 0;
+      if (fouten >= TOERNOOI_PIN_MAX_FOUT) return 'dicht';
+      if (opNaam >= TOERNOOI_PIN_MAX_NAAM) return 'naam-dicht';
 
       const opgeslagen = pinSnap.exists ? (pinSnap.data() || {}).pinHash : null;
       if (!opgeslagen) {
@@ -459,13 +468,17 @@ exports.wisselToernooiPin = onCall(
           'Voor dit toernooi is nog geen pincode ingesteld. Vraag de wedstrijdleiding.');
       }
       if (opgeslagen !== hash) {
-        tx.set(foutRef, { fouten: fouten + 1, venster: binnenVenster ? vensterStart : nu },
-               { merge: true });
-        throw new HttpsError('permission-denied', 'Die pincode klopt niet.');
+        tx.set(foutRef, { fouten: fouten + 1, venster: binnenVenster ? vensterStart : nu,
+                          perNaam: { ...perNaam, [spelerUid]: opNaam + 1 } });
+        return 'fout';
       }
 
-      tx.set(foutRef, { fouten: 0, venster: nu }, { merge: true });
+      if (opNaam) { delete perNaam[spelerUid]; tx.set(foutRef, { fouten, venster: vensterStart, perNaam }); }
+      return 'goed';
     });
+    if (uitkomst === 'dicht') throw new HttpsError('resource-exhausted', 'Te veel mislukte pogingen. Probeer het over 10 minuten opnieuw.');
+    if (uitkomst === 'naam-dicht') throw new HttpsError('resource-exhausted', 'Te veel mislukte pogingen op deze naam. Probeer het over 10 minuten opnieuw.');
+    if (uitkomst !== 'goed') throw new HttpsError('permission-denied', 'Die pincode klopt niet.');
 
     // Grendel 3. `viaPin` is waar firestore.rules op kijkt; `toernooiId` staat
     // erbij zodat een volgende versie de sessie ook aan DIT toernooi kan binden

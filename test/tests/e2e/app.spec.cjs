@@ -2616,6 +2616,7 @@ test.describe('Evaluatie (v6.14.0)', () => {
       expect((await beheerDb.doc(`ladders/${L}/partijen/${partijId}`).get()).data()?.status ?? 'actief', 'de partij loopt nog').not.toBe('afgerond');
       // Bereik terug: de melding gaat weg en afsluiten lukt, met de score van zonder bereik.
       await ctx.setOffline(false);
+      await expect(page.locator('#toast'), 'v6.19.2: Geen bereik verdwijnt meteen').not.toHaveClass(/show/, { timeout: 3000 });
       await expect(page.locator('#score-verzendstatus'), 'bereik terug: melding weg').toBeHidden({ timeout: 20000 });
       await expect(v.nth(2)).not.toHaveClass(/score-wacht/);
       await page.click('#ronde-afsluiten-btn').catch(() => {});
@@ -2725,6 +2726,11 @@ test.describe('Evaluatie (v6.14.0)', () => {
         }, wanneer === 'vóór het intikken' ? null : 401);
         await expect.poll(() => page.evaluate(() => window.__merk || 'herladen').catch(() => 'herladen'),
           { timeout: 30000, message: 'de app laadt zichzelf opnieuw' }).toBe('herladen');
+        // v6.19.2: de app staat na het herstel vanzelf weer op Ronde; de ladder
+        // wordt getekend zodra je dat tabblad opent.
+        await expect(page.locator('#toast')).toContainText('Kijk of je laatste score er staat', { timeout: 30000 });
+        await expect(page.locator('#page-ronde'), 'vanzelf terug op Ronde').toHaveClass(/active/);
+        await page.click(`nav button[onclick*="showPage('ladder'"]`);
         await naarRonde(page);
         // v6.15.2: geen eigen reservekopie meer. Wat na het herladen niet in
         // beeld staat, tik je opnieuw in; dat moet dan gewoon aankomen.
@@ -2741,6 +2747,35 @@ test.describe('Evaluatie (v6.14.0)', () => {
       }
     });
   }
+
+  // v6.19.2: Firestore valt soms om als het bereik terugkomt. De crash zelf is
+  // niet op bestelling te maken; hier het herstel dat erop volgt.
+  test('HERSTEL-NA-CRASH: opnieuw laden, terug op Ronde, melding, en de score van zonder bereik komt aan', async ({ browser }) => {
+    test.setTimeout(150000);
+    const cees = await uidVan('Cees Speler'), coen = await uidVan('Coen Coordinator');
+    const L = 'herstelproef';
+    await maakVrij([cees, coen]); await proefLadder(L, [cees, coen]);
+    const ctx = await browser.newContext(); const page = await ctx.newPage();
+    try {
+      await inloggen(page, 'cees');
+      await expect(page.locator('#ladder-list-mp')).toContainText('Bram Speler', { timeout: 25000 });
+      await startRonde(page, L, 'Coen Coordinator');
+      await ctx.setOffline(true);
+      await page.locator('#scorecard-body input[type=number]').nth(0).fill('4');
+      await page.waitForTimeout(3000);
+      // Zo komt een echte crash binnen (gemeten): als losse fout op de pagina.
+      await page.evaluate(() => { setTimeout(() => { throw new Error('FIRESTORE (10.12.0) INTERNAL ASSERTION FAILED: Unexpected state'); }); });
+      // Zonder bereik herladen gaf een leeg scherm: dus wachten, en dat zeggen.
+      await expect(page.locator('#toast')).toContainText('laadt opnieuw zodra het er is');
+      await page.waitForTimeout(4000);
+      await expect(page.locator('#scorecard-body input[type=number]').nth(0), 'nog hetzelfde scherm').toHaveValue('4');
+      await ctx.setOffline(false);
+      await expect(page.locator('#toast'), 'zegt wat er gebeurde').toContainText('Kijk of je laatste score er staat', { timeout: 30000 });
+      await expect(page.locator('#page-ronde'), 'terug op Ronde').toHaveClass(/active/);
+      await expect(page.locator('#scorecard-body input[type=number]').nth(0), 'de score staat er').toHaveValue('4', { timeout: 20000 });
+      await expect.poll(async () => (await scoresOpServer(L)).uit[cees]?.[0], { timeout: 30000, message: 'en is bij de server' }).toBe(4);
+    } finally { await ctx.close(); await beheerDb.recursiveDelete(beheerDb.doc(`ladders/${L}`)); }
+  });
 
   test('GEEN-BEREIK: een partij starten zonder bereik zegt dat in gewone woorden', async ({ browser }) => {
     test.setTimeout(120000);

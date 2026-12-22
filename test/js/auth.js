@@ -526,6 +526,7 @@ async function vervolgIngelogd() {
     toonEersteLoginScherm();
   }
   naInloggen(isPinSessie() || !!rondeVanSessie());   // v6.18.0
+  vervolgNaHerstel();   // v6.19.2
 
   setTimeout(() => {
     const wrap = document.getElementById('ladder-kaarten');
@@ -2256,32 +2257,95 @@ function leesHerstelSpoor() {
   } catch (_) { return null; }
 }
 
-function schrijfHerstelSpoor(waar, ts) {
+function schrijfHerstelSpoor(waar, ts, aantal) {
   try {
     localStorage.setItem(HERSTEL_SLEUTEL, JSON.stringify({
-      ts, waar: String(waar || 'onbekend').slice(0, 60),
+      ts, waar: String(waar || 'onbekend').slice(0, 60), aantal,
     }));
   } catch (_) { /* privémodus: dan maar zonder spoor */ }
 }
 
 let _herstelBezig = false;
+// v6.19.2: valt hij kort na een herstel weer om, dan na de pauze nog eens —
+// maar niet eindeloos: na drie keer in vijf minuten is het aan de gebruiker.
+const HERSTEL_REEKS_MS = 5 * 60 * 1000;
+const HERSTEL_MAX_REEKS = 3;
+const NA_HERSTEL_SLEUTEL = 'goyer_na_herstel';   // sessionStorage: op welk tabblad je was
+
+// Puur: 'nu' herladen, over zoveel ms, of 'stop'. De rekentest telt dit na.
+function herstelPlan(vorige, nu) {
+  if (!vorige || nu - vorige.ts > HERSTEL_REEKS_MS) return { doe: 'nu', aantal: 1 };
+  if ((vorige.aantal || 1) >= HERSTEL_MAX_REEKS) return { doe: 'stop' };
+  if (magHerstellen(vorige.ts, nu)) return { doe: 'nu', aantal: (vorige.aantal || 1) + 1 };
+  return { doe: 'wacht', ms: HERSTEL_PAUZE_MS - (nu - vorige.ts) + 100 };
+}
+
+// v6.19.2: zonder bereik niet herladen — dat gaf in de proef een leeg scherm.
+// Dan wachten tot het bereik er is; wie intussen iets invult, krijgt de zin
+// opnieuw te zien, want dit scherm kan niets meer bewaren.
+let _wachtOpBereik = false;
+function herstelNaBereik(waar) {
+  try { toast('Geen bereik. De app laadt opnieuw zodra het er is. Wacht even met invullen.', 9000); } catch (_) {}
+  if (_wachtOpBereik) return;
+  _wachtOpBereik = true;
+  window.addEventListener('online', () => {
+    _wachtOpBereik = false; _herstelBezig = false; herstelVerbinding(waar);
+  }, { once: true });
+}
 
 function herstelVerbinding(waar) {
+  if (_wachtOpBereik) { herstelNaBereik(waar); return; }
   if (_herstelBezig) return;
-  const vorige = leesHerstelSpoor();
+  _herstelBezig = true;
+  if (navigator.onLine === false) { herstelNaBereik(waar); return; }
   const nu = Date.now();
-  schrijfHerstelSpoor(waar, nu);
-
-  if (!magHerstellen(vorige && vorige.ts, nu)) {
-    // Kort geleden al herteld — niet opnieuw, anders blijft hij rondjes draaien.
+  const plan = herstelPlan(leesHerstelSpoor(), nu);
+  if (plan.doe === 'stop') {
     try { toast('Verbinding met de database verbroken. Sluit de app en open hem opnieuw.', 9000); } catch (_) {}
     return;
   }
-
-  _herstelBezig = true;
+  if (plan.doe === 'wacht') {
+    try { toast('Verbinding met de database verbroken — de app wordt zo opnieuw geladen.', 9000); } catch (_) {}
+    setTimeout(() => { _herstelBezig = false; herstelVerbinding(waar); }, plan.ms);
+    return;
+  }
   try { console.error('[verbinding] gesloten tijdens:', waar, '— app wordt opnieuw geladen'); } catch (_) {}
   try { toast('Verbinding met de database verbroken — de app wordt opnieuw geladen…', 9000); } catch (_) {}
-  setTimeout(() => { try { location.reload(); } catch (_) {} }, 1200);
+  setTimeout(() => {
+    if (navigator.onLine === false) { herstelNaBereik(waar); return; }   // intussen weer weg
+    herlaadNu(waar, plan.aantal);
+  }, 1200);
+}
+
+function herlaadNu(waar, aantal) {
+  const nu = Date.now();
+  schrijfHerstelSpoor(waar, nu, aantal);
+  try {
+    const pagina = document.querySelector('.page.active')?.id || '';
+    sessionStorage.setItem(NA_HERSTEL_SLEUTEL, JSON.stringify({ ts: nu, pagina }));
+  } catch (_) { /* privémodus: dan gewoon op het eerste tabblad */ }
+  try { location.reload(); } catch (_) {}
+}
+
+// v6.19.2: Firestore vertelt zijn crash aan niemand; hij komt binnen als gewone
+// fout of als afgewezen belofte op de pagina (gemeten 22 dec 2026, altijd een
+// van de twee). onLog() van firebase-app ziet hem NIET: elk Firebase-bestand
+// heeft zijn eigen logboek.
+if (typeof window !== 'undefined' && window.addEventListener) {
+  const hoor = fout => { if (isVerbindingGesloten(fout)) herstelVerbinding('bereik terug'); };
+  window.addEventListener('error', e => hoor(e.error || e.message));
+  window.addEventListener('unhandledrejection', e => hoor(e.reason));
+}
+
+// Na het herladen terug naar de ronde, met de vraag om even te kijken: wat op
+// het moment van de crash onderweg was, kan er in een enkel geval niet staan.
+function vervolgNaHerstel() {
+  let vorig = null;
+  try { vorig = JSON.parse(sessionStorage.getItem(NA_HERSTEL_SLEUTEL) || 'null'); sessionStorage.removeItem(NA_HERSTEL_SLEUTEL); } catch (_) {}
+  if (!vorig || Date.now() - vorig.ts > 2 * 60 * 1000) return;
+  if (vorig.pagina === 'page-ronde') document.querySelector('nav button[onclick*="showPage(\'ronde\'"]')?.click();
+  const scoort = vorig.pagina === 'page-ronde' || vorig.pagina === 'page-toernooi';
+  toast(scoort ? 'De verbinding is hersteld. Kijk of je laatste score er staat.' : 'De verbinding is hersteld.', 9000);
 }
 
 // v5.41.3: de goedkoopste manier om te weten of de verbinding nog leeft.

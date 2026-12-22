@@ -221,6 +221,8 @@ check('als losse tekst ook',
 check('een gewone fout niet',
   _gesloten({ code: 'permission-denied', message: 'Missing or insufficient permissions.' }), false);
 check('geen fout valt niet om', _gesloten(null), false);
+check('v6.19.2: de crash van Firestore zelf ook',
+  _gesloten('Firestore (10.12.0): FIRESTORE (10.12.0) INTERNAL ASSERTION FAILED: Unexpected state'), true);
 
 // De lus-beveiliging: hooguit één keer per halve minuut herladen.
 const _mag = new Function(
@@ -231,6 +233,17 @@ check('eerste keer mag altijd',        _mag(null, 100000), true);
 check('meteen daarna niet',            _mag(100000, 100500), false);
 check('na precies 30 seconden nog niet', _mag(100000, 130000), false);
 check('na 31 seconden weer wel',       _mag(100000, 131000), true);
+// v6.19.2: valt hij kort daarna weer om, dan na de pauze nog eens, hooguit drie keer.
+const _plan = new Function(
+  'const HERSTEL_PAUZE_MS = 30000, HERSTEL_REEKS_MS = 300000, HERSTEL_MAX_REEKS = 3;\n' +
+  ['magHerstellen', 'herstelPlan'].map(n => require('fs').readFileSync(require('path').join(__dirname,'..','js','auth.js'),'utf8')
+    .match(new RegExp('^function ' + n + '[\\s\\S]*?\\n\\}', 'm'))[0]).join('\n') + 'return herstelPlan;')();
+check('herstel: eerste keer nu',              _plan(null, 1000000), { doe: 'nu', aantal: 1 });
+check('herstel: 10 s later wachten',          _plan({ ts: 1000000, aantal: 1 }, 1010000), { doe: 'wacht', ms: 20100 });
+check('herstel: na de pauze de tweede keer',  _plan({ ts: 1000000, aantal: 1 }, 1031000), { doe: 'nu', aantal: 2 });
+check('herstel: na drie keer stoppen',        _plan({ ts: 1000000, aantal: 3 }, 1031000), { doe: 'stop' });
+check('herstel: vijf minuten rust begint opnieuw', _plan({ ts: 1000000, aantal: 3 }, 1301000), { doe: 'nu', aantal: 1 });
+check('herstel: een spoor van een oude versie (zonder aantal)', _plan({ ts: 1000000 }, 1031000), { doe: 'nu', aantal: 2 });
 
 console.log('\n══ SNELLER OPSTARTEN (v5.46.0) ══');
 // Sierk: "het duurt vaak tot wel 30-60 sec voordat de database bereikt is".

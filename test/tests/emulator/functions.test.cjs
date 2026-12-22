@@ -2042,6 +2042,44 @@ async function main() {
     R.check('v6.19.0 avond: past onder een Telegram-foto', post.every(x => x.tekst.length <= 1024) && !lijstTekst.includes('undefined'), true);
   }
 
+  // ══ v6.19.2: de tellers van de toernooi-pincode en de horloge-PIN tellen echt ══
+  {
+    const probeer = async fn => { try { return await fn(); } catch (e) { return { fout: e.status || e.message, bericht: e.message }; } };
+    await zetLadderKlaar();
+    const hash = (x) => require('crypto').createHash('sha256').update(String(x)).digest('hex');
+    const namen = [SPELER_A, SPELER_B, SPELER_C, BUITEN];
+    await db.doc('toernooien/t_slot').set({ naam: 'Slot', status: 'actief', spelers: namen.map(uid => ({ uid, naam: uid })) });
+    await roepAan('maakWatchPin', {}, tokenA);
+    const watchHash = Object.keys((await db.doc('ladder/watchPins').get()).data())[0];
+    const pinHash = watchHash.length === 64 ? hash('4821') : null;
+    await db.doc('toernooien/t_slot/beheer/gastlogin').set({ pinHash });
+    const wissel = (uid, pin) => probeer(() => roepAan('wisselToernooiPin', { toernooiId: 't_slot', spelerUid: uid, pin }, null));
+    const teller = async () => (await db.doc('toernooien/t_slot/beheer/pinPogingen').get()).data();
+    R.check('v6.19.2 toernooi: de goede code werkt', !!(await wissel(SPELER_A, '4821'))?.customToken, true);
+    for (let i = 0; i < 4; i++) await wissel(SPELER_A, '1111');
+    R.check('v6.19.2 toernooi: vier fouten worden geteld', (await teller())?.fouten, 4);
+    R.check('v6.19.2 toernooi: goed inloggen zet de naam op nul', [!!(await wissel(SPELER_A, '4821'))?.customToken, (await teller())?.perNaam?.[SPELER_A]], [true, undefined]);
+    const veel = await Promise.all(Array.from({ length: 9 }, () => wissel(SPELER_A, '1111')));
+    R.check('v6.19.2 toernooi: negen tegelijk → vijf geteld, de rest dicht', [veel.filter(x => x.fout === 'PERMISSION_DENIED').length, veel.filter(x => x.fout === 'RESOURCE_EXHAUSTED').length], [5, 4]);
+    R.check('v6.19.2 toernooi: ook de goede code werkt nu niet op die naam', /op deze naam/.test((await wissel(SPELER_A, '4821'))?.bericht || ''), true);
+    R.check('v6.19.2 toernooi: een andere naam gewoon wel', !!(await wissel(SPELER_B, '4821'))?.customToken, true);
+    await db.doc('toernooien/t_slot/beheer/pinPogingen').update({ fouten: 29 });
+    await wissel(SPELER_C, '1111');
+    R.check('v6.19.2 toernooi: na 30 fouten is het voor iedereen dicht', (await wissel(SPELER_B, '4821'))?.fout, 'RESOURCE_EXHAUSTED');
+    await db.doc('toernooien/t_slot/beheer/pinPogingen').update({ venster: Date.now() - 11 * 60000 });
+    R.check('v6.19.2 toernooi: na tien minuten weer open', [!!(await wissel(SPELER_B, '4821'))?.customToken, !!(await wissel(SPELER_A, '4821'))?.customToken], [true, true]);
+
+    const watch = (pin) => probeer(() => roepAan('wisselWatchPin', { pin }, null));
+    await db.doc('ladder/watchPinPogingen').delete();
+    const { pin } = await roepAan('maakWatchPin', {}, tokenA);
+    const mis = pin === '000000' ? '000001' : '000000';
+    for (let i = 0; i < 20; i++) await watch(mis);
+    R.check('v6.19.2 horloge: twintig fouten geteld, dan dicht, ook voor de goede code', [(await db.doc('ladder/watchPinPogingen').get()).data()?.fouten, (await watch(pin))?.fout], [20, 'RESOURCE_EXHAUSTED']);
+    await db.doc('ladder/watchPinPogingen').update({ venster: Date.now() - 11 * 60000 });
+    R.check('v6.19.2 horloge: na tien minuten weer open', !!(await watch(pin))?.customToken, true);
+    await db.doc('ladder/watchPinPogingen').delete();
+  }
+
   return toonRapport(R);
 }
 

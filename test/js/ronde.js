@@ -509,6 +509,12 @@ async function _flushScore(ladderId, partijId, uid, holeIdx, waarde) {
  * database scores die later binnenkomen (regel sinds 6.7.0).
  */
 const GEEN_BEREIK_AFSLUITEN = 'Geen bereik — je scores staan veilig op je telefoon; afsluiten lukt zodra je bereik hebt.';
+// v6.19.2: komt het bereik terug, dan klopt die melding niet meer — en hij ligt
+// over de knoppen van het afsluitvenster.
+if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('online', () => {
+  const t = document.getElementById('toast');
+  if (t && t.textContent === GEEN_BEREIK_AFSLUITEN) t.classList.remove('show');
+});
 async function wachtOpScoreOpslag({ maxMs = 20000 } = {}) {
   for (const [sleutel, info] of Array.from(_scoreDebounce.entries())) {
     clearTimeout(info.timeoutId);

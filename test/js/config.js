@@ -243,7 +243,10 @@ setPersistence(auth, indexedDBLocalPersistence).catch(() =>
 export function isVerbindingGesloten(e) {
   if (!e) return false;
   const tekst = typeof e === 'string' ? e : String(e.message || '');
-  return /already been terminated/i.test(tekst);
+  // v6.19.2: ook de crash van Firestore zelf. Gemeten 22 dec 2026: komt het
+  // bereik terug, dan valt hij soms om met "INTERNAL ASSERTION FAILED:
+  // Unexpected state" (10.12.0 t/m 13.5.1) en verstuurt daarna niets meer.
+  return /already been terminated|INTERNAL ASSERTION FAILED/i.test(tekst);
 }
 
 export const googleProvider = new GoogleAuthProvider();
