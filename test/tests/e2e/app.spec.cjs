@@ -2372,6 +2372,7 @@ test.describe('Banen (v6.13.0)', () => {
       await speler.selectOption('#baan-select', 'Handmatig invoeren');
       await expect(speler.locator('#baan-naam-nieuw')).toBeVisible({ timeout: 10000 });
       await speler.fill('#baan-naam-nieuw', NAAM);
+      await expect(speler.locator('#mpar-1'), 'de app zet zelf de cursor klaar').toBeFocused();
       for (let i = 1; i <= 9; i++) { await speler.fill(`#mpar-${i}`, '4'); await speler.fill(`#msi-${i}`, String(i)); }
       await speler.click('#baan-handmatig button:has-text("Baan opslaan voor iedereen")');
       await expect.poll(lijst, { timeout: 20000, message: 'de baan staat in de lijst, de andere ook' }).toEqual([...voor, NAAM]);
@@ -2935,7 +2936,11 @@ test.describe('Kaartcontrole (v6.15.0)', () => {
     const foto = async (n) => { if (process.env.FOTOMAP) await page.screenshot({ path: `${process.env.FOTOMAP}/${n}.png` }); };
     const cees = (await beheerDb.collection('spelers').where('naam', '==', 'Cees Speler').get()).docs[0].ref;
     await cees.update({ pincode: false });
-    const binnen = () => expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+    // Ook het inlogscherm moet weg zijn: na uitloggen staat de ladder er nog achter.
+    const binnen = async () => {
+      await expect(page.locator('#login-scherm')).toBeHidden({ timeout: 25000 });
+      await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+    };
     const uit = async () => { await page.click('#logout-btn'); await expect(page.locator('#login-scherm')).toBeVisible({ timeout: 15000 }); };
     try {
       await page.goto('/index.html');
@@ -2961,6 +2966,10 @@ test.describe('Kaartcontrole (v6.15.0)', () => {
       await expect(page.locator('#login-dag'), 'het toestel onthoudt de naam').toHaveText('Dag Cees');
       await expect(page.locator('#login-email')).toBeHidden();
       await foto('7-dag-cees');
+      // v6.18.1: nog eens tekenen (Firebase meldt het uitloggen later) wist niets
+      await page.fill('#login-pin', '48');
+      await page.evaluate(async () => { const m = await import('./js/pincode.js'); m.tekenInlogscherm(); });
+      await expect(page.locator('#login-pin'), 'wat al ingetikt was blijft staan').toHaveValue('48');
       await page.fill('#login-pin', '482919'); await klikInloggen(page);
       await expect(page.locator('#login-fout')).toContainText('klopt niet', { timeout: 15000 });
       await page.fill('#login-pin', '482913'); await klikInloggen(page);

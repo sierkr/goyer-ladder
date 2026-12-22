@@ -54,7 +54,13 @@ function zetInlogStand(stand) {
 
 // Bij elk openen van het inlogscherm. Weet het toestel dat deze naam nog geen
 // pincode heeft (of er geen mag hebben), dan meteen het wachtwoord.
+// v6.18.1: één keer per keer uitgelogd zijn. Na uitloggen komt de vraag twee
+// keer (meteen, en als Firebase het meldt); de tweede wiste wat er al ingetikt
+// was en zette een gekozen "Inloggen met wachtwoord" terug.
+let _getekend = false;
 function tekenInlogscherm() {
+  if (_getekend) return;
+  _getekend = true;
   const o = _leesOnthouden();
   zetInlogStand(IS_TOERNOOI_APP ? 'ww' : !o ? 'pin' : o.pin ? 'dag' : 'ww');
 }
@@ -93,6 +99,7 @@ function meldWachtwoordInlog() { _netMetWachtwoord = true; }
 // `gast`: een sessie via de toernooi-pincode of een ronde-QR. Die is niet van
 // dit toestel en laat de onthouden naam met rust.
 function naInloggen(gast) {
+  _getekend = false;
   const g = store.huidigeBruiker;
   const net = _netMetWachtwoord; _netMetWachtwoord = false;
   if (!g || gast || IS_TOERNOOI_APP) return;
