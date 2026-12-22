@@ -2318,6 +2318,10 @@
 
 <!-- ==================== UITSLAGEN ==================== -->
 <div id="page-uitslagen" class="page">
+  <!-- v6.17.0: één ingang voor een partij die niet in de app gespeeld is -->
+  <div id="uitslag-invullen-wrap" style="display:none;margin-bottom:14px">
+    <button class="btn btn-primary btn-block" id="uitslag-invullen-knop" onclick="openUitslagInvullen()">Uitslag invullen</button>
+  </div>
   <div class="card" id="actieve-partijen-card">
     <div class="card-header">
       <h2>Bezig</h2>
@@ -2957,6 +2961,10 @@
       <button class="btn btn-primary" style="flex:2" onclick="saveEditPlayer()">Opslaan</button>
     </div>
   </div>
+</div>
+<!-- v6.17.0: invullen en "Klopt dit?"; js/uitslag-invullen.js tekent de inhoud -->
+<div class="modal-overlay" id="modal-uitslag-invullen">
+  <div class="modal" id="uitslag-invullen-inhoud"></div>
 </div>
 <div class="modal-overlay" id="modal-ladder-result">
   <div class="modal">

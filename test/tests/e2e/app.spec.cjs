@@ -2837,5 +2837,83 @@ test.describe('Kaartcontrole (v6.15.0)', () => {
       await beheerDb.recursiveDelete(beheerDb.doc(`ladders/${L}`));
     }
   });
+
+  // ============================================================
+  //  v6.17.0 — UITSLAG INVULLEN, MET ECHTE KLIKKEN
+  // ------------------------------------------------------------
+  //  Een gewone speler vult op zijn telefoon een partij met twee tegenstanders
+  //  in: "Klopt dit?" toont ze in de volgorde waarin ze beslist zijn, pas na
+  //  Bevestigen verandert de stand, en daarna komt Ladderwijzigingen.
+  // ============================================================
+  test('UITSLAG INVULLEN: speler, twee tegenstanders, Klopt dit?, daarna Ladderwijzigingen', async ({ page }) => {
+    test.setTimeout(180000);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const foto = async (n) => { if (process.env.FOTOMAP) await page.screenshot({ path: `${process.env.FOTOMAP}/${n}.png` }); };
+    const uidVan = async naam => (await beheerDb.collection('spelers').where('naam', '==', naam).get()).docs[0].id;
+    const anna = await uidVan('Anna Speler'), bram = await uidVan('Bram Speler'), cees = await uidVan('Cees Speler'), coen = await uidVan('Coen Coordinator');
+    const L = 'invulproef';
+    const start = Date.now() - 3600000;
+    const volgorde = [coen, bram, cees, anna];
+    await beheerDb.doc(`ladders/${L}`).set({ naam: 'Invulproef', spelerIds: volgorde, actievePartijen: [], uitslagen: [], standVersie: 1,
+      seizoen: { naam: 'Proef', start },
+      config: { laagStijg: 4, laagZak: 2, hoogStijg: 1, hoogZak: 1, inactiviteitAan: false, frequentieBonusAan: false, diversiteitsBonusAan: false, zonderPartijenOnderaan: false } });
+    await beheerDb.doc(`ladders/${L}/gebeurtenissen/g1`).set({ nr: 1, op: start, soort: 'seizoen', stand: volgorde.map((uid, i) => ({ uid, rank: i + 1, partijen: 0, gewonnen: 0 })) });
+    for (const [i, uid] of volgorde.entries()) await beheerDb.doc(`ladders/${L}/standen/${uid}`).set({ rank: i + 1, partijen: 0, gewonnen: 0 });
+    const stand = async () => (await beheerDb.collection(`ladders/${L}/standen`).get()).docs.map(d => [d.id, d.data().rank]).sort((a, b) => a[1] - b[1]).map(x => x[0]);
+    try {
+      await inloggen(page, 'anna');
+      await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+      await page.click('#nav-uitslagen-btn');
+      await page.click('#uitslag-invullen-knop');
+      await expect(page.locator('#modal-uitslag-invullen')).toHaveClass(/open/);
+      await page.selectOption('#ui-ladder', L);
+      await expect(page.locator('[data-ui-veld="winnaar"][data-ui-regel="0"]'), 'de speler staat zelf al ingevuld').toHaveValue(anna);
+      await page.click('#ui-verder');
+      await expect(page.locator('#ui-bevestig'), 'zonder tegenstander niet verder').toHaveCount(0);
+      await page.selectOption('[data-ui-veld="verliezer"][data-ui-regel="0"]', bram);
+      await page.selectOption('[data-ui-veld="score"][data-ui-regel="0"]', '1 up');
+      await page.click('#ui-erbij');
+      await page.selectOption('[data-ui-veld="winnaar"][data-ui-regel="1"]', cees);
+      await page.selectOption('[data-ui-veld="verliezer"][data-ui-regel="1"]', anna);
+      await page.selectOption('[data-ui-veld="score"][data-ui-regel="1"]', '5&4');
+      await foto('1-invullen');
+      const breed = await page.evaluate(() => { const m = document.querySelector('#uitslag-invullen-inhoud'); return m.scrollWidth - m.clientWidth; });
+      expect(breed, 'niets valt buiten het venster').toBeLessThanOrEqual(0);
+      await page.click('#ui-verder');
+      const klopt = page.locator('#ui-klopt');
+      await expect(klopt).toContainText('1. Cees Speler won van Anna Speler met 5&4');
+      await expect(klopt, '1 up valt op de laatste hole').toContainText('2. Anna Speler won van Bram Speler met 1 up');
+      await expect(page.locator('#uitslag-invullen-inhoud')).toContainText('Bij bevestigen telt deze partij mee voor de ladder.');
+      await foto('2-klopt-dit');
+      expect(await stand(), 'vóór Bevestigen verandert er niets').toEqual(volgorde);
+      await page.click('#ui-terug');
+      await expect(page.locator('[data-ui-veld="score"][data-ui-regel="0"]'), 'Terug bewaart de invoer').toHaveValue('1 up');
+      await page.click('#ui-verder');
+      await page.click('#ui-bevestig');
+      await expect(page.locator('#modal-ladder-result')).toHaveClass(/open/, { timeout: 25000 });
+      await expect(page.locator('#modal-uitslag-invullen')).not.toHaveClass(/open/);
+      await expect(page.locator('#ladder-changes')).toContainText('Anna Speler');
+      await foto('3-ladderwijzigingen');
+      const na = await stand();
+      expect(na, 'de stand is veranderd').not.toEqual(volgorde);
+      const logb = (await beheerDb.collection(`ladders/${L}/gebeurtenissen`).where('soort', '==', 'partij').get()).docs.map(d => d.data());
+      expect(logb.map(x => [x.door, x.ingevuld]), 'in het logboek staat wie het invulde').toEqual([[anna, true]]);
+      await page.click('#modal-ladder-result .btn-primary');
+      await page.click('#nav-uitslagen-btn');
+      const rij = page.locator('#uitslagen-list > div', { hasText: 'Uitslag ingevuld' }).first();
+      await expect(rij).toContainText('5&4', { timeout: 20000 });
+      await expect(rij.locator('button:has-text("Scorekaart")'), 'geen knop naar een kaart die er niet is').toHaveCount(0);
+      await foto('4-uitslagen');
+      // Nog een keer hetzelfde tweetal: tegengehouden vóór er iets verstuurd is.
+      await page.click('#uitslag-invullen-knop');
+      await page.selectOption('#ui-ladder', L);
+      await page.selectOption('[data-ui-veld="verliezer"][data-ui-regel="0"]', bram);
+      await page.click('#ui-verder');
+      await expect(page.locator('#ui-bevestig'), 'staat er al').toHaveCount(0);
+      expect(await stand()).toEqual(na);
+    } finally {
+      await beheerDb.recursiveDelete(beheerDb.doc(`ladders/${L}`));
+    }
+  });
 });
 

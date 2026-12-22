@@ -25,6 +25,7 @@ const suites = [
   ['Ladderinstellingen',         './instellingen.test.cjs'],    // v6.6.0
   ['Seizoen en activiteit',      './seizoen-activiteit.test.cjs'], // v6.6.2
   ['Partij via de server',       './partij-server.test.cjs'],   // v6.7.0
+  ['Uitslag invullen',           './uitslag-invullen.test.cjs'], // v6.17.0
 ];
 
 let totOk = 0, totFout = 0;

@@ -1631,6 +1631,114 @@ async function main() {
     await db.doc(`spelers/${SPELER_C}`).set({ rol: 'speler' }, { merge: true });
   }
 
+  // ══ v6.17.0: een uitslag invullen zonder partij te starten ══
+  {
+    const probeer = async fn => { try { return await fn(); } catch (e) { return { fout: e.status || e.message, bericht: e.message }; } };
+    const D = 'uid_speler_d_00000000000';
+    const naamVan = { [SPELER_A]: 'A', [SPELER_B]: 'B', [SPELER_C]: 'C', [D]: 'D' };
+    const kort = async () => (await huidigeStandRijen()).map(r => `${naamVan[r.uid]}${r.rank}:${r.partijen}:${r.gewonnen}`);
+    const wacht = (ms = 30) => new Promise(r => setTimeout(r, ms));
+    const blad = async () => (await db.doc('ladders/mp').get()).data() || {};
+    const logs = async () => (await db.collection('ladders/mp/gebeurtenissen').get()).docs.map(d => d.data()).sort((a, b) => a.nr - b.nr);
+    const verschillen = async () => (await roepAan('narekenenNu', { ladderId: 'mp' }, tokenBeh))?.verslag?.aantalVerschillen;
+    const klaar = async () => {
+      await zetLadderKlaar();
+      await db.doc('ladders/mp/partijen/p1').delete();
+      await db.doc(`spelers/${D}`).set({ naam: 'Dirk', rol: 'speler', hcp: 10 });
+      await db.doc('ladders/mp').update({ spelerIds: [SPELER_A, SPELER_B, SPELER_C, D], actievePartijen: [] });
+      await db.doc(`ladders/mp/standen/${D}`).set({ rank: 4, partijen: 0, gewonnen: 0 });
+      await roepAan('startNieuwSeizoen', { ladderId: 'mp', volgorde: [SPELER_A, SPELER_B, SPELER_C, D], naam: 'Invullen' }, tokenBeh);
+      await wacht();
+    };
+    let nr = 0;
+    const vul = (uitslagen, scoreTs, token, partijId) => roepAan('vulUitslagIn', { ladderId: 'mp', partijId: partijId || `gemeld_test_${++nr}`, scoreTs,
+      uitslagen: uitslagen.map(([winnaar, verliezer, score]) => ({ winnaar, verliezer, score: score || null })) }, token);
+    const P = (id, ks) => ({ partijId: id, ladderId: 'mp', baan: 'X', holes: HOLES.slice(0, 9),
+      spelers: ks.map(u => ({ uid: u, naam: naamVan[u], hcp: 10, partijHcp: 10 })),
+      matchups: ks.flatMap((a, i) => ks.slice(i + 1).map(b => ({ id: `${naamVan[a]}${naamVan[b]}`, spelerA: { uid: a, naam: naamVan[a] }, spelerB: { uid: b, naam: naamVan[b] }, hcpOntvanger: b, hcpSlagen: 0 }))) });
+    const CwintVanA = async (id) => {
+      await roepAan('startLadderPartij', { ladderId: 'mp', partij: P(id, [SPELER_C, SPELER_A]) }, tokenC);
+      await roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: id, matchups: [{ spelerAUid: SPELER_C, spelerBUid: SPELER_A, winnaarUid: SPELER_C }] }, tokenC);
+      await wacht();
+    };
+
+    // ── Weg 1: niets erna, komt er gewoon bij ──
+    await klaar();
+    const v0 = (await blad()).standVersie ?? 0;
+    const r1 = await vul([[SPELER_B, SPELER_A, '3&2']], Date.now(), tokenB, 'gemeld_een');
+    R.check('v6.17.0 invullen: speler vult eigen partij in, antwoord met oude en nieuwe plek',
+      [r1?.success, (r1?.spelers || []).map(x => `${naamVan[x.uid]}:${x.oud}>${x.nieuw}`).sort().map(t => t.slice(0, 4))], [true, ['A:1>', 'B:2>']]);
+    const l1 = await blad(), u1 = (l1.uitslagen || []).find(u => u.partijId === 'gemeld_een') || {};
+    R.check('v6.17.0 invullen: in de uitslagenlijst met score en wie hem invulde',
+      [u1.matchups?.[0]?.score, u1.toegevoegd, u1.toegevoegdDoor, u1.baan], ['3&2', true, SPELER_B, null]);
+    R.check('v6.17.0 invullen: standVersie +1 en logboekregel met wie', [(l1.standVersie ?? 0) - v0, (await logs()).at(-1)?.soort, (await logs()).at(-1)?.door], [1, 'partij', SPELER_B]);
+    R.check('v6.17.0 invullen: het stempel met de stand van ervóór bestaat', (await db.doc('ladders/mp/verwerkt/gemeld_een').get()).data()?.voorStanden?.[SPELER_B]?.rank, 2);
+    R.check('v6.17.0 invullen: narekenen zonder verschil', await verschillen(), 0);
+    const st1 = await kort();
+    const nog = await vul([[SPELER_B, SPELER_A, '3&2']], Date.now(), tokenB, 'gemeld_een');
+    R.check('v6.17.0 invullen: twee keer verstuurd telt één keer', [nog?.alVerwerkt, await kort(), (await blad()).standVersie], [true, st1, l1.standVersie]);
+    R.check('v6.17.0 invullen: speler, zelfde tweetal dezelfde dag → staat er al',
+      (await probeer(() => vul([[SPELER_A, SPELER_B]], Date.now(), tokenA)))?.fout, 'ALREADY_EXISTS');
+    R.check('v6.17.0 invullen: de beheerder mag een echte tweede invullen', (await probeer(() => vul([[SPELER_A, SPELER_B]], Date.now(), tokenBeh)))?.success, true);
+
+    // ── Wie en wat mag niet ──
+    const voorWeiger = await kort();
+    const weiger = async (naam, fn, code) => R.check(`v6.17.0 invullen geweigerd: ${naam}`, (await probeer(fn))?.fout, code);
+    await weiger('speler die niet meespeelde', () => vul([[SPELER_B, SPELER_C]], Date.now(), tokenA), 'PERMISSION_DENIED');
+    await weiger('speler van buiten de ladder', () => vul([[BUITEN, SPELER_C]], Date.now(), tokenBui), 'PERMISSION_DENIED');
+    await weiger('een niet-lid als tegenstander', () => vul([[SPELER_A, BUITEN]], Date.now(), tokenA), 'INVALID_ARGUMENT');
+    await weiger('in de toekomst', () => vul([[SPELER_A, D]], Date.now() + 3600000, tokenA), 'INVALID_ARGUMENT');
+    await weiger('speler, langer dan 14 dagen terug', () => vul([[SPELER_A, D]], Date.now() - 15 * 86400000, tokenA), 'INVALID_ARGUMENT');
+    await weiger('van vóór het seizoen', () => vul([[SPELER_A, D]], Date.now() - 2 * 86400000, tokenBeh), 'FAILED_PRECONDITION');
+    await weiger('een uitslag die niet bestaat', () => vul([[SPELER_A, D, '4&1']], Date.now(), tokenA), 'INVALID_ARGUMENT');
+    await weiger('tweetal dubbel in de invoer', () => vul([[SPELER_A, D], [D, SPELER_A]], Date.now(), tokenA), 'INVALID_ARGUMENT');
+    await roepAan('startLadderPartij', { ladderId: 'mp', partij: P('pl_loopt', [SPELER_A, D]) }, tokenA);
+    await weiger('tweetal zit nog in een lopende partij', () => vul([[SPELER_A, D]], Date.now(), tokenA), 'FAILED_PRECONDITION');
+    R.check('v6.17.0 invullen: na alle weigeringen is de stand gelijk', await kort(), voorWeiger);
+
+    // ── Weg 2: te laat ingevuld = op tijd ingevuld ──
+    await klaar();
+    await vul([[D, SPELER_B]], Date.now(), tokenBeh); await wacht();
+    await CwintVanA('pv_a');
+    const opTijd = await kort();
+    await klaar();
+    const tussen = Date.now(); await wacht();
+    await CwintVanA('pv_b');
+    const zonder = await kort();
+    const r2 = await vul([[D, SPELER_B]], tussen, tokenBeh);
+    R.check('v6.17.0 invullen: te laat ingevuld geeft dezelfde stand als op tijd', await kort(), opTijd);
+    R.check('v6.17.0 invullen: en die is anders dan zonder', JSON.stringify(opTijd) !== JSON.stringify(zonder), true);
+    R.check('v6.17.0 invullen: antwoord noemt beide spelers', (r2?.spelers || []).map(x => naamVan[x.uid]).sort(), ['B', 'D']);
+    R.check('v6.17.0 invullen: tussengevoegd → "doorgerekend" in het logboek en een snapshot',
+      [(await logs()).at(-1)?.soort, (await db.collection('snapshots').where('label', '==', 'Vóór ingevulde uitslag').get()).size > 0], ['doorgerekend', true]);
+    R.check('v6.17.0 invullen: narekenen daarna zonder verschil', await verschillen(), 0);
+    R.check('v6.17.0 invullen: Seizoen doorrekenen verandert daarna niets',
+      (await roepAan('seizoenDoorrekenen', { ladderId: 'mp', keuzes: {} }, tokenBeh))?.gewijzigd, 0);
+
+    // ── Het slot ──
+    const l3 = await blad();
+    const rijen = await huidigeStandRijen();
+    await db.doc(`ladders/mp/standen/${rijen[0].uid}`).update({ rank: 2 });
+    await db.doc(`ladders/mp/standen/${rijen[1].uid}`).update({ rank: 1 });
+    const scheef = await kort();
+    await weiger('stand volgt niet uit de uitslagen (slot)', () => vul([[SPELER_A, D]], tussen, tokenA), 'FAILED_PRECONDITION');
+    R.check('v6.17.0 slot: er is niets veranderd', [await kort(), (await blad()).standVersie, ((await blad()).uitslagen || []).length], [scheef, l3.standVersie, (l3.uitslagen || []).length]);
+
+    // ── Volgorde binnen de flight ──
+    await klaar();
+    await vul([[SPELER_A, SPELER_B, '1 up'], [SPELER_A, D, '5&4']], Date.now(), tokenA);
+    R.check('v6.17.0 volgorde: 5&4 is eerder beslist dan 1 up', ((await logs()).at(-1)?.invoer?.matchups || []).map(m => naamVan[m.spelerBUid]), ['D', 'B']);
+    await klaar();
+    await roepAan('startLadderPartij', { ladderId: 'mp', partij: P('pv_kaart', [SPELER_A, SPELER_B, SPELER_C]) }, tokenA);
+    const w = (a, b) => ({ spelerAUid: a, spelerBUid: b, winnaarUid: a });
+    await roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'pv_kaart', matchups: [w(SPELER_A, SPELER_B), w(SPELER_A, SPELER_C), w(SPELER_B, SPELER_C)],
+      weergave: { scores: ['1 up', '3&2', '5&4'] } }, tokenA);
+    const uk = ((await blad()).uitslagen || []).find(u => u.partijId === 'pv_kaart') || {};
+    R.check('v6.17.0 volgorde met scorekaart: 5&4, 3&2, 1 up — elke score bij zijn eigen partijtje',
+      (uk.matchups || []).map((m, i) => `${naamVan[uk.matchupUids?.[i]?.a]}${naamVan[uk.matchupUids?.[i]?.b]} ${m.score}`), ['BC 5&4', 'AC 3&2', 'AB 1 up']);
+    R.check('v6.17.0 volgorde met scorekaart: narekenen zonder verschil', await verschillen(), 0);
+  }
+
   // ══ v6.12.0 (route stap 4b): spelers, accounts en registreren via de server ══
   // Wie wat mag blijft zoals de regels het nu toelaten (profielen: de
   // beheerder). Registreren gaat zonder inlog; de server leest zelf het
