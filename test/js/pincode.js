@@ -4,8 +4,8 @@
 //  Inloggen met je naam en zes cijfers die je zelf koos, naast het
 //  wachtwoord. Het toestel onthoudt de naam; daarna alleen nog de cijfers.
 //  De server bewaart en controleert de code (zetPincode, wisselPincode); de
-//  database is voor de app dicht. Niet voor de coördinator, de beheerder en de
-//  toernooileider, en niet op de toernooipagina (die heeft een eigen pincode).
+//  database is voor de app dicht. Sinds v6.19.1 voor iedereen; niet op de
+//  toernooipagina (die heeft een eigen pincode).
 // ============================================================
 import { auth, functions, httpsCallable, IS_TEST, IS_TOERNOOI_APP, loginNaamVan } from './config.js';
 import { signInWithCustomToken } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
@@ -26,7 +26,7 @@ function _onthoud(o) {
   catch (_) { /* privémodus: dan elke keer de naam intikken */ }
 }
 
-const magPincode = () => !IS_TOERNOOI_APP && store.huidigeBruiker?.rol === 'speler' && !store.huidigeBruiker?.kijktAlsSpeler;
+const magPincode = () => !IS_TOERNOOI_APP && ['speler', 'coordinator', 'toernooileider', 'beheerder'].includes(store.huidigeBruiker?.rol) && !store.huidigeBruiker?.kijktAlsSpeler;
 
 // ─── Het inlogscherm: 'dag' (alleen cijfers), 'pin' (naam + cijfers) of 'ww' ───
 let _stand = 'ww';
