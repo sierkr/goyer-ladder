@@ -15,6 +15,7 @@ import { renderRonde, showLadderChanges, ruimPartijLokaalOp, wachtOpScoreOpslag,
 import { getFirestore, doc, collection, onSnapshot, setDoc, getDoc, updateDoc, deleteDoc, getDocs, addDoc, query, where, orderBy } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { closeModal } from './admin.js';
 import { leesScores } from './scores.js';   // v6.7.0
+import { tekenUitslagKnop } from './uitslag-invullen.js';   // v6.17.0
 
 
 //  UITSLAGEN
@@ -195,6 +196,7 @@ async function verversScoresVan(p, maxLeeftijd = 0) {
 }
 
 function renderUitslagen() {
+  tekenUitslagKnop();   // v6.17.0
   const isBeheerder = isCoordinatorRol();
   // Aggregeer actieve partijen van alle ladders
   const actief = alleLadders.flatMap(l => l.actievePartijen || []);
@@ -256,12 +258,13 @@ function renderUitslagen() {
     return;
   }
   list.innerHTML = alleUitslagen.map((u, idx) => {
-    const heeftScorekaart = !!u.scoreTs;
+    // v6.17.0: een ingevulde uitslag heeft geen baan en geen scorekaart.
+    const heeftScorekaart = !!u.scoreTs && !u.toegevoegd;
     const ouderDan30Dagen = u.scoreTs && (Date.now() - u.scoreTs > 30 * 24 * 60 * 60 * 1000);
     return `
     <div style="padding:14px 16px;border-bottom:1px solid var(--border)">
       <div style="display:flex;justify-content:space-between;margin-bottom:6px">
-        <span style="font-weight:600">${esc(u.baan)}</span>
+        <span style="font-weight:600">${esc(u.toegevoegd ? 'Uitslag ingevuld' : u.baan)}</span>
         <span style="font-size:12px;color:var(--light)">${esc(u.datum)}</span>
       </div>
       <div style="font-size:12px;color:var(--mid);margin-bottom:8px">${u.spelers.map(n => esc(n)).join(' · ')}</div>

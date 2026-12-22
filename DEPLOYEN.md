@@ -19,7 +19,7 @@ versienummer op alle vier de plekken gelijk staat, draait de tests, zet de
 bestanden in je werkkopie van de repo (`~/goyer-ladder-repo`), pusht naar
 GitHub Pages, deployt de Firestore-regels en de Cloud Functions alleen als
 daar echt iets in wijzigde, en meet daarna na welke versie de site serveert.
-Bij `live` moet je eerst het versienummer overtypen.
+Bij `live` vraagt het script één keer om bevestiging: typ dan LIVE.
 
 Eenmalig nodig: een ssh-sleutel bij GitHub, `git clone` van de repo naar
 `~/goyer-ladder-repo` (bewust buiten OneDrive) en één keer `firebase login`.

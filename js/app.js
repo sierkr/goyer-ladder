@@ -62,6 +62,7 @@ import { openLadderInstellingen, slaLadderInstellingenOp, bevestigInstellingen, 
 // v6.13.1: de knock-out is weg (besluit Sierk 7 dec 2026); toggleAdminKaart
 // staat nu in config.js.
 import { toggleAdminKaart } from './config.js';
+import './uitslag-invullen.js';   // v6.17.0: zet zijn eigen namen op window
 
 // ─── Window exports ───────────────────────────────────────────
 window.showPage = showPage;
@@ -246,7 +247,7 @@ window.toggleAdminKaart = toggleAdminKaart;
 // ─── Versienummer — direct zetten zodat zichtbaar is dat app.js laadt ────────
 // v3.0.0-11.3: TEST-suffix als app draait onder /test/ (maakt productie vs test zichtbaar)
 document.addEventListener('DOMContentLoaded', () => {
-  const VERSION = 'v6.16.2';
+  const VERSION = 'v6.17.0';
   const IS_TEST = location.pathname.includes('/test/');
   const label = VERSION + (IS_TEST ? ' TEST' : '');
   const badge = document.getElementById('versie-badge');
@@ -291,7 +292,7 @@ window.kiesTRankingLadder = kiesTRankingLadder;
 // In plaats daarvan een niet-storende banner met "Update beschikbaar" knop.
 // Zo wordt scoring nooit onderbroken door een automatische reload.
 (function initVersieCheck() {
-  const LOKALE_VERSIE = 'v6.16.2';
+  const LOKALE_VERSIE = 'v6.17.0';
   let _versieCheckBezig = false;
   let _updateBannerZichtbaar = false;
 

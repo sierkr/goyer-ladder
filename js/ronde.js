@@ -2083,7 +2083,8 @@ function _deltaBadge(oud, nieuw) {
   return `<span style="color:var(--mid)">— (${oud})</span>`;
 }
 
-function showLadderChanges(changes, spelerRegels, melding) {
+// v6.17.0: `ook` = de andere spelers die verschoven (bij een ingevulde uitslag).
+function showLadderChanges(changes, spelerRegels, melding, ook) {
   // ────────────────────────────────────────────────────────────
   // v5.6.1 — WAT ER MIS WAS AAN DIT SCHERM.
   //
@@ -2126,6 +2127,12 @@ function showLadderChanges(changes, spelerRegels, melding) {
         </div>`;
     });
     h += '</div>';
+    if (Array.isArray(ook) && ook.length) {
+      h += `<div id="ladder-ook" style="margin-bottom:14px"><p style="font-size:13px;color:var(--mid);margin:0 0 6px">Ook verschoven</p>${
+        [...ook].sort((a, b) => (a.nieuw ?? 0) - (b.nieuw ?? 0)).map(r => `
+        <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;margin-top:4px">
+          <span>${esc(r.naam)}</span>${_deltaBadge(r.oud, r.nieuw)}</div>`).join('')}</div>`;
+    }
     document.getElementById('ladder-changes').innerHTML = h;
     document.getElementById('modal-ladder-result').classList.add('open');
     return;
