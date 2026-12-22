@@ -1284,6 +1284,122 @@ async function getInitieelWachtwoord(isTest) {
  * Input:  { targetUid: "<uid_van_te_resetten_speler>" }
  * Output: { success: true } of throws HttpsError
  */
+// ============================================================
+//  v6.18.0 — INLOGGEN MET NAAM EN PINCODE (Sierk, 22 dec 2026)
+// ------------------------------------------------------------
+//  Zes zelfgekozen cijfers naast het wachtwoord. Een inlogaccount is gedeeld
+//  tussen test en live, dus de pincode ook: hij staat altijd in de
+//  live-database, `pincodes/{uid}` (dicht voor de app), met een eigen zout en
+//  een trage afdruk (scrypt): een miljoen codes is anders zo doorgerekend.
+//  Op het profiel staat alleen `pincode: true/false`, voor de schermen.
+//
+//  Niet voor de coördinator, de beheerder en de toernooileider: zes cijfers
+//  zijn te licht voor wie alles kan wijzigen. Dat wordt bij het kiezen én bij
+//  elke inlog gekeken, in beide databases.
+//
+//  De sessie die hieruit komt is een GEWONE sessie, zonder `viaPin`: die
+//  stempel hoort bij de gedeelde toernooi-pincode en sluit de ladder af.
+// ============================================================
+const PINCODE_MAX_FOUT = 5;
+const PINCODE_SLOT_MS  = 15 * 60 * 1000;
+const _pincodeRef = (uid) => fsVoor(false).collection('pincodes').doc(uid);
+
+function _pincodeAfdruk(pin, zout) {
+  return new Promise((ok, mis) => crypto.scrypt(String(pin), zout, 32, (e, k) => (e ? mis(e) : ok(k.toString('hex')))));
+}
+
+// Codes die iemand als eerste probeert: allemaal gelijk, een rijtje op of af,
+// of een herhaald stukje (121212, 123123), of paren op rij (112233).
+function _teMakkelijkePincode(pin) {
+  const c = String(pin).split('').map(Number);
+  const stap = (d) => c.every((x, i) => i === 0 || (x - c[i - 1] + 10) % 10 === (d + 10) % 10);
+  return stap(0) || stap(1) || stap(-1) || /^(\d\d)\1\1$/.test(pin) || /^(\d\d\d)\1$/.test(pin) || /^(\d)\1(\d)\2(\d)\3$/.test(pin);
+}
+
+function _eisPincode(pin) {
+  if (typeof pin !== 'string' || !/^\d{6}$/.test(pin)) throw new HttpsError('invalid-argument', 'De pincode bestaat uit zes cijfers.');
+  if (_teMakkelijkePincode(pin)) throw new HttpsError('invalid-argument', 'Deze pincode is te makkelijk te raden. Kies een andere.');
+}
+
+const _isLeiding = (rol) => rol === 'coordinator' || rol === 'beheerder' || rol === 'toernooileider';
+async function _profielenVan(uid) {
+  return Promise.all([false, true].map(t => fsVoor(t).collection('spelers').doc(uid).get().catch(e => {
+    // De testdatabase mag ontbreken; de echte niet.
+    if (t) return { exists: false };
+    throw e;
+  })));
+}
+async function _magPincode(uid) {
+  const profielen = await _profielenVan(uid);
+  return profielen.some(p => p.exists) && !profielen.some(p => p.exists && _isLeiding((p.data() || {}).rol));
+}
+async function _bewaarPincode(uid, pin) {
+  const zout = crypto.randomBytes(16).toString('hex');
+  const afdruk = await _pincodeAfdruk(pin, zout);
+  await _pincodeRef(uid).set({ zout, afdruk, fouten: 0, laatsteFout: 0, gezetOp: Date.now() });
+  await _merkPincode(uid, true);
+}
+async function _wisPincode(uid) {
+  await _pincodeRef(uid).delete();
+  await _merkPincode(uid, false);
+}
+async function _merkPincode(uid, aan) {
+  await Promise.all((await _profielenVan(uid)).filter(p => p.exists).map(p => p.ref.update({ pincode: aan })));
+}
+
+/** zetPincode — kies of wijzig je eigen pincode. Input: { pin } */
+exports.zetPincode = onCall({ region: 'europe-west1' }, async (request) => {
+  weigerPinSessie(request);
+  weigerRondeSessie(request);
+  const uid = request.auth?.uid;
+  if (!uid) throw new HttpsError('unauthenticated', 'Je moet ingelogd zijn.');
+  _eisPincode(request.data?.pin);
+  if (!(await _magPincode(uid))) throw new HttpsError('permission-denied', 'Voor dit account is er geen pincode. Log in met je wachtwoord.');
+  await _bewaarPincode(uid, request.data.pin);
+  return { success: true };
+});
+
+/** wisselPincode — inloggen. Input: { login, pin }. Output: { customToken } */
+exports.wisselPincode = onCall({ region: 'europe-west1' }, async (request) => {
+  const login = String(request.data?.login ?? '').trim().toLowerCase().slice(0, 120);
+  const pin   = String(request.data?.pin ?? '').trim();
+  if (!login) throw new HttpsError('invalid-argument', 'Vul je login in.');
+  if (!/^\d{6}$/.test(pin)) throw new HttpsError('invalid-argument', 'De pincode bestaat uit zes cijfers.');
+  // Eén antwoord voor "bestaat niet", "geen pincode" en "verkeerd": zo is niet
+  // te raden wie er een account heeft.
+  const klopNiet = () => new HttpsError('permission-denied', 'Login of pincode klopt niet. Heb je nog geen pincode, log dan in met je wachtwoord.');
+  let uid;
+  try { uid = (await getAuth().getUserByEmail(login.includes('@') ? login : login + EMAIL_SUFFIX)).uid; }
+  catch (e) {
+    if (e?.code === 'auth/user-not-found' || e?.code === 'auth/invalid-email') { await _pincodeAfdruk(pin, 'niemand'); throw klopNiet(); }
+    throw e;
+  }
+  // De poging telt vóór het vergelijken, in een eigen transactie: zo glippen
+  // er bij veel pogingen tegelijk niet meer dan vijf doorheen. (Een fout die
+  // je IN een transactie gooit, draait ook de teller terug.)
+  const nu = Date.now();
+  const ref = _pincodeRef(uid);
+  const st = await fsVoor(false).runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) return null;
+    const d = snap.data() || {};
+    const fouten = nu - (d.laatsteFout || 0) < PINCODE_SLOT_MS ? (d.fouten || 0) : 0;
+    if (fouten >= PINCODE_MAX_FOUT) return { slot: true };
+    tx.update(ref, { fouten: fouten + 1, laatsteFout: nu });
+    return d;
+  });
+  if (st?.slot) throw new HttpsError('resource-exhausted', 'Te vaak een verkeerde pincode. Probeer het over 15 minuten opnieuw, of log in met je wachtwoord.');
+  const afdruk = await _pincodeAfdruk(pin, st ? st.zout : 'niemand');
+  if (!st || !crypto.timingSafeEqual(Buffer.from(afdruk), Buffer.from(st.afdruk))) throw klopNiet();
+  if (!(await _magPincode(uid))) throw klopNiet();
+  await ref.update({ fouten: 0, laatsteFout: 0 });
+  try { return { customToken: await getAuth().createCustomToken(uid) }; }
+  catch (e) {
+    console.error('wisselPincode: createCustomToken mislukt:', e);
+    throw new HttpsError('internal', 'Inloggen mislukt, probeer het opnieuw.');
+  }
+});
+
 exports.resetSpelerWachtwoord = onCall(
   { region: 'europe-west1' },
   async (request) => {
@@ -1336,6 +1452,8 @@ exports.resetSpelerWachtwoord = onCall(
       await fs.doc(`spelers/${targetUid}`).update({
         eersteLogin: true
       });
+      // v6.18.0: de pincode gaat mee; de speler kiest een nieuwe bij het inloggen.
+      await _wisPincode(targetUid);
 
       return {
         success: true,
@@ -1380,6 +1498,11 @@ exports.voltooiEersteLogin = onCall(
       throw new HttpsError('invalid-argument', 'Ongeldige handicap.');
     }
 
+    // v6.18.0: vooraf keuren, zodat er bij een te makkelijke code niets half
+    // gebeurt. Oude app-versies sturen geen pincode.
+    const pincode = data?.pincode ?? null;
+    if (pincode !== null) _eisPincode(pincode);
+
     // v5.5.0 — WAT HIER MIS WAS. Ook deze functie schreef via
     // admin.firestore() en dus altijd naar productie. Een speler die in /test/
     // het eerste-loginscherm invulde, kreeg eersteLogin:false én zijn nieuwe
@@ -1403,6 +1526,8 @@ exports.voltooiEersteLogin = onCall(
     try {
       // Stap 4: Auth-wachtwoord zetten (Admin SDK — geen recentheidseis)
       await getAuth().updateUser(auth.uid, { password: nieuwWachtwoord });
+
+      if (pincode !== null && await _magPincode(auth.uid)) await _bewaarPincode(auth.uid, pincode);   // v6.18.0
 
       // Stap 5: profiel bijwerken — hcp + eersteLogin:false
       await spelerRef.update({ hcp, eersteLogin: false });
@@ -5086,6 +5211,7 @@ exports.verwijderSpeler = onCall(
       uit += r.eraf || 0;
     }
     if (snap.exists) await ref.delete();
+    if (data?.isTest !== true) await _pincodeRef(uid).delete();   // v6.18.0
     return { success: true, ladders: uit, naam: snap.exists ? (snap.data() || {}).naam || null : null };
   }
 );

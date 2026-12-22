@@ -1739,6 +1739,62 @@ async function main() {
     R.check('v6.17.0 volgorde met scorekaart: narekenen zonder verschil', await verschillen(), 0);
   }
 
+  // ══ v6.18.0: inloggen met naam en pincode ══
+  {
+    const probeer = async fn => { try { return await fn(); } catch (e) { return { fout: e.status || e.message, bericht: e.message }; } };
+    await zetLadderKlaar();
+    await db.doc('ladder/config').set({ initieelWachtwoord: 'begin123' }, { merge: true });
+    const mail = 'piet.pin@mpladder.stb', PIET = 'uid_piet_pin_00000000000';
+    await getAuth().deleteUser(PIET).catch(() => {});
+    await getAuth().createUser({ uid: PIET, email: mail, password: 'geheim99' });
+    await db.doc(`spelers/${PIET}`).set({ naam: 'Piet Pin', rol: 'speler', hcp: 10, email: mail });
+    const tokenPiet = await tokenVoor(PIET);
+    const inlog = (pin, login = 'Piet.Pin') => probeer(() => roepAan('wisselPincode', { login, pin }, null));
+    const blad = async () => (await db.doc(`pincodes/${PIET}`).get()).data();
+    const vlag = async () => (await db.doc(`spelers/${PIET}`).get()).data()?.pincode;
+
+    const geen = await inlog('482913');
+    R.check('v6.18.0 pincode: nog geen code gekozen → geweigerd', geen?.fout, 'PERMISSION_DENIED');
+    R.check('v6.18.0 pincode: onbekende naam geeft precies hetzelfde antwoord', (await inlog('482913', 'bestaat.niet'))?.bericht, geen?.bericht);
+    R.check('v6.18.0 pincode: kiezen zonder inlog mag niet', (await probeer(() => roepAan('zetPincode', { pin: '482913' }, null)))?.fout, 'UNAUTHENTICATED');
+    R.check('v6.18.0 pincode: te makkelijk geweigerd', (await probeer(() => roepAan('zetPincode', { pin: '123456' }, tokenPiet)))?.fout, 'INVALID_ARGUMENT');
+    R.check('v6.18.0 pincode: vijf cijfers geweigerd', (await probeer(() => roepAan('zetPincode', { pin: '48291' }, tokenPiet)))?.fout, 'INVALID_ARGUMENT');
+    R.check('v6.18.0 pincode: niet voor de beheerder', (await probeer(() => roepAan('zetPincode', { pin: '482913' }, tokenBeh)))?.fout, 'PERMISSION_DENIED');
+    R.check('v6.18.0 pincode: kiezen lukt', (await roepAan('zetPincode', { pin: '482913' }, tokenPiet))?.success, true);
+    R.check('v6.18.0 pincode: op het profiel alleen dat hij er is', await vlag(), true);
+    R.check('v6.18.0 pincode: de code staat nergens leesbaar', JSON.stringify([await blad(), (await db.doc(`spelers/${PIET}`).get()).data()]).includes('482913'), false);
+
+    const goed = await inlog('482913');
+    const claims = JSON.parse(Buffer.from(String(goed?.customToken || '..').split('.')[1] || 'e30', 'base64').toString('utf8'));
+    R.check('v6.18.0 pincode: inloggen met naam en code, zonder toernooistempel', [claims.uid, claims.claims?.viaPin], [PIET, undefined]);
+
+    for (let i = 0; i < 4; i++) await inlog('111112');
+    R.check('v6.18.0 slot: na vier fouten werkt de goede code nog, en de teller begint opnieuw', [!!(await inlog('482913'))?.customToken, (await blad())?.fouten], [true, 0]);
+    const tegelijk = await Promise.all(Array.from({ length: 9 }, () => inlog('111112')));
+    R.check('v6.18.0 slot: negen fouten tegelijk → hoogstens vijf pogingen, de rest op slot',
+      [tegelijk.filter(x => x.fout === 'PERMISSION_DENIED').length <= 5, tegelijk.some(x => x.fout === 'RESOURCE_EXHAUSTED')], [true, true]);
+    R.check('v6.18.0 slot: ook de goede code werkt nu niet', (await inlog('482913'))?.fout, 'RESOURCE_EXHAUSTED');
+    const ww = await fetch('http://127.0.0.1:9099/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=fake-api-key',
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: mail, password: 'geheim99', returnSecureToken: true }) });
+    R.check('v6.18.0 slot: het wachtwoord blijft werken', !!(await ww.json()).idToken, true);
+    await db.doc(`pincodes/${PIET}`).update({ laatsteFout: Date.now() - 16 * 60000 });
+    R.check('v6.18.0 slot: na een kwartier weer open', !!(await inlog('482913'))?.customToken, true);
+
+    await db.doc(`spelers/${PIET}`).update({ rol: 'coordinator' });
+    R.check('v6.18.0 pincode: wie coördinator wordt, komt er niet meer mee binnen', (await inlog('482913'))?.fout, 'PERMISSION_DENIED');
+    await db.doc(`spelers/${PIET}`).update({ rol: 'speler' });
+
+    await roepAan('resetSpelerWachtwoord', { targetUid: PIET }, tokenBeh);
+    R.check('v6.18.0 reset: de pincode is gewist', [await blad(), await vlag(), (await inlog('482913'))?.fout], [undefined, false, 'PERMISSION_DENIED']);
+    const mis = await probeer(() => roepAan('voltooiEersteLogin', { nieuwWachtwoord: 'nieuw1234', hcp: 9, pincode: '000000' }, tokenPiet));
+    R.check('v6.18.0 eerste login: te makkelijke code → niets half gedaan', [mis?.fout, (await db.doc(`spelers/${PIET}`).get()).data()?.eersteLogin], ['INVALID_ARGUMENT', true]);
+    await roepAan('voltooiEersteLogin', { nieuwWachtwoord: 'nieuw1234', hcp: 9, pincode: '735190' }, tokenPiet);
+    R.check('v6.18.0 eerste login: nieuwe pincode werkt meteen', !!(await inlog('735190'))?.customToken, true);
+    await roepAan('verwijderSpeler', { uid: PIET }, tokenBeh);
+    R.check('v6.18.0 speler verwijderd: pincode weg', [await blad(), (await inlog('735190'))?.fout], [undefined, 'PERMISSION_DENIED']);
+    await getAuth().deleteUser(PIET).catch(() => {});
+  }
+
   // ══ v6.12.0 (route stap 4b): spelers, accounts en registreren via de server ══
   // Wie wat mag blijft zoals de regels het nu toelaten (profielen: de
   // beheerder). Registreren gaat zonder inlog; de server leest zelf het

@@ -3,6 +3,7 @@
 //  Primaire identifier: Firebase Auth uid
 //  Bron van waarheid:   spelers/{uid} (profiel), standen/{uid} (ranking)
 // ============================================================
+import { tekenInlogscherm, inlogStand, pincodeInloggen, meldWachtwoordInlog, naInloggen, pincodeFout, pincodeIsGezet, magPincode } from './pincode.js';   // v6.18.0
 import { db, auth, googleProvider, STATE_DOC, USERS_DOC,
   BANEN_DOC, ARCHIEF_DOC, UITDAGINGEN_DOC, TOERNOOI_DOC, TOERNOOIEN_COL,
   INVITE_DOC, SNAPSHOTS_COL, LADDERS_COL, DEFAULT_STATE, esc, escAttr,
@@ -143,6 +144,7 @@ function setIngelogdVanafProfiel(firebaseUser, profiel) {
     kijktAlsSpeler: alsSpeler,   // v5.47.0: de gele balk
     spelerId:       firebaseUser.uid,
     eersteLogin:    profiel.eersteLogin === true, // v3.0.0-11
+    heeftPincode:   profiel.pincode === true,     // v6.18.0: de code zelf staat alleen op de server
     toernooiSpeler: profiel.toernooiSpeler === true, // v3.0.0-11.74
     toernooiNaam:   profiel.toernooiNaam   || null,  // v3.0.0-11.74
     // v4.2.0: puntensysteem — alleen dit account ziet/wijzigt de ruwe punten.
@@ -209,7 +211,7 @@ function toonEersteLoginScherm() {
     <div class="modal" style="max-width:380px;border-radius:16px;max-height:90vh">
       <h3>Welkom ${esc(huidigeBruiker.gebruikersnaam.split(' ')[0])}! 👋</h3>
       <p style="font-size:13px;color:var(--mid);margin-bottom:16px">
-        Stel je handicap in en kies een eigen wachtwoord om door te gaan.
+        Stel je handicap in en kies een eigen wachtwoord${magPincode() ? ' en pincode' : ''} om door te gaan.
       </p>
       <div class="form-group">
         <label>Playing handicap (18 holes)</label>
@@ -223,6 +225,14 @@ function toonEersteLoginScherm() {
         <label>Wachtwoord nogmaals</label>
         <input type="password" id="el-pass-2" autocomplete="new-password" style="width:100%" placeholder="Herhaal wachtwoord">
       </div>
+      ${magPincode() ? `<div class="form-group">
+        <label>Pincode (zes cijfers, daarmee log je voortaan in)</label>
+        <input type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" id="el-pin-1" autocomplete="off" style="width:100%" placeholder="Kies een pincode">
+      </div>
+      <div class="form-group">
+        <label>Pincode nogmaals</label>
+        <input type="password" inputmode="numeric" pattern="[0-9]*" maxlength="6" id="el-pin-2" autocomplete="off" style="width:100%" placeholder="Herhaal pincode">
+      </div>` : ''}
       <div id="el-fout" style="display:none;color:var(--red);font-size:13px;margin-bottom:10px"></div>
       <button class="btn btn-primary btn-block" onclick="slaEersteLoginOp()" style="margin-top:8px">
         Opslaan en verder
@@ -255,6 +265,11 @@ async function slaEersteLoginOp() {
     foutEl.style.display = 'block'; return;
   }
 
+  // v6.18.0: de speler kiest hier ook zijn pincode (na een reset opnieuw).
+  const pincode = document.getElementById('el-pin-1')?.value.trim() ?? null;
+  const pinMis = pincode === null ? null : pincodeFout(pincode, document.getElementById('el-pin-2').value.trim());
+  if (pinMis) { foutEl.textContent = pinMis; foutEl.style.display = 'block'; return; }
+
   const hcpInt = Math.round(hcp);
   if (btnEl) { btnEl.disabled = true; btnEl.textContent = 'Bezig...'; }
 
@@ -270,7 +285,7 @@ async function slaEersteLoginOp() {
     // productiedatabase — ook vanuit /test/. Gevolg: het eerste-loginscherm
     // bleef in test elke keer terugkomen, terwijl de echte handicap van die
     // speler werd overschreven.
-    await voltooiFn({ nieuwWachtwoord: pass1, hcp: hcpInt, isTest: IS_TEST });
+    await voltooiFn({ nieuwWachtwoord: pass1, hcp: hcpInt, isTest: IS_TEST, ...(pincode ? { pincode } : {}) });
 
     // hcp-sync naar standen/{uid} in alle ladders waar speler in zit. Niet-kritisch:
     // fouten hier blokkeren het voltooien van de eerste-login niet meer (wachtwoord
@@ -292,6 +307,7 @@ async function slaEersteLoginOp() {
 
     // Lokale state bijwerken en modal sluiten
     store.huidigeBruiker.eersteLogin = false;
+    if (pincode) pincodeIsGezet();
     document.getElementById('modal-eerste-login')?.remove();
     toast('Profiel compleet ✓');
   } catch(e) {
@@ -509,6 +525,7 @@ async function vervolgIngelogd() {
   if (huidigeBruiker.eersteLogin && !isPinSessie()) {
     toonEersteLoginScherm();
   }
+  naInloggen(isPinSessie() || !!rondeVanSessie());   // v6.18.0
 
   setTimeout(() => {
     const wrap = document.getElementById('ladder-kaarten');
@@ -524,6 +541,7 @@ function toonLoginFout(msg) {
 }
 
 async function loginSubmit() {
+  if (inlogStand() !== 'ww') return pincodeInloggen();   // v6.18.0
   const invoer    = document.getElementById('login-email').value.trim();
   const wachtwoord = document.getElementById('login-pass').value;
   document.getElementById('login-fout').style.display = 'none';
@@ -533,6 +551,7 @@ async function loginSubmit() {
   // Anders behandel als volledig emailadres (backward compat voor legacy accounts).
   const email = invoer.includes('@') ? invoer.toLowerCase() : (invoer.toLowerCase() + EMAIL_SUFFIX);
   try {
+    meldWachtwoordInlog();   // v6.18.0: daarna één keer vragen om een pincode
     await signInWithEmailAndPassword(auth, email, wachtwoord);
     return;
   } catch(e) {
@@ -588,6 +607,7 @@ async function loginSubmit() {
 let _toernooiInlog = null;   // { id, naam } van het toernooi dat nu loopt
 
 async function vulToernooiInlog() {
+  tekenInlogscherm();   // v6.18.0: loopt mee bij elk openen van het inlogscherm
   const blok = document.getElementById('toernooi-inlog');
   if (!blok) return;
   blok.style.display = 'none';

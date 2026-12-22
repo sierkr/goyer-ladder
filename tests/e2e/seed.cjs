@@ -39,6 +39,7 @@ async function main() {
     uids[s.sleutel] = user.uid;
     await db.doc(`spelers/${user.uid}`).set({
       uid: user.uid, naam: s.naam, email, rol: s.rol, hcp: s.hcp, eersteLogin: s.eersteLogin,
+      pincode: s.rol === 'speler' && !s.eersteLogin,   // v6.18.0: geen vraag om een pincode na elke inlog
     });
   }
 
