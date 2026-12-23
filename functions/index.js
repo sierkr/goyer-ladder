@@ -2715,6 +2715,12 @@ async function _wijzigLeden(fs, ladderRef, ladderId, door, erbij, eraf, { uitnod
         const ref = ladderRef.collection('standen').doc(u);
         if (echtErbij.includes(u)) tx.set(ref, { rank: i + 1, partijen: 0, gewonnen: 0, prevRank: null }, { merge: true });
         else if ((standen[u] || {}).rank !== i + 1) tx.set(ref, { rank: i + 1 }, { merge: true });
+        // v6.22.3: de punten nummeren mee. Bleven ze staan, dan had de rest de
+        // punten van zijn oude plek en schoof een nieuwe speler bij de eerste
+        // puntenaanpassing boven de onderste leden (Sierk, 23 dec 2026).
+        const score = scoreVoorPositie(i + 1);
+        tx.set(ladderRef.collection('punten').doc(u), { score, basisScore: score, bijgewerkt: nu,
+          ...(echtErbij.includes(u) ? { activiteitVerschuiving: 0 } : {}) }, { merge: true });
       });
       teAnnuleren.forEach((x, i) => {
         const b = bladen[i];
@@ -2951,6 +2957,21 @@ function rekenSeizoenDoor(begin, stappen, cfg) {
   };
 }
 
+// v6.22.3: tot 6.22.2 schreef Opslaan in het venster Spelers voor ELKE speler
+// een regel "punten", ook als er niets gewijzigd was. Bij het doorrekenen zette
+// zo'n regel de speler vast op zijn plek van dat moment, zodat een later
+// ingevulde oudere uitslag niets meer verschoof. Een regel telt daarom alleen
+// als de speler zelf van plek veranderde ten opzichte van de regel ervóór.
+// `log` staat op volgorde. Is de plek van ervóór onbekend, dan telt de regel.
+function _puntenZonderVerschil(log) {
+  const uit = new Set(), plek = {};
+  (log || []).forEach(g => {
+    if (g.soort === 'punten' && Array.isArray(g.volgorde) && plek[g.uid] > 0 && plek[g.uid] === g.volgorde.indexOf(g.uid) + 1) uit.add(g._id);
+    (Array.isArray(g.stand) ? g.stand : []).forEach(r => { if (r && r.uid) plek[r.uid] = r.rank; });
+  });
+  return uit;
+}
+
 // Leest alles wat er voor het doorrekenen nodig is en zet het in volgorde.
 // `keuzes`: { [partijId]: { telt: bool, omdraaien: [index van het partijtje] } }
 // `toegevoegd`: [{ scoreTs, a, b, winnaar }]
@@ -3062,7 +3083,9 @@ async function _seizoenGegevens(fs, ladderRef, keuzes = {}, toegevoegd = [], uit
   // v6.16.0: elk krijgt een regel in `gebeurtenissen` (voor het venster, met
   // "telt mee") en telt alleen mee als hij niet in uitSet staat.
   const overgeslagen = [], gebeurtenissen = [];
+  const losseOpslag = _puntenZonderVerschil(log);   // v6.22.3
   log.forEach(g => {
+    if (losseOpslag.has(g._id)) return;
     const t = g.op || 0;
     const id = g._id;
     const telt = !uitSet.has(id);
@@ -3593,6 +3616,7 @@ exports.pasPuntenAan = onCall(
     spelerIds.forEach(uid => {
       if (scoreMap[uid] == null) scoreMap[uid] = scoreVoorPositie(rankMap[uid] || spelerIds.length);
     });
+    const oudeScore = scoreMap[targetUid];
     scoreMap[targetUid] = nieuweScore;
 
     // v6.2.0: daarna eventueel "zonder partijen onderaan".
@@ -3601,6 +3625,11 @@ exports.pasPuntenAan = onCall(
         .sort((a, b) => (scoreMap[b] ?? -Infinity) - (scoreMap[a] ?? -Infinity))
         .map(uid => ({ uid, partijen: partijenMap[uid] || 0 })),
       cfg.zonderPartijenOnderaan === true).map(r => r.uid);
+
+    // v6.22.3: dezelfde punten en niemand verschuift = geen aanpassing. Niets
+    // schrijven en geen logboekregel: die zou de speler bij het doorrekenen
+    // vastzetten op deze plek.
+    if (oudeScore === nieuweScore && volg.every((uid, i) => rankMap[uid] === i + 1)) return volg;
 
     volg.forEach((uid, i) => {
       tx.set(standenCol.doc(uid), { rank: i + 1 }, { merge: true });

@@ -1605,6 +1605,58 @@ test.describe.serial('Spelvormen', () => {
     }
   });
 
+  // v6.22.3: Opslaan stuurde tot 6.22.2 de punten van ALLE spelers opnieuw.
+  test('BEHEER-LEDEN PUNTEN: alleen gewijzigde punten worden opgeslagen, een nieuwe speler staat onderaan', async ({ page }) => alsBeheerder(async () => {
+    test.setTimeout(180000);
+    page.on('dialog', d => d.accept());
+    const doc = async naam => (await beheerDb.collection('spelers').where('naam', '==', naam).get()).docs[0];
+    const anna = (await doc('Anna Speler')).id, bram = (await doc('Bram Speler')).id, cees = (await doc('Cees Speler')).id;
+    const beheerders = (await beheerDb.collection('spelers').where('rol', '==', 'beheerder').get()).docs;
+    const L = 'puntenproef';
+    for (const b of beheerders) await b.ref.update({ puntenBeheerder: true });
+    await beheerDb.doc(`ladders/${L}`).set({ naam: 'Puntenproef', spelerIds: [anna, bram], uitslagen: [], actievePartijen: [], standVersie: 0,
+      config: { laagStijg: 4, laagZak: 2, hoogStijg: 1, hoogZak: 1 } });
+    for (const [i, u] of [anna, bram].entries()) {
+      await beheerDb.doc(`ladders/${L}/standen/${u}`).set({ rank: i + 1, partijen: 0, gewonnen: 0 });
+      // Punten van een oude, lagere plek (zoals na het verwijderen van spelers).
+      await beheerDb.doc(`ladders/${L}/punten/${u}`).set({ score: 999000 - i * 100, basisScore: 999000 - i * 100, activiteitVerschuiving: 0 });
+    }
+    const stand = async () => Object.fromEntries((await beheerDb.collection(`ladders/${L}/standen`).get()).docs.map(d => [d.id, d.data().rank]));
+    const log = async () => (await beheerDb.collection(`ladders/${L}/gebeurtenissen`).get()).docs.map(d => d.data()).sort((a, b) => a.nr - b.nr).map(x => x.soort);
+    const open = async () => {
+      await page.locator('#admin-ladders-list .admin-row', { hasText: 'Puntenproef' }).locator('button:has-text("Beheren")').click();
+      await page.click('#ladder-beheren-knoppen button:has-text("Spelers")');
+      await expect(page.locator('#modal-ladder-spelers')).toHaveClass(/open/, { timeout: 15000 });
+    };
+    const opslaan = async () => {
+      await page.click('#modal-ladder-spelers button:has-text("Opslaan")');
+      await expect(page.locator('#modal-ladder-spelers')).not.toHaveClass(/open/, { timeout: 20000 });
+    };
+    try {
+      await inloggen(page, 'coord');
+      await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+      await page.click('#nav-admin-btn');
+      await page.click('#admin-sectie-ladders .card-header');
+      await expect(page.locator('#admin-ladders-list .admin-row', { hasText: 'Puntenproef' })).toBeVisible({ timeout: 20000 });
+      await open();
+      await expect(page.locator(`input[data-punten-uid="${anna}"]`), 'de punten staan in beeld').toHaveValue('999000');
+      await page.locator(`#ladder-spelers-lijst input[type=checkbox][value="${cees}"]`).check();
+      await opslaan();
+      expect(await log(), 'alleen een regel "leden", geen punten').toEqual(['leden']);
+      expect(await stand(), 'Cees onderaan').toEqual({ [anna]: 1, [bram]: 2, [cees]: 3 });
+      await open();
+      await expect(page.locator(`input[data-punten-uid="${anna}"]`), 'de punten zijn opnieuw genummerd').toHaveValue('1000000');
+      await page.fill(`input[data-punten-uid="${cees}"]`, '1000100');
+      await expect(page.locator(`#punten-positie-${cees}`)).toHaveText('#1');
+      await opslaan();
+      expect(await log(), 'precies één puntenregel, van Cees').toEqual(['leden', 'punten']);
+      expect(await stand()).toEqual({ [cees]: 1, [anna]: 2, [bram]: 3 });
+    } finally {
+      for (const b of beheerders) await b.ref.set(b.data());
+      await beheerDb.recursiveDelete(beheerDb.doc(`ladders/${L}`));
+    }
+  }));
+
   // ============================================================
   //  v6.9.0 (route stap 2b) — NAREKENEN IN BEHEER
   // ------------------------------------------------------------
