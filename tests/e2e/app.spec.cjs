@@ -199,7 +199,12 @@ test.describe('Inloggen en ladderstand', () => {
 // eerste omvalt, in plaats van een tweede, verwarrende fout te tonen.
 test.describe.serial('Partij en scores', () => {
 
-  test('partij starten en scores invoeren blijft bewaard na herladen', async ({ page }) => {
+  test('partij starten en scores invoeren blijft bewaard na herladen', async ({ page }, info) => {
+    // Valt er een proef in deze serie om, dan begint de hele serie opnieuw: eerst de partij van de vorige poging weg.
+    if (info.retry) {
+      for (const d of (await beheerDb.collection('ladders/mp/partijen').get()).docs) await beheerDb.recursiveDelete(d.ref);
+      await beheerDb.doc('ladders/mp').update({ actievePartijen: [] });
+    }
     await inloggen(page, 'anna');
     await expect(page.locator('#page-ladder')).toHaveClass(/active/, { timeout: 20000 });
     // v5.4.9: wacht tot de namen er echt zijn. startPartij() weigert met
@@ -570,6 +575,10 @@ test.describe.serial('Partij en scores', () => {
       await paginaA.click('#nav-ronde-btn');
       const n = paginaA.locator('#scorecard-body input[type=number]');
       await expect(n.first()).toBeVisible({ timeout: 20000 });
+      // v6.22.2: de kaart staat er een tel eerder dan de scores (gemeten: leeg op 0 ms,
+      // gevuld binnen 100 ms). Meteen lezen gaf op GitHub steeds een lege kaart (run 261).
+      await expect(n.nth(0)).toHaveValue('4', { timeout: 5000 }).catch(() => {});
+      await expect(n.nth(1)).toHaveValue('5', { timeout: 5000 }).catch(() => {});
       return [await n.nth(0).inputValue(), await n.nth(1).inputValue()];
     }, { timeout: 60000, message: 'beide scores staan er na herladen nog' })
       .toEqual(['4', '5']);
