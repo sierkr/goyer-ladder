@@ -669,6 +669,14 @@ function puntenVeldGewijzigd(uid, waarde) {
 }
 window.puntenVeldGewijzigd = puntenVeldGewijzigd;
 
+// v6.22.3: de puntenvelden die anders zijn dan bij het openen van het venster
+// (`defaultValue` = wat er toen in stond), van wie in de ladder blijft.
+function gewijzigdePunten(velden, blijven) {
+  return [...velden]
+    .filter(v => v.value !== '' && v.value !== v.defaultValue && Number.isFinite(Number(v.value)) && blijven.includes(v.dataset.puntenUid))
+    .map(v => ({ uid: v.dataset.puntenUid, score: Number(v.value) }));
+}
+
 async function slaLadderSpelersOp() {
   try {
     const ladderId = _ladderSpelersId;
@@ -684,6 +692,19 @@ async function slaLadderSpelersOp() {
     const huidigeUids = new Set(ladderData.spelerIds || []);
     const nieuweUids  = geselecteerdeUids.filter(uid => !huidigeUids.has(uid));
 
+    // v4.2.0: handmatige puntenaanpassingen opslaan (alleen als dit scherm
+    // voor de puntenbeheerder geopend was — anders is _puntenModalScores leeg).
+    // v6.22.3: alleen wat echt gewijzigd is, en vóór de leden: de getallen op
+    // het scherm horen bij de punten van nu, en het wijzigen van de leden
+    // nummert de punten opnieuw.
+    if (huidigeBruiker?.puntenBeheerder === true) {
+      for (const { uid, score } of gewijzigdePunten(document.querySelectorAll('#ladder-spelers-lijst input[data-punten-uid]'), geselecteerdeUids)) {
+        try {
+          await _pasPuntenAanFn({ ladderId, isTest: IS_TEST, uid, score });
+        } catch(e) { console.error('pasPuntenAan mislukt voor', uid, e); toast('Puntenaanpassing voor één speler mislukt'); }
+      }
+    }
+
     // v6.8.0 (route stap 2a): via de server, in één keer met een regel in het
     // logboek: nieuwe spelers onderaan met tellers op 0, wie is uitgevinkt eruit
     // (stand weg, lopende partijen geannuleerd), de leden opnieuw 1..N.
@@ -692,20 +713,6 @@ async function slaLadderSpelersOp() {
     // tellers op 0. Dat gedrag blijft.
     const eraf = [...huidigeUids].filter(uid => !geselecteerdeUids.includes(uid));
     await wijzigLadderLedenOpServer(ladderId, { erbij: nieuweUids, eraf });
-
-    // v4.2.0: handmatige puntenaanpassingen opslaan (alleen als dit scherm
-    // voor de puntenbeheerder geopend was — anders is _puntenModalScores leeg).
-    if (huidigeBruiker?.puntenBeheerder === true) {
-      const puntenInputs = document.querySelectorAll('#ladder-spelers-lijst input[data-punten-uid]');
-      for (const input of puntenInputs) {
-        const uid = input.dataset.puntenUid;
-        const nieuw = input.value === '' ? null : Number(input.value);
-        if (nieuw == null || !Number.isFinite(nieuw)) continue;
-        try {
-          await _pasPuntenAanFn({ ladderId, isTest: IS_TEST, uid, score: nieuw });
-        } catch(e) { console.error('pasPuntenAan mislukt voor', uid, e); toast('Puntenaanpassing voor één speler mislukt'); }
-      }
-    }
 
     const idx = alleLadders.findIndex(l => l.id === ladderId);
     if (idx >= 0) {

@@ -1631,6 +1631,66 @@ async function main() {
     await db.doc(`spelers/${SPELER_C}`).set({ rol: 'speler' }, { merge: true });
   }
 
+  // ══ v6.22.3: punten nummeren mee, loze opslagen zetten niemand vast ══
+  {
+    const D = 'uid_speler_d_00000000000', E = 'uid_speler_e_00000000000', F = 'uid_speler_f_00000000000';
+    const naamVan = { [SPELER_A]: 'A', [SPELER_B]: 'B', [SPELER_C]: 'C', [D]: 'D', [E]: 'E', [F]: 'F' };
+    const orde = async () => (await huidigeStandRijen()).map(r => naamVan[r.uid]).join('');
+    const blad = async () => (await db.doc('ladders/mp').get()).data() || {};
+    const punten = async () => Object.fromEntries((await db.collection('ladders/mp/punten').get()).docs.map(d => [naamVan[d.id], d.data()]));
+    const wacht = (ms = 30) => new Promise(r => setTimeout(r, ms));
+    const klaar = async (ids) => {
+      await zetLadderKlaar();
+      await db.doc('ladders/mp/partijen/p1').delete();
+      for (const u of [D, E, F]) await db.doc(`spelers/${u}`).set({ naam: naamVan[u], rol: 'speler', hcp: 10 });
+      await db.doc(`spelers/${BEHEERDER}`).set({ puntenBeheerder: true }, { merge: true });
+      await db.doc('ladders/mp').update({ spelerIds: ids, actievePartijen: [] });
+      await db.doc(`ladders/mp/standen/${SPELER_A}`).set({ rank: 1, partijen: 0, gewonnen: 0 });
+      await roepAan('startNieuwSeizoen', { ladderId: 'mp', volgorde: ids, naam: 'Punten' }, tokenBeh);
+      for (const [i, u] of ids.entries()) await db.doc(`ladders/mp/punten/${u}`).set({ score: 1000000 - i * 100, basisScore: 1000000 - i * 100, activiteitVerschuiving: 1 });
+      await wacht();
+    };
+
+    // Wat op 23 dec 2026 op MP gebeurde: spelers eraf, één erbij, en Opslaan
+    // stuurde ieders eigen punten nog een keer.
+    await klaar([SPELER_A, SPELER_B, SPELER_C, D, E]);
+    await roepAan('wijzigLadderLeden', { ladderId: 'mp', eraf: [SPELER_A, SPELER_B] }, tokenBeh);
+    await roepAan('wijzigLadderLeden', { ladderId: 'mp', erbij: [F] }, tokenBeh);
+    const p1 = await punten();
+    R.check('v6.22.3 leden: de punten nummeren mee', ['C', 'D', 'E', 'F'].map(k => p1[k]?.score), [1000000, 999900, 999800, 999700]);
+    R.check('v6.22.3 leden: activiteitscorrectie van wie blijft ongemoeid, van de nieuwe 0', [p1.C?.activiteitVerschuiving, p1.F?.activiteitVerschuiving], [1, 0]);
+    const versie = (await blad()).standVersie;
+    for (const u of [SPELER_C, D, E, F]) await roepAan('pasPuntenAan', { ladderId: 'mp', uid: u, score: p1[naamVan[u]]?.score ?? 999700 }, tokenBeh);
+    R.check('v6.22.3 leden: de nieuwe speler blijft onderaan', await orde(), 'CDEF');
+    R.check('v6.22.3 punten: zelfde punten = geen logboekregel, correctie blijft', [(await blad()).standVersie, (await punten()).C?.activiteitVerschuiving], [versie, 1]);
+    const pa = await roepAan('pasPuntenAan', { ladderId: 'mp', uid: F, score: 999950 }, tokenBeh);
+    R.check('v6.22.3 punten: een echte wijziging werkt nog', [pa?.nieuwePositie, await orde(), (await blad()).standVersie], [2, 'CFDE', versie + 1]);
+
+    // De regels die 6.22.2 en ouder al schreven: een oudere uitslag moet
+    // er weer doorheen kunnen, een bewuste puntenplek blijft gelden.
+    await klaar([SPELER_A, SPELER_B, SPELER_C, D, E]);
+    const partijTijd = Date.now();
+    await wacht(60);
+    const ids = [SPELER_A, SPELER_B, SPELER_C, D, E];
+    for (const u of ids) {
+      const v = ((await blad()).standVersie ?? 0) + 1;
+      await db.collection('ladders/mp/gebeurtenissen').add({ nr: v, op: Date.now(), soort: 'punten', door: BEHEERDER, uid: u, score: 1, volgorde: ids,
+        stand: ids.map((x, i) => ({ uid: x, rank: i + 1, partijen: 0, gewonnen: 0 })) });
+      await db.doc('ladders/mp').update({ standVersie: v });
+      await wacht(5);
+    }
+    const ov = await roepAan('seizoenOverzicht', { ladderId: 'mp' }, tokenBeh);
+    R.check('v6.22.3 doorrekenen: loze puntenregels staan niet in de lijst', (ov?.gebeurtenissen || []).filter(x => x.soort === 'punten').length, 0);
+    await roepAan('vulUitslagIn', { ladderId: 'mp', partijId: 'gemeld_oud', scoreTs: partijTijd, uitslagen: [{ winnaar: E, verliezer: SPELER_A, score: '3&2' }] }, tokenBeh);
+    R.check('v6.22.3 een oudere uitslag verschuift weer (op 6.22.2 bleef het ABCDE)', (await orde()) !== 'ABCDE' && (await orde()).indexOf('E') < 4, true);
+    await roepAan('pasPuntenAan', { ladderId: 'mp', uid: D, score: 9999999 }, tokenBeh);
+    await wacht();
+    const na = await orde();
+    const vb = await roepAan('seizoenDoorrekenen', { ladderId: 'mp', keuzes: {} }, tokenBeh);
+    R.check('v6.22.3 een bewuste puntenplek telt bij het doorrekenen nog mee', [na[0], vb?.gewijzigd], ['D', 0]);
+    R.check('v6.22.3 narekenen: geen verschil', (await roepAan('narekenenNu', { ladderId: 'mp' }, tokenBeh))?.verslag?.aantalVerschillen, 0);
+  }
+
   // ══ v6.17.0: een uitslag invullen zonder partij te starten ══
   {
     const probeer = async fn => { try { return await fn(); } catch (e) { return { fout: e.status || e.message, bericht: e.message }; } };
