@@ -3841,14 +3841,19 @@ exports.narekenenNu = onCall(
 // ============================================================
 // v6.19.0: het avondbericht (functions/avondbericht.js). Alleen de echte
 // ladders: de testomgeving stuurt niets.
+// v6.22.0: elk kwartier kijken welke ladder aan de beurt is. Het GEPLANDE
+// tijdstip telt, dus een start die wat later komt mist zijn kwartier niet.
 exports.avondbericht = onSchedule(
-  { region: 'europe-west1', schedule: 'every day 21:30', timeZone: 'Europe/Amsterdam', timeoutSeconds: 300, memory: '512MiB',
+  { region: 'europe-west1', schedule: '*/15 7-23 * * *', timeZone: 'Europe/Amsterdam', timeoutSeconds: 300, memory: '512MiB',
     secrets: [anthropicKey, telegramSleutel] },
-  async () => {
-    const { avondberichtVoorLadder, telegramMet, claudeMet } = require('./avondbericht.js');
+  async (event) => {
+    const gepland = Date.parse(event?.scheduleTime || '') || Date.now();
+    const { avondberichtVoorLadder, avondberichtAan, aanDeBeurt, telegramMet, claudeMet } = require('./avondbericht.js');
     const fs = fsVoor(false);
     const stuurTelegram = telegramMet(telegramSleutel.value()), vraagClaude = claudeMet(anthropicKey.value());
     for (const d of (await fs.collection('ladders').get()).docs) {
+      const cfg = (d.data() || {}).config;
+      if (!avondberichtAan(d.id, cfg) || !aanDeBeurt(cfg, gepland)) continue;
       try {
         const r = await avondberichtVoorLadder({ fs, ladderId: d.id, nu: Date.now(), vraagClaude, stuurTelegram });
         console.log('avondbericht', d.id, r ? `${r.uitslagen} uitslag(en), tekst: ${r.bron}` : 'niets te melden');
@@ -3860,7 +3865,7 @@ exports.avondbericht = onSchedule(
 /**
  * stuurLadderbericht — v6.21.0. Input: { ladderId, isTest }. Alleen de
  * beheerder: het avondbericht van deze ladder nu naar Telegram. Wat hier gemeld
- * is, komt om 21:30 niet nog eens.
+ * is, komt op de ingestelde tijd niet nog eens.
  */
 exports.stuurLadderbericht = onCall(
   { region: 'europe-west1', timeoutSeconds: 180, memory: '512MiB', secrets: [anthropicKey, telegramSleutel] },
@@ -4207,6 +4212,7 @@ const INSTELLING_TYPES = {
   diversiteitsBonusAan: 'janee', diversiteitsBonusDrempel: 'getal', diversiteitsBonusPlekken: 'getal',
   icoonAan: 'janee', zonderPartijenOnderaan: 'janee',
   avondbericht: 'janee',   // v6.19.0
+  avondberichtTijd: 'kwartier',   // v6.22.0
   activiteitPeriode: ['maand', 'week'],
   spelvormenZichtbaar: 'spelvormen', spelvormenMee: 'spelvormen',
 };
@@ -4218,6 +4224,7 @@ function _instellingGeldig(veld, waarde) {
   if (t === 'getal') return Number.isInteger(waarde) && waarde >= 0 && waarde <= 100;
   if (t === 'janee') return typeof waarde === 'boolean';
   if (t === 'datum') return typeof waarde === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(waarde);
+  if (t === 'kwartier') return typeof waarde === 'string' && /^(0[7-9]|1\d|2[0-3]):(00|15|30|45)$/.test(waarde);
   if (Array.isArray(t)) return t.includes(waarde);
   if (t === 'spelvormen') {
     return !!waarde && typeof waarde === 'object' && !Array.isArray(waarde)

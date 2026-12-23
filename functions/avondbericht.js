@@ -1,7 +1,8 @@
 // ============================================================
-//  avondbericht.js — v6.19.0 (Sierk, 22 dec 2026)
+//  avondbericht.js — v6.19.0 (Sierk, 22 dec 2026); op het scherm sinds
+//  v6.22.0 "Dagelijks bericht", met een tijd per ladder
 // ------------------------------------------------------------
-//  Elke avond 21:30: zijn er nieuwe uitslagen sinds het vorige bericht, dan
+//  Elke dag op de ingestelde tijd (standaard 21:30): zijn er nieuwe uitslagen sinds het vorige bericht, dan
 //  gaat er één Telegram-bericht naar Sierk: de gele ladder als foto, met een
 //  kort verhaaltje eronder in een kopieerblok. Hij zet het zelf in de
 //  WhatsApp-groep. Geen uitslagen = geen bericht.
@@ -22,6 +23,16 @@ const TEKST_MAX = 900;   // Telegram: 1024 tekens onder een foto; de kop en marg
 // Standaard alleen de MP-ladder; per ladder aan of uit in Instellingen.
 function avondberichtAan(ladderId, cfg) {
   return typeof cfg?.avondbericht === 'boolean' ? cfg.avondbericht : ladderId === 'mp';
+}
+
+// v6.22.0: hoe laat? Per ladder een kwartier van 07:00 tot 23:45; niets of iets
+// raars ingesteld = 21:30. De server start elk kwartier; `ms` is het geplande
+// tijdstip, en wordt naar beneden op een kwartier afgerond.
+const TIJD_STANDAARD = '21:30', TIJD_VORM = /^(0[7-9]|1\d|2[0-3]):(00|15|30|45)$/;
+const berichtTijd = (cfg) => (typeof cfg?.avondberichtTijd === 'string' && TIJD_VORM.test(cfg.avondberichtTijd) ? cfg.avondberichtTijd : TIJD_STANDAARD);
+function aanDeBeurt(cfg, ms) {
+  const kwartier = new Date(Math.floor(ms / 900000) * 900000);
+  return kwartier.toLocaleTimeString('nl-NL', { timeZone: 'Europe/Amsterdam', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) === berichtTijd(cfg);
 }
 
 // ─── Letterlijk gelijk aan js/ladder.js (rekentest) ───
@@ -335,5 +346,5 @@ function claudeMet(sleutel) {
   };
 }
 
-module.exports = { avondberichtVoorLadder, avondberichtAan, maakFeiten, maakVraag, keurTekst, gewoneLijst, maakAfbeelding,
+module.exports = { avondberichtVoorLadder, avondberichtAan, berichtTijd, aanDeBeurt, maakFeiten, maakVraag, keurTekst, gewoneLijst, maakAfbeelding,
   nieuweUitslagen, vorigeUitslagen, telegramMet, claudeMet };

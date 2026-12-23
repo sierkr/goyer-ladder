@@ -90,6 +90,7 @@ function _vulInstellingenFormulier(ladder, cfg) {
   document.getElementById('cfg-icoon-aan').checked = cfg.icoonAan ?? true;
   // v6.19.0: standaard alleen de MP-ladder (avondberichtAan op de server).
   document.getElementById('cfg-avondbericht').checked = cfg.avondbericht ?? ladder.id === 'mp';
+  document.getElementById('cfg-avondbericht-tijd').value = cfg.avondberichtTijd || '21:30';   // v6.22.0
   document.getElementById('cfg-stuur-nu').style.display = isBeheerderRol() ? '' : 'none';   // v6.21.0
   // v6.2.0
   document.getElementById('cfg-zonder-partijen-onderaan').checked = cfg.zonderPartijenOnderaan === true;
@@ -250,7 +251,8 @@ const INSTELLING_NAMEN = {
   diversiteitsBonusDrempel: 'Diversiteitsbonus vanaf (tegenstanders)',
   diversiteitsBonusPlekken: 'Diversiteitsbonus (plekken)',
   icoonAan: 'Activiteitsicoontjes',
-  avondbericht: 'Avondbericht',
+  avondbericht: 'Dagelijks bericht',
+  avondberichtTijd: 'Dagelijks bericht versturen om',
   spelvormenZichtbaar: 'Spelvormen zichtbaar',
   spelvormenMee: 'Spelvormen tellen mee',
 };
@@ -269,6 +271,7 @@ function instellingGelijk(a, b) {
 }
 
 function instellingWaardeTekst(veld, w) {
+  if (veld === 'avondberichtTijd') return w || '21:30';   // v6.22.0: niets ingesteld = 21:30
   if (w === null || w === undefined) return 'niet ingesteld';
   if (typeof w === 'boolean') return w ? 'aan' : 'uit';
   if (veld === 'activiteitPeriode') return w === 'week' ? 'wekelijks' : 'maandelijks';
@@ -330,6 +333,7 @@ function leesInstellingenFormulier() {
     diversiteitsBonusPlekken: parseInt(document.getElementById('cfg-diversiteit-plekken').value) || 2,
     icoonAan: document.getElementById('cfg-icoon-aan').checked,
     avondbericht: document.getElementById('cfg-avondbericht').checked,   // v6.19.0
+    avondberichtTijd: document.getElementById('cfg-avondbericht-tijd').value || '21:30',   // v6.22.0
     zonderPartijenOnderaan: document.getElementById('cfg-zonder-partijen-onderaan').checked,   // v6.2.0
     spelvormenMee,
     spelvormenZichtbaar,   // v5.51.0

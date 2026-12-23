@@ -58,7 +58,20 @@ check('v6.21.0 opnieuw: nooit een bericht of alles ouder → de laatste uitslag'
 check('v6.21.0 opnieuw: geen uitslagen → niets', vids([lijst[3], lijst[4]], null), []);
 
 const blok = idx.slice(idx.indexOf('exports.avondbericht = onSchedule('), idx.indexOf('exports.verwerkActiviteitPeriodiek'));
-check('elke avond 21:30 Nederlandse tijd, alleen de echte ladders', [/every day 21:30/.test(blok), /Europe\/Amsterdam/.test(blok), /fsVoor\(false\)/.test(blok)], [true, true, true]);
+// v6.22.0: de tijd is instelbaar
+const T = (s) => Date.parse(s), beurt = (tijd, s) => A.aanDeBeurt({ avondberichtTijd: tijd }, T(s));
+check('v6.22.0 tijd: niets of onzin ingesteld → 21:30', [A.berichtTijd({}), A.berichtTijd(undefined), A.berichtTijd({ avondberichtTijd: '21:20' }), A.berichtTijd({ avondberichtTijd: '08:15' })], ['21:30', '21:30', '21:30', '08:15']);
+check('v6.22.0 tijd: wintertijd en zomertijd', [beurt('21:30', '2026-12-23T20:30:00Z'), beurt('21:30', '2027-07-01T19:30:00Z'), beurt('21:30', '2027-07-01T20:30:00Z')], [true, true, false]);
+check('v6.22.0 tijd: de dag dat de klok verzet wordt', [beurt('07:00', '2027-03-28T05:00:00Z'), beurt('07:00', '2027-10-31T06:00:00Z')], [true, true]);
+check('v6.22.0 tijd: een paar minuten te laat is nog raak, een kwartier ernaast niet', [beurt('08:15', '2026-12-23T07:19:00Z'), beurt('08:15', '2026-12-23T07:30:00Z'), beurt('08:15', '2026-12-23T07:14:59Z')], [true, false, false]);
+for (const dag of ['2026-12-23', '2027-03-28', '2027-07-01', '2027-10-31']) {
+  const tellen = {};
+  for (let i = -8; i < 100; i++) { const ms = T(dag + 'T00:00:00Z') + i * 900000;
+    if (new Date(ms).toLocaleDateString('sv-SE', { timeZone: 'Europe/Amsterdam' }) !== dag) continue;
+    for (const [, u, m] of lees('index.html').matchAll(/<option>(\d\d):(\d\d)<\/option>/g)) if (A.aanDeBeurt({ avondberichtTijd: `${u}:${m}` }, ms)) tellen[u + m] = (tellen[u + m] || 0) + 1; }
+  check(`v6.22.0 tijd: elke keuze komt op ${dag} precies één keer aan de beurt`, [Object.keys(tellen).length, Object.values(tellen).every(n => n === 1)], [68, true]);
+}
+check('elk kwartier kijken, Nederlandse tijd, het geplande tijdstip, alleen de echte ladders', [/'\*\/15 7-23 \* \* \*'/.test(blok) && /aanDeBeurt\(cfg, gepland\)/.test(blok) && /event\?\.scheduleTime/.test(blok), /Europe\/Amsterdam/.test(blok), /fsVoor\(false\)/.test(blok)], [true, true, true]);
 check('een fout noemt nooit het adres met de sleutel', /catch \(_\) \{ throw new Error\('Telegram niet bereikbaar'\)/.test(srv), true);
 check('de letters en hun licentie gaan mee', ['LiberationSans-Regular.ttf', 'LiberationSans-Bold.ttf', 'LICENTIE.txt'].filter(x => !fs.existsSync(path.join(wortel, 'functions/lettertype', x))), []);
 module.exports = staat;
