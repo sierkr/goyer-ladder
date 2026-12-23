@@ -2207,6 +2207,8 @@ test.describe('Robuust (v6.6.0)', () => {
       await expect(page.locator('#instellingen-wijzigingen')).toHaveText('Dagelijks bericht versturen om: 21:30 naar 08:15');
       await page.click('#instellingen-bevestig-knop');
       await expect.poll(async () => (await beheerDb.doc('ladders/mp').get()).data()?.config?.avondberichtTijd, { timeout: 15000 }).toBe('08:15');
+      // Pas opnieuw openen als het venster dicht is. Meteen openen las soms nog de oude waarde (23 dec 2026).
+      await expect(page.locator('#modal-ladder-instellingen')).not.toHaveClass(/open/, { timeout: 15000 });
       await page.evaluate(() => window.openLadderInstellingen('mp'));
       await expect(tijd).toHaveValue('08:15');
     } finally {

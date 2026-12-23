@@ -34,16 +34,20 @@ module.exports = {
   testMatch: '**/*.spec.cjs',
   timeout: 60_000,
   expect: { timeout: 15_000 },
-  fullyParallel: false,   // de tests delen één database
+  // De proeven delen één database, dus nooit twee tegelijk: workers blijft 1.
+  // v6.22.1: fullyParallel verdeelt met --shard per proef in plaats van per
+  // bestand (er zijn er maar twee); groepen met .serial blijven bij elkaar.
+  fullyParallel: true,
   workers: 1,
   retries: process.env.CI ? 1 : 0,
   reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : [['list']],
 
   use: {
     baseURL: BASIS,
-    trace: 'retain-on-failure',
+    // v6.22.1: op GitHub pas opnemen bij de herhaling; elke proef opnemen kost tijd.
+    trace: process.env.CI ? 'on-first-retry' : 'retain-on-failure',
     screenshot: 'only-on-failure',
-    video: 'retain-on-failure',
+    video: process.env.CI ? 'on-first-retry' : 'retain-on-failure',
     actionTimeout: 15_000,
   },
 
