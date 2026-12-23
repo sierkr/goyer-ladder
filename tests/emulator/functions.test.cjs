@@ -1681,6 +1681,27 @@ async function main() {
       (await probeer(() => vul([[SPELER_A, SPELER_B]], Date.now(), tokenA)))?.fout, 'ALREADY_EXISTS');
     R.check('v6.17.0 invullen: de beheerder mag een echte tweede invullen', (await probeer(() => vul([[SPELER_A, SPELER_B]], Date.now(), tokenBeh)))?.success, true);
 
+    // ── v6.20.0: een geplakt bericht ──
+    const lees = (bericht, token) => probeer(() => roepAan('leesUitslagBericht', { ladderId: 'mp', bericht }, token));
+    R.check('v6.20.0 bericht: een speler mag het niet', (await lees('A wint van B', tokenA))?.fout, 'PERMISSION_DENIED');
+    R.check('v6.20.0 bericht: niet ingelogd', (await lees('A wint van B', null))?.fout, 'UNAUTHENTICATED');
+    R.check('v6.20.0 bericht: leeg en te lang', [(await lees('  ', tokenBeh))?.fout, (await lees('x'.repeat(2001), tokenBeh))?.fout], ['INVALID_ARGUMENT', 'INVALID_ARGUMENT']);
+    {
+      const ORDE = [[SPELER_C, D, '1 up'], [SPELER_C, SPELER_B, '5&4']];
+      const vulB = (token, partijId, extra) => roepAan('vulUitslagIn', { ladderId: 'mp', partijId, scoreTs: Date.now(), ...extra, uitslagen: ORDE.map(([winnaar, verliezer, score]) => ({ winnaar, verliezer, score })) }, token);
+      const orde = async (id) => ((await blad()).uitslagen || []).find(u => u.partijId === id)?.matchupUids?.map(m => m.b);
+      await klaar();
+      await vulB(tokenBeh, 'gemeld_bericht1', { volgorde: 'bericht' });
+      R.check('v6.20.0 bericht: de volgorde van het bericht telt, ook met scores', [await orde('gemeld_bericht1'), await verschillen()], [[D, SPELER_B], 0]);
+      await klaar();
+      await vulB(tokenC, 'gemeld_bericht2', { volgorde: 'bericht' });
+      R.check('v6.20.0 bericht: een speler kan die volgorde niet afdwingen', await orde('gemeld_bericht2'), [SPELER_B, D]);
+      await klaar();
+      await vulB(tokenBeh, 'gemeld_bericht3', {});
+      R.check('v6.20.0 met de hand: eerst beslist telt eerst, zoals het was', await orde('gemeld_bericht3'), [SPELER_B, D]);
+      await klaar();
+    }
+
     // ── Wie en wat mag niet ──
     const voorWeiger = await kort();
     const weiger = async (naam, fn, code) => R.check(`v6.17.0 invullen geweigerd: ${naam}`, (await probeer(fn))?.fout, code);

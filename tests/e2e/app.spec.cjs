@@ -2964,6 +2964,72 @@ test.describe('Kaartcontrole (v6.15.0)', () => {
     }
   });
 
+  // v6.20.0: Claude zelf staat hier niet in; zijn antwoord is nagemaakt. De
+  // rest (velden, volgorde, server, stand) is echt.
+  test('BERICHT PLAKKEN: velden ingevuld, twijfel zelf kiezen, volgorde van het bericht, alleen de coördinator', async ({ page, browser }) => {
+    test.setTimeout(180000);
+    await page.setViewportSize({ width: 390, height: 844 });
+    const foto = async (n) => { if (process.env.FOTOMAP) await page.screenshot({ path: `${process.env.FOTOMAP}/${n}.png` }); };
+    const uidVan = async naam => (await beheerDb.collection('spelers').where('naam', '==', naam).get()).docs[0].id;
+    const anna = await uidVan('Anna Speler'), bram = await uidVan('Bram Speler'), cees = await uidVan('Cees Speler'), coen = await uidVan('Coen Coordinator');
+    const L = 'plakproef', start = Date.now() - 3600000, volgorde = [coen, bram, cees, anna];
+    await beheerDb.doc(`ladders/${L}`).set({ naam: 'Plakproef', spelerIds: volgorde, actievePartijen: [], uitslagen: [], standVersie: 1, seizoen: { naam: 'Proef', start },
+      config: { laagStijg: 4, laagZak: 2, hoogStijg: 1, hoogZak: 1, inactiviteitAan: false, frequentieBonusAan: false, diversiteitsBonusAan: false, zonderPartijenOnderaan: false } });
+    await beheerDb.doc(`ladders/${L}/gebeurtenissen/g1`).set({ nr: 1, op: start, soort: 'seizoen', stand: volgorde.map((uid, i) => ({ uid, rank: i + 1, partijen: 0, gewonnen: 0 })) });
+    for (const [i, uid] of volgorde.entries()) await beheerDb.doc(`ladders/${L}/standen/${uid}`).set({ rank: i + 1, partijen: 0, gewonnen: 0 });
+    let gevraagd = null, antwoord = null;
+    await page.route(/leesUitslagBericht/, async r => {
+      if (r.request().method() === 'OPTIONS') return r.continue();
+      gevraagd = r.request().postDataJSON()?.data;
+      await r.fulfill({ status: antwoord ? 200 : 400, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' },
+        body: JSON.stringify(antwoord ? { result: antwoord } : { error: { status: 'FAILED_PRECONDITION', message: 'Het bericht lezen lukt nu niet. Vul de uitslag met de hand in.' } }) });
+    });
+    try {
+      await inloggen(page, 'coord');
+      await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+      await page.click('#nav-uitslagen-btn');
+      await page.click('#uitslag-invullen-knop');
+      await page.selectOption('#ui-ladder', L);
+      await page.click('#ui-lees');
+      await expect(page.locator('#toast')).toContainText('Plak eerst een bericht');
+      await page.fill('#ui-bericht', 'Anna wint van Bram met 1 up en van Cees met 5&4');
+      await page.click('#ui-lees');
+      await expect(page.locator('#toast'), 'lukt het niet, dan met de hand').toContainText('met de hand in', { timeout: 10000 });
+      await expect(page.locator('#ui-lees')).toBeEnabled();
+      await page.fill('#ui-datum', '2026-01-05');
+      antwoord = { gelijk: false, uitslagen: [
+        { winnaar: anna, verliezer: bram, score: '1 up', winnaarTekst: 'Anna', verliezerTekst: 'Bram' },
+        { winnaar: anna, verliezer: '', score: '5&4', winnaarTekst: 'Anna', verliezerTekst: 'Cees' }] };
+      await page.click('#ui-lees');
+      await expect(page.locator('[data-ui-niet]')).toHaveText('Kies zelf: Cees', { timeout: 10000 });
+      expect([gevraagd.ladderId, gevraagd.bericht]).toEqual([L, 'Anna wint van Bram met 1 up en van Cees met 5&4']);
+      const vandaag = await page.evaluate(() => { const d = new Date(); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(x => String(x).padStart(2, '0')).join('-'); });
+      await expect(page.locator('#ui-datum'), 'het moment van plakken').toHaveValue(vandaag);
+      await foto('plak-1');
+      const breed = await page.evaluate(() => { const m = document.querySelector('#uitslag-invullen-inhoud'); return m.scrollWidth - m.clientWidth; });
+      expect(breed, 'niets valt buiten het venster').toBeLessThanOrEqual(0);
+      await page.click('#ui-verder');
+      await expect(page.locator('#ui-bevestig'), 'met een lege naam niet verder').toHaveCount(0);
+      await page.selectOption('[data-ui-veld="verliezer"][data-ui-regel="1"]', cees);
+      await expect(page.locator('[data-ui-niet]')).toHaveCount(0);
+      await page.click('#ui-verder');
+      await expect(page.locator('#ui-klopt'), 'de volgorde van het bericht, niet 5&4 eerst').toContainText(/1\. Anna Speler won van Bram Speler met 1 up\s*2\. Anna Speler won van Cees Speler met 5&4/);
+      await foto('plak-2');
+      await page.click('#ui-bevestig');
+      await expect(page.locator('#modal-ladder-result')).toHaveClass(/open/, { timeout: 25000 });
+      const u = (await beheerDb.doc(`ladders/${L}`).get()).data().uitslagen[0];
+      expect(u.matchupUids.map(m => m.b), 'ook op de server').toEqual([bram, cees]);
+      const ctx = await browser.newContext(); const p2 = await ctx.newPage();
+      try {
+        await inloggen(p2, 'anna');
+        await expect(p2.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+        await p2.click('#nav-uitslagen-btn'); await p2.click('#uitslag-invullen-knop');
+        await expect(p2.locator('#ui-datum')).toBeVisible();
+        await expect(p2.locator('#ui-bericht'), 'een speler ziet het plakvak niet').toHaveCount(0);
+      } finally { await ctx.close(); }
+    } finally { await beheerDb.recursiveDelete(beheerDb.doc(`ladders/${L}`)); }
+  });
+
   // ============================================================
   //  v6.18.0 — INLOGGEN MET EEN PINCODE, MET ECHTE KLIKKEN
   // ============================================================
