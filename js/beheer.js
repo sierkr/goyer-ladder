@@ -23,7 +23,7 @@ const _zetReservekopieFn     = httpsCallable(functions, 'zetReservekopieTerug');
 // Lokale cache van de zojuist geladen punten voor de open Spelers-modal,
 // gebruikt voor de live positie-preview terwijl je typt (geen extra reads).
 let _puntenModalScores = {}; // uid -> score
-import { getLadderData, getLadderConfig, getUsers, saveUsers, isBeheerderRol, isCoordinatorRol, toast, meldFout, laadUitdagingen, wijzigLadderLedenOpServer } from './auth.js';
+import { getLadderData, getLadderConfig, getUsers, saveUsers, isBeheerderRol, isCoordinatorRol, toast, meldFout, serverFoutTekst, laadUitdagingen, wijzigLadderLedenOpServer } from './auth.js';
 import { laadInviteStatus } from './auth.js';
 import { renderLadder } from './ladder.js';
 import { getFirestore, doc, collection, onSnapshot, setDoc, getDoc, getDocFromServer, updateDoc, deleteDoc, getDocs, addDoc, query, where, orderBy, limit, writeBatch } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
@@ -90,6 +90,7 @@ function _vulInstellingenFormulier(ladder, cfg) {
   document.getElementById('cfg-icoon-aan').checked = cfg.icoonAan ?? true;
   // v6.19.0: standaard alleen de MP-ladder (avondberichtAan op de server).
   document.getElementById('cfg-avondbericht').checked = cfg.avondbericht ?? ladder.id === 'mp';
+  document.getElementById('cfg-stuur-nu').style.display = isBeheerderRol() ? '' : 'none';   // v6.21.0
   // v6.2.0
   document.getElementById('cfg-zonder-partijen-onderaan').checked = cfg.zonderPartijenOnderaan === true;
 
@@ -183,6 +184,26 @@ async function draaiActiviteitNu() {
   } catch (e) {
     console.error('verwerkActiviteitNu mislukt:', e);
     toast(e?.message || 'Verwerken mislukt');
+  }
+}
+
+// v6.21.0: het avondbericht van deze ladder nu versturen. De knop is zelf de
+// opdracht. Claude mag er even over doen, dus langer wachten dan de gewone 70 s;
+// en één tegelijk, ook als het venster intussen dicht en weer open ging.
+const _stuurLadderberichtFn = httpsCallable(functions, 'stuurLadderbericht', { timeout: 180000 });
+let _stuurtNu = false;
+async function stuurLadderbericht() {
+  const ladderId = _instellingenLadderId;
+  if (!ladderId || _stuurtNu) return;
+  const knop = document.getElementById('cfg-stuur-nu');
+  _stuurtNu = true; knop.disabled = true; knop.textContent = 'Bezig…';
+  try {
+    const d = (await _stuurLadderberichtFn({ ladderId, isTest: IS_TEST }))?.data || {};
+    toast(d.opnieuw ? 'Verstuurd. Er was niets nieuws, dus de vorige uitslagen nog eens.' : 'Verstuurd', d.opnieuw ? 9000 : undefined);
+  } catch (e) {
+    toast(serverFoutTekst(e, 'Versturen is niet gelukt. Kijk eerst in Telegram of het er toch staat.'), 9000);
+  } finally {
+    _stuurtNu = false; knop.disabled = false; knop.textContent = 'Stuur nu naar Telegram';
   }
 }
 
@@ -991,7 +1012,7 @@ window.kiesBackupBestand = kiesBackupBestand;
 // Expose functions to global scope (needed because script is type=module)
 // ============================================================
 
-export { openLadderBeheren, openLadderInstellingen, slaLadderInstellingenOp, bevestigInstellingen, instellingenTerug, openNieuweLadderModal, maakNieuweLadder, verschuifLadder, verwijderLadder, openLadderSpelersModal, slaLadderSpelersOp, puntenVeldGewijzigd, renderAdminLadders, draaiActiviteitNu };
+export { openLadderBeheren, openLadderInstellingen, slaLadderInstellingenOp, bevestigInstellingen, instellingenTerug, openNieuweLadderModal, maakNieuweLadder, verschuifLadder, verwijderLadder, openLadderSpelersModal, slaLadderSpelersOp, puntenVeldGewijzigd, renderAdminLadders, draaiActiviteitNu, stuurLadderbericht };
 
 // ============================================================
 //  v6.11.0 (route stap 3a) — HET SEIZOEN OPNIEUW DOORREKENEN

@@ -2067,6 +2067,22 @@ async function main() {
       [await draai(nu + 86400000), vragen, /\n\nBram won van Anna met 3&amp;2<\/pre>$/.test(post[1]?.tekst || '')], [{ uitslagen: 1, bron: 'lijst' }, 2, true]);
     await lref.update({ uitslagen: [uitslag('n4', nu)], 'config.avondbericht': false });
     R.check('v6.19.0 avond: uitgezet bij Instellingen → niets', [await draai(nu + 86400000), post.length], [null, 2]);
+    // ── v6.21.0: de knop "Stuur nu" ──
+    const knop = (t = nu) => avondberichtVoorLadder({ fs: db, ladderId: 'mp', nu: t, nuSturen: true,
+      vraagClaude: async () => antwoord, stuurTelegram: async (foto, tekst) => { if (stuk) throw new Error('Telegram niet bereikbaar'); post.push({ foto, tekst }); } });
+    antwoord = null;
+    R.check('v6.21.0 nu: werkt ook als het avondbericht uit staat', [await knop(nu + 1000), post.length], [{ uitslagen: 1, bron: 'lijst' }, 3]);
+    R.check('v6.21.0 nu: niets nieuws → de vorige uitslagen nog eens', [await knop(nu + 2000), post.length, post[3]?.tekst === post[2]?.tekst], [{ uitslagen: 1, bron: 'lijst', opnieuw: true }, 4, true]);
+    await lref.update({ 'config.avondbericht': true });
+    R.check('v6.21.0 nu: om 21:30 komt dat niet nog eens', [await draai(nu + 3000), post.length], [null, 4]);
+    await lref.update({ uitslagen: [uitslag('n4', nu), uitslag('n5', nu + 100)] });
+    stuk = true; await knop(nu + 4000).then(() => 0, () => 0); stuk = false;
+    R.check('v6.21.0 nu: mislukt versturen telt niet als gemeld', [await draai(nu + 5000), post.length], [{ uitslagen: 1, bron: 'lijst' }, 5]);
+    const kn = async (data, token) => { try { return await roepAan('stuurLadderbericht', data, token); } catch (e) { return { fout: e.status || e.message, bericht: e.message }; } };
+    R.check('v6.21.0 nu: speler en niet-ingelogd mogen het niet', [(await kn({ ladderId: 'mp' }, tokenA)).fout, (await kn({ ladderId: 'mp' }, null)).fout], ['PERMISSION_DENIED', 'UNAUTHENTICATED']);
+    R.check('v6.21.0 nu: vanaf de testomgeving niets', /testomgeving/.test((await kn({ ladderId: 'mp', isTest: true }, tokenBeh)).bericht), true);
+    await lref.update({ uitslagen: [] });
+    R.check('v6.21.0 nu: een ladder zonder uitslagen zegt dat', /nog geen uitslagen/.test((await kn({ ladderId: 'mp' }, tokenBeh)).bericht), true);
     const lijstTekst = post.map(x => x.tekst).join('');
     R.check('v6.19.0 avond: past onder een Telegram-foto', post.every(x => x.tekst.length <= 1024) && !lijstTekst.includes('undefined'), true);
   }

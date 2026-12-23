@@ -569,6 +569,9 @@ test.describe('Toernooi — de hele route', () => {
       // ── 8. De wedstrijdleiding stelt vast en zet de hole op slot ──
       await speler.evaluate(({ uid }) => window.updateTScore(uid, 1, 4), { uid: uidSpeler });
       await coord.evaluate(({ uid }) => window.updateTScore(uid, 1, 7), { uid: uidSpeler });
+      // v6.21.1: in de 0,8 s vóór het versturen wijzigt er iets op dezelfde kaart.
+      // Op GitHub gebeurde dat vanzelf (run 254, 255) en mislukte het opslaan; hier altijd.
+      await beheerDb.doc(`toernooien/${t._id}/live/${uidSpeler}`).set({ timestamp: Date.now() }, { merge: true });
       await wachtOpKleur(speler, uidSpeler, 1, 'zwart');
       // De speler kan er niet meer bij, en ziet het getal van de wedstrijdleiding.
       const magTypenOpHole = (pagina, uid, hole) =>

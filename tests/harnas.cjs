@@ -266,11 +266,11 @@ function laadMarkerKern() {
     // v5.43.1: slaSpelerScoreOp praat met Firestore. Hier staat een schrijver
     // die de test zelf bestuurt — inclusief het ophouden van de bevestiging,
     // want juist in die tussentijd ging het mis.
-    const actieveToernooiId = 't1';
+    let actieveToernooiId = 't1';
     const db = {};
-    const doc = (_db, _c, _id, _sub, uid) => ({ uid });
+    const doc = (_db, _c, id, _sub, uid) => ({ uid, id });
     let _schrijf = async () => {};
-    const setDoc = (ref, velden) => _schrijf(velden, ref.uid);
+    const setDoc = (ref, velden) => _schrijf(velden, ref.uid, ref.id);
     // v6.0.2: wie is er ingelogd, en is dat de wedstrijdleiding?
     let huidigeBruiker = null;
     let _isLeiding = false;
@@ -293,7 +293,7 @@ function laadMarkerKern() {
     ${knip('js/kaartcontrole.js', ['scoreOordeel', 'kaartOordeel'], 'export ')}
     ${knip('js/toernooi.js', ['zelfdeFlight',
       '_eigenInvoerSleutel', '_onthoudEigenInvoer', '_vergeetVerstuurdeInvoer',
-      '_metEigenInvoer', '_rijVoorOpslag',
+      '_zonderGaten', '_metEigenInvoer', '_rijVoorOpslag',
       '_laagPad', '_rijVanLaag', '_metRijInLaag', '_laagVoorInvoer',
       'medespelerWaarden', 'holeOordeel', 'lagenLengte',
       'rolVoorKolom', 'celOordeel', 'celWaarde', 'updateTScore'])}
@@ -308,6 +308,7 @@ function laadMarkerKern() {
       _zetLive:      (v) => { _liveScores = v || {}; },
       _leesLive:     ()  => _liveScores,
       _leegEigen:    ()  => { window._tEigenInvoer = {}; },
+      _zetToernooi:  (id) => { actieveToernooiId = id; },
       _leesEigen:    ()  => window._tEigenInvoer,
       _zetSchrijver: (f) => { _schrijf = f; },
       _zetMij:       (uid, leiding = false) => { huidigeBruiker = uid ? { uid } : null; _isLeiding = leiding; },

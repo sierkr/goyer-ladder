@@ -51,6 +51,12 @@ const lijst = [u('oud', nu - 3 * 86400000), u('later', nu - 3 * 86400000, { toeg
 check('eerste keer: alleen het laatste etmaal, ook wat later is ingevuld', ids(lijst, null), ['later', 'nieuw']);
 check('daarna: alles wat nog niet gemeld is', ids(lijst, { gemeld: ['oud', 'later'] }), ['nieuw']);
 
+const vids = (l, v) => A.vorigeUitslagen(l, v).map(x => x.partijId);
+check('v6.21.0 opnieuw: de uitslagen van het vorige bericht', vids(lijst, { op: nu, laatste: ['later', 'terug'] }), ['later']);
+check('v6.21.0 opnieuw: een bericht van vóór 6.21.0 → het etmaal ervoor', vids(lijst, { op: nu - 500 }), ['later', 'nieuw']);
+check('v6.21.0 opnieuw: nooit een bericht of alles ouder → de laatste uitslag', [vids(lijst, null), vids(lijst, { op: nu - 50 * 86400000 })], [['nieuw'], ['nieuw']]);
+check('v6.21.0 opnieuw: geen uitslagen → niets', vids([lijst[3], lijst[4]], null), []);
+
 const blok = idx.slice(idx.indexOf('exports.avondbericht = onSchedule('), idx.indexOf('exports.verwerkActiviteitPeriodiek'));
 check('elke avond 21:30 Nederlandse tijd, alleen de echte ladders', [/every day 21:30/.test(blok), /Europe\/Amsterdam/.test(blok), /fsVoor\(false\)/.test(blok)], [true, true, true]);
 check('een fout noemt nooit het adres met de sleutel', /catch \(_\) \{ throw new Error\('Telegram niet bereikbaar'\)/.test(srv), true);

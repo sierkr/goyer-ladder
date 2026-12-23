@@ -30,7 +30,8 @@ const QRCode = require('qrcode');
 initializeApp();
 
 const anthropicKey = defineSecret('ANTHROPIC_API_KEY');
-// v6.19.0: 'bottoken|chatnummer' van de eigen bot van het avondbericht
+// v6.19.0: 'bottoken|chatnummer' van de bot van het avondbericht; sinds v6.21.0
+// een eigen bot (goyer-ladder/telegram-bot-instellen.sh)
 // (telegram-instellen.sh in de app-map zet hem).
 const telegramSleutel = defineSecret('LADDER_TELEGRAM');
 
@@ -3853,6 +3854,34 @@ exports.avondbericht = onSchedule(
         console.log('avondbericht', d.id, r ? `${r.uitslagen} uitslag(en), tekst: ${r.bron}` : 'niets te melden');
       } catch (e) { console.error('avondbericht mislukt voor', d.id, e?.message); }
     }
+  }
+);
+
+/**
+ * stuurLadderbericht — v6.21.0. Input: { ladderId, isTest }. Alleen de
+ * beheerder: het avondbericht van deze ladder nu naar Telegram. Wat hier gemeld
+ * is, komt om 21:30 niet nog eens.
+ */
+exports.stuurLadderbericht = onCall(
+  { region: 'europe-west1', timeoutSeconds: 180, memory: '512MiB', secrets: [anthropicKey, telegramSleutel] },
+  async (request) => {
+    if (request.data?.isTest === true) throw new HttpsError('failed-precondition', 'Vanaf de testomgeving wordt niets verstuurd.');
+    const { ladderId, fs, ladderRef } = await _partijContext(request);
+    const rol = (await fs.collection('spelers').doc(request.auth.uid).get()).data()?.rol;
+    if (rol !== 'beheerder') throw new HttpsError('permission-denied', 'Alleen de beheerder kan dit bericht versturen.');
+    if (!(await ladderRef.get()).exists) throw new HttpsError('not-found', 'Ladder niet gevonden.');
+    const { avondberichtVoorLadder, telegramMet, claudeMet } = require('./avondbericht.js');
+    let r;
+    try {
+      r = await avondberichtVoorLadder({ fs, ladderId, nu: Date.now(), nuSturen: true,
+        vraagClaude: claudeMet(anthropicKey.value()), stuurTelegram: telegramMet(telegramSleutel.value()) });
+    } catch (e) {
+      console.error('stuurLadderbericht mislukt voor', ladderId, e?.message);
+      throw new HttpsError('failed-precondition', 'Versturen naar Telegram is niet gelukt. Probeer het zo opnieuw.');
+    }
+    if (!r) throw new HttpsError('failed-precondition', 'Er staan nog geen uitslagen in deze ladder.');
+    console.log('stuurLadderbericht', ladderId, `${r.uitslagen} uitslag(en), tekst: ${r.bron}${r.opnieuw ? ', opnieuw' : ''}`);
+    return { uitslagen: r.uitslagen, opnieuw: !!r.opnieuw };
   }
 );
 

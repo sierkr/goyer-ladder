@@ -363,6 +363,33 @@ async function blokDoortikken() {
     M._metEigenInvoer('a', { beheerDagen: { '2': [4, 4] } }).beheerDagen['2'],
     [4, 4]);
 
+  // ── v6.21.1: eerste invoer op hole 2, en een ander wijzigt dezelfde kaart
+  //    vóór mijn getal weg is. Zonder herstel ging er 'undefined' mee.
+  M._leegEigen();
+  M._zetLive({});
+  const weg = [];
+  M._zetSchrijver((velden, uid, id) => { weg.push([id, velden.beheerDagen['1']]); return Promise.resolve(); });
+  tik('a', 'beheerDagen', 1, 2, 7, 4);
+  M._zetLive({ a: M._metEigenInvoer('a', { dagen: { '1': [null, null, 4, null] } }) });
+  check('v6.21.1 een serverkopie zonder mijn laag geeft geen gaten',
+    [...M._leesLive().a.beheerDagen['1']].map(v => v === undefined ? 'GAT' : v), [null, null, 7]);
+  await wacht(850);
+  check('v6.21.1 en de rij die weggaat heeft geen gaten',
+    [weg.length, weg[0]?.[1].map(v => v === undefined ? 'GAT' : v)], [1, [null, null, 7, null]]);
+
+  // ── v6.21.1: binnen de wachttijd naar een ander toernooi, waar dezelfde
+  //    speler ook meedoet. Elke score hoort in zijn eigen toernooi.
+  M._leegEigen();
+  M._zetLive({ a: { beheerDagen: { '1': [6, null] } } });
+  weg.length = 0;
+  tik('a', 'beheerDagen', 1, 1, 5);
+  M._zetToernooi('t2'); M._leegEigen(); M._zetLive({});
+  tik('a', 'beheerDagen', 1, 0, 3);
+  await wacht(850);
+  check('v6.21.1 wisselen van toernooi: beide scores in het juiste toernooi, niets gewist',
+    weg, [['t1', [6, 5]], ['t2', [3, null]]]);
+  M._zetToernooi('t1');
+
   // ── De lijst zelf: alleen wat écht verstuurd is gaat eraf.
   M._leegEigen();
   M._onthoudEigenInvoer('a', 'markerDagen', 1, 0, 4);

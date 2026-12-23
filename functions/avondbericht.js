@@ -154,6 +154,21 @@ function nieuweUitslagen(uitslagen, vorige, nu) {
     .sort((a, b) => (a.scoreTs || 0) - (b.scoreTs || 0));
 }
 
+/**
+ * v6.21.0: de knop "Stuur nu", en er is niets nieuws. Dan de uitslagen van het
+ * vorige bericht nog eens (nieuwe tekst); kent hij die niet, dan het etmaal
+ * vóór dat bericht, en anders de laatste uitslag.
+ */
+function vorigeUitslagen(uitslagen, vorige) {
+  const tellen = (uitslagen || []).filter(u => u && u.partijId && u.teltMee !== false && !u.teruggedraaid)
+    .sort((a, b) => (a.scoreTs || 0) - (b.scoreTs || 0));
+  const ids = new Set(vorige?.laatste || []);
+  const zelfde = tellen.filter(u => ids.has(u.partijId));
+  if (zelfde.length) return zelfde;
+  const etmaal = vorige?.op ? tellen.filter(u => _binnen(u) > vorige.op - DAG && _binnen(u) <= vorige.op) : [];
+  return etmaal.length ? etmaal : tellen.slice(-1);
+}
+
 /** De feiten voor het verhaal: uitslagen in woorden, wie steeg en waarheen, en wie voor het eerst speelde. */
 function maakFeiten(uitslagen, stand, standVoor, namen) {
   const kort = (uid, volle) => {
@@ -246,16 +261,22 @@ async function maakTekst(feiten, vraagClaude) {
 
 const _html = (t) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-/** Eén ladder. Geeft null als er niets te melden is. */
-async function avondberichtVoorLadder({ fs, ladderId, nu, vraagClaude, stuurTelegram }) {
+/**
+ * Eén ladder. Geeft null als er niets te melden is.
+ * nuSturen (v6.21.0): de knop. Werkt ook als het avondbericht uit staat, en
+ * herhaalt het vorige bericht als er niets nieuws is.
+ */
+async function avondberichtVoorLadder({ fs, ladderId, nu, vraagClaude, stuurTelegram, nuSturen = false }) {
   const ref = fs.collection('ladders').doc(ladderId);
   const staatRef = fs.collection('avondberichten').doc(ladderId);
   const [lSnap, standSnap, staatSnap] = await Promise.all([ref.get(), ref.collection('standen').get(), staatRef.get()]);
   const ladder = lSnap.data() || {};
-  if (!avondberichtAan(ladderId, ladder.config)) return null;
+  if (!nuSturen && !avondberichtAan(ladderId, ladder.config)) return null;
   const vorige = staatSnap.exists ? staatSnap.data() : null;
   const alle = Array.isArray(ladder.uitslagen) ? ladder.uitslagen : [];
-  const nieuw = nieuweUitslagen(alle, vorige, nu);
+  let nieuw = nieuweUitslagen(alle, vorige, nu);
+  const opnieuw = nuSturen && !nieuw.length;
+  if (opnieuw) nieuw = vorigeUitslagen(alle, vorige);
   if (!nieuw.length) return null;
 
   const leden = new Set(ladder.spelerIds || []);
@@ -267,7 +288,7 @@ async function avondberichtVoorLadder({ fs, ladderId, nu, vraagClaude, stuurTele
   // De stand vlak vóór de eerste nieuwe uitslag binnenkwam, uit het logboek
   // (elke regel draagt de stand erna).
   const eersteNieuw = Math.min(...nieuw.map(_binnen));
-  const grens = Math.max(vorige?.op || 0, eersteNieuw - 5 * 60000);
+  const grens = Math.max(opnieuw ? 0 : vorige?.op || 0, eersteNieuw - 5 * 60000);
   const logSnap = await ref.collection('gebeurtenissen').where('op', '<=', grens).orderBy('op', 'desc').limit(20).get();
   const standVoor = logSnap.docs.map(d => d.data()).find(g => Array.isArray(g.stand) && g.stand.length)?.stand || [];
 
@@ -280,8 +301,8 @@ async function avondberichtVoorLadder({ fs, ladderId, nu, vraagClaude, stuurTele
   // <pre>: één tik kopieert het hele blok. De sterretjes maken de kop vet in WhatsApp.
   await stuurTelegram(foto, `<pre>${_html(`⛳ *Ladder ${naam}, ${dag}*\n\n${tekst}`)}</pre>`);
   // Pas ná het versturen: mislukt dat, dan komen ze er morgen bij.
-  await staatRef.set({ op: nu, bron, gemeld: alle.map(u => u && u.partijId).filter(Boolean) });
-  return { uitslagen: nieuw.length, bron };
+  await staatRef.set({ op: nu, bron, gemeld: alle.map(u => u && u.partijId).filter(Boolean), laatste: nieuw.map(u => u.partijId) });
+  return { uitslagen: nieuw.length, bron, ...(opnieuw ? { opnieuw } : {}) };
 }
 
 /** Telegram en Claude, met de sleutels. Een fout noemt nooit het adres (daar zit de sleutel in). */
@@ -315,4 +336,4 @@ function claudeMet(sleutel) {
 }
 
 module.exports = { avondberichtVoorLadder, avondberichtAan, maakFeiten, maakVraag, keurTekst, gewoneLijst, maakAfbeelding,
-  nieuweUitslagen, telegramMet, claudeMet };
+  nieuweUitslagen, vorigeUitslagen, telegramMet, claudeMet };

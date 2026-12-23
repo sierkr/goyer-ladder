@@ -2154,6 +2154,45 @@ test.describe('Robuust (v6.6.0)', () => {
     }
   });
 
+  // v6.21.0: Telegram en Claude zitten hier niet in; het antwoord is nagemaakt.
+  test('STUUR NU: één tik is één bericht, storing in gewone woorden, alleen voor de beheerder', async ({ page, browser }) => {
+    test.setTimeout(150000);
+    const vragen = []; let goed = true;
+    await page.route(/stuurLadderbericht/, async r => {
+      if (r.request().method() === 'OPTIONS') return r.continue();
+      vragen.push(r.request().postDataJSON()?.data);
+      await new Promise(k => setTimeout(k, 1500));
+      await r.fulfill({ status: goed ? 200 : 400, contentType: 'application/json', headers: { 'access-control-allow-origin': '*' },
+        body: JSON.stringify(goed ? { result: { uitslagen: 2, opnieuw: vragen.length > 1 } } : { error: { status: 'FAILED_PRECONDITION', message: 'Versturen naar Telegram is niet gelukt. Probeer het zo opnieuw.' } }) });
+    });
+    const knop = page.locator('#cfg-stuur-nu');
+    await alsBeheerder(async () => {
+      await inloggen(page, 'coord@MPladder.stb');
+      await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+      await page.evaluate(() => window.openLadderInstellingen('mp'));
+      await knop.dblclick();
+      await expect(knop).toHaveText('Bezig…');
+      await expect(page.locator('#toast')).toHaveText('Verstuurd', { timeout: 10000 });
+      await expect(knop).toHaveText('Stuur nu naar Telegram');
+      expect(vragen.map(v => v.ladderId), 'dubbel tikken is één bericht').toEqual(['mp']);
+      if (process.env.FOTOMAP) { await knop.scrollIntoViewIfNeeded(); await page.screenshot({ path: `${process.env.FOTOMAP}/stuur-nu.png` }); }
+      await knop.click();
+      await expect(page.locator('#toast')).toContainText('Er was niets nieuws', { timeout: 10000 });
+      goed = false;
+      await knop.click();
+      await expect(page.locator('#toast')).toContainText('Versturen naar Telegram is niet gelukt', { timeout: 10000 });
+      await expect(knop).toBeEnabled();
+    });
+    const ctx = await browser.newContext(); const p2 = await ctx.newPage();
+    try {   // weer gewoon coördinator
+      await inloggen(p2, 'coord@MPladder.stb');
+      await expect(p2.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+      await p2.evaluate(() => window.openLadderInstellingen('mp'));
+      await expect(p2.locator('#cfg-avondbericht')).toBeVisible();
+      await expect(p2.locator('#cfg-stuur-nu'), 'een coördinator ziet de knop niet').toBeHidden();
+    } finally { await ctx.close(); }
+  });
+
   test('INSTELLINGEN TWEE TOESTELLEN: een al open app zet niets terug, oud venster geweigerd, logboek', async ({ browser }) => alsBeheerder(async () => {
     test.setTimeout(240000);
     await beheerDb.doc('ladders/mp').set({ config: { zonderPartijenOnderaan: true } }, { merge: true });

@@ -58,7 +58,7 @@ import { renderToernooi, herlaadToernooien, selecteerToernooi, gaNaarToernooiOve
 import { openLadderInstellingen, slaLadderInstellingenOp, bevestigInstellingen, instellingenTerug,
   openNieuweLadderModal, maakNieuweLadder, verschuifLadder,
   verwijderLadder, openLadderSpelersModal, slaLadderSpelersOp, openLadderBeheren,
-  renderAdminLadders, draaiActiviteitNu } from './beheer.js';   // v6.16.0: de snapshotfuncties zijn weg
+  renderAdminLadders, draaiActiviteitNu, stuurLadderbericht } from './beheer.js';   // v6.16.0: de snapshotfuncties zijn weg
 // v6.13.1: de knock-out is weg (besluit Sierk 7 dec 2026); toggleAdminKaart
 // staat nu in config.js.
 import { toggleAdminKaart } from './config.js';
@@ -242,12 +242,13 @@ window.slaLadderSpelersOp = slaLadderSpelersOp;
 window.renderAdminLadders = renderAdminLadders;
 // v5.1.0: activiteitscorrectie handmatig draaien (coordinator/beheerder).
 window.draaiActiviteitNu = draaiActiviteitNu;
+window.stuurLadderbericht = stuurLadderbericht;   // v6.21.0
 window.toggleAdminKaart = toggleAdminKaart;
 
 // ─── Versienummer — direct zetten zodat zichtbaar is dat app.js laadt ────────
 // v3.0.0-11.3: TEST-suffix als app draait onder /test/ (maakt productie vs test zichtbaar)
 document.addEventListener('DOMContentLoaded', () => {
-  const VERSION = 'v6.20.0';
+  const VERSION = 'v6.21.1';
   const IS_TEST = location.pathname.includes('/test/');
   const label = VERSION + (IS_TEST ? ' TEST' : '');
   const badge = document.getElementById('versie-badge');
@@ -292,7 +293,7 @@ window.kiesTRankingLadder = kiesTRankingLadder;
 // In plaats daarvan een niet-storende banner met "Update beschikbaar" knop.
 // Zo wordt scoring nooit onderbroken door een automatische reload.
 (function initVersieCheck() {
-  const LOKALE_VERSIE = 'v6.20.0';
+  const LOKALE_VERSIE = 'v6.21.1';
   let _versieCheckBezig = false;
   let _updateBannerZichtbaar = false;
 
