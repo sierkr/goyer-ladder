@@ -7,6 +7,8 @@
 //  Drie stappen in één venster: invullen, "Klopt dit?", en na Bevestigen het
 //  bestaande venster Ladderwijzigingen. De server (vulUitslagIn) controleert,
 //  zet de partij op zijn plek en rekent alles erna opnieuw. De app schrijft niets.
+//  v6.20.0: een coördinator kan een WhatsApp-bericht plakken; de server
+//  (leesUitslagBericht) vult dan de velden in, in de volgorde van het bericht.
 // ============================================================
 import { functions, httpsCallable, IS_TEST, esc, escAttr } from './config.js';
 import { store, alleLadders } from './store.js';
@@ -16,6 +18,7 @@ import { getLadderSpelers } from './ladder-view.js';
 import { showLadderChanges } from './ronde.js';
 
 const _vulUitslagInFn = httpsCallable(functions, 'vulUitslagIn');
+const _leesBerichtFn = httpsCallable(functions, 'leesUitslagBericht');   // v6.20.0
 
 // Alle uitslagen die bij matchplay over 18 holes kunnen.
 const MATCHUITSLAGEN = ['1 up', '2 up', '2&1', '3&1', '3&2', '4&2', '4&3', '5&3', '5&4', '6&4', '6&5',
@@ -34,7 +37,8 @@ function volgordeVanBeslissen(scores, alles) {
   return plaatsen.sort((a, b) => ((teGaan[b] || 0) - (teGaan[a] || 0)) || (a - b));
 }
 
-let _ui = null;   // { ladderId, datum, tijd, regels: [{ winnaar, verliezer, score }], partijId }
+// bericht: wat er geplakt is; uitBericht: de regels komen daaruit (dan geldt die volgorde)
+let _ui = null;   // { ladderId, datum, tijd, regels: [{ winnaar, verliezer, score }], partijId, bericht, uitBericht }
 
 const _mijnUid = () => store.huidigeBruiker?.uid || null;
 const _ledenVan = (ladderId) => (alleLadders.find(l => l.id === ladderId)?.spelerIds || []);
@@ -85,11 +89,15 @@ function tekenUitslagInvullen() {
         <select data-ui-veld="score" data-ui-regel="${i}" aria-label="Uitslag" onchange="uitslagRegelGewijzigd(${i},'score',this.value)" style="flex:1;min-width:0;padding:10px 8px">
           <option value="">Uitslag onbekend</option>${MATCHUITSLAGEN.map(t => `<option value="${escAttr(t)}" ${r.score === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
         ${_ui.regels.length > 1 ? `<button class="btn btn-sm btn-ghost" onclick="uitslagRegelWeg(${i})">Weg</button>` : ''}</div>
+      ${_nietHerkend(r)}
     </div>`).join('');
   document.getElementById('uitslag-invullen-inhoud').innerHTML = `
     <h3>Uitslag invullen</h3>
     ${ladders.length > 1 ? `<div class="form-group"><label>Ladder</label><select id="ui-ladder" onchange="uitslagLadderGekozen(this.value)">
       ${ladders.map(l => `<option value="${escAttr(l.id)}" ${l.id === _ui.ladderId ? 'selected' : ''}>${esc(l.naam || l.id)}</option>`).join('')}</select></div>` : ''}
+    ${isCoordinatorRol() ? `<div class="form-group"><label for="ui-bericht">Plak hier een bericht</label>
+      <textarea id="ui-bericht" rows="3" maxlength="2000" oninput="uitslagBerichtGewijzigd(this.value)" style="width:100%;box-sizing:border-box;font-family:'DM Sans',sans-serif;font-size:16px;color:var(--dark);background:var(--card-bg);border:1.5px solid var(--border);border-radius:10px;padding:12px 14px;resize:vertical">${esc(_ui.bericht || '')}</textarea>
+      <button class="btn btn-ghost btn-block" id="ui-lees" onclick="uitslagBerichtLezen()" style="margin-top:8px">Lees bericht</button></div>` : ''}
     <div style="display:flex;gap:10px">
       <div class="form-group" style="flex:1.2;min-width:0"><label for="ui-datum">Datum</label><input type="date" id="ui-datum" value="${escAttr(_ui.datum)}" onchange="uitslagTijdGewijzigd()" style="min-width:0"></div>
       <div class="form-group" style="flex:1;min-width:0"><label for="ui-tijd">Klaar om</label><input type="time" id="ui-tijd" value="${escAttr(_ui.tijd)}" onchange="uitslagTijdGewijzigd()" style="min-width:0"></div>
@@ -102,6 +110,38 @@ function tekenUitslagInvullen() {
     </div>`;
 }
 
+// v6.20.0: welke namen uit het bericht zijn niet zeker? Die kies je zelf.
+function _nietHerkend(r) {
+  const weg = [!r.winnaar && r.winnaarTekst, !r.verliezer && r.verliezerTekst].filter(Boolean);
+  return weg.length ? `<p data-ui-niet style="font-size:14px;color:var(--alert-text);margin:8px 0 0">Kies zelf: ${weg.map(esc).join(' en ')}</p>` : '';
+}
+function uitslagBerichtGewijzigd(tekst) { _ui.bericht = tekst; }
+
+async function uitslagBerichtLezen() {
+  const knop = document.getElementById('ui-lees');
+  const bericht = (_ui.bericht || '').trim();
+  if (!bericht) { toast('Plak eerst een bericht'); return; }
+  if (!knop || knop.disabled) return;
+  knop.disabled = true; knop.textContent = 'Bezig met lezen…';
+  const ui = _ui, ladderId = _ui.ladderId;
+  try {
+    const d = (await _leesBerichtFn({ ladderId, isTest: IS_TEST, bericht }))?.data || {};
+    if (_ui !== ui || ui.ladderId !== ladderId) return;   // intussen gesloten of een andere ladder
+    const nu = new Date();
+    ui.regels = d.uitslagen.map(u => ({ winnaar: u.winnaar, verliezer: u.verliezer, score: u.score || '', winnaarTekst: u.winnaarTekst, verliezerTekst: u.verliezerTekst }));
+    ui.datum = _datumVeld(nu); ui.tijd = _tijdVeld(nu);
+    ui.uitBericht = true;
+    document.getElementById('toast')?.classList.remove('show');   // een melding van een vorige poging
+    tekenUitslagInvullen();
+    if (d.gelijk) toast('Een gelijke partij is overgeslagen; die kan hier niet ingevuld worden.', 9000);
+  } catch (e) {
+    if (_ui !== ui) return;
+    toast(serverFoutTekst(e, 'Het bericht lezen lukt nu niet. Vul de uitslag met de hand in.'), 9000);
+    const k = document.getElementById('ui-lees');
+    if (k) { k.disabled = false; k.textContent = 'Lees bericht'; }
+  }
+}
+
 function uitslagTijdGewijzigd() {
   _ui.datum = document.getElementById('ui-datum').value;
   _ui.tijd = document.getElementById('ui-tijd').value;
@@ -109,6 +149,7 @@ function uitslagTijdGewijzigd() {
 function uitslagLadderGekozen(id) {
   _ui.ladderId = id;
   _ui.regels = [_legeRegel()];
+  _ui.uitBericht = false;
   if (!isCoordinatorRol()) _ui.regels[0].winnaar = _mijnUid();
   tekenUitslagInvullen();
 }
@@ -155,7 +196,7 @@ function uitslagControleren() {
   uitslagTijdGewijzigd();
   const fout = _uitslagFout();
   if (fout) { toast(fout); return; }
-  const volg = volgordeVanBeslissen(_ui.regels.map(r => r.score), true).map(i => _ui.regels[i]);
+  const volg = _ui.uitBericht ? _ui.regels : volgordeVanBeslissen(_ui.regels.map(r => r.score), true).map(i => _ui.regels[i]);
   const wanneer = new Date(_uitslagTijdstip()).toLocaleDateString('nl-NL', { weekday: 'long', day: 'numeric', month: 'long' });
   const dubbel = _alIngevuld();
   if (dubbel && !isCoordinatorRol()) { toast('Deze partij staat er al. Speelden jullie die dag twee keer, vraag dan de coördinator.', 9000); return; }
@@ -178,6 +219,7 @@ async function uitslagBevestigen() {
   try {
     const res = await _vulUitslagInFn({
       ladderId: _ui.ladderId, isTest: IS_TEST, partijId: _ui.partijId, scoreTs: _uitslagTijdstip(),
+      ...(_ui.uitBericht ? { volgorde: 'bericht' } : {}),
       uitslagen: _ui.regels.map(r => ({ winnaar: r.winnaar, verliezer: r.verliezer, score: r.score || null })),
     });
     const d = res?.data || {};
@@ -193,6 +235,6 @@ async function uitslagBevestigen() {
 }
 
 Object.assign(window, { openUitslagInvullen, tekenUitslagInvullen, uitslagTijdGewijzigd, uitslagLadderGekozen,
-  uitslagRegelGewijzigd, uitslagRegelErbij, uitslagRegelWeg, uitslagControleren, uitslagBevestigen });
+  uitslagBerichtGewijzigd, uitslagBerichtLezen, uitslagRegelGewijzigd, uitslagRegelErbij, uitslagRegelWeg, uitslagControleren, uitslagBevestigen });
 
 export { tekenUitslagKnop, volgordeVanBeslissen, MATCHUITSLAGEN };

@@ -3317,6 +3317,44 @@ function _geldigeUitslagtekst(t) {
 }
 
 /**
+ * leesUitslagBericht — v6.20.0. Input: { ladderId, isTest, bericht }.
+ * Leest een geplakt WhatsApp-bericht (functions/bericht.js) en geeft de velden
+ * voor Uitslag invullen terug. Alleen coördinator en beheerder. Slaat niets op;
+ * de tekst van het bericht komt ook niet in het logboek.
+ */
+exports.leesUitslagBericht = onCall(
+  { region: 'europe-west1', secrets: [anthropicKey], timeoutSeconds: 90 },
+  async (request) => {
+    const { data, fs, isCoord, ladderRef } = await _partijContext(request);
+    if (!isCoord) throw new HttpsError('permission-denied', 'Alleen de coördinator kan een bericht laten lezen.');
+    const { leesBericht, BERICHT_MAX } = require('./bericht.js');
+    const bericht = typeof data?.bericht === 'string' ? data.bericht.trim() : '';
+    if (!bericht) throw new HttpsError('invalid-argument', 'Plak eerst een bericht.');
+    if (bericht.length > BERICHT_MAX) throw new HttpsError('invalid-argument', 'Dit bericht is te lang. Plak alleen het stuk met de uitslag.');
+    const lSnap = await ladderRef.get();
+    if (!lSnap.exists) throw new HttpsError('not-found', 'Ladder niet gevonden.');
+    const ids = ((lSnap.data() || {}).spelerIds || []).filter(id => typeof id === 'string');
+    const namen = await _profielNamen(fs, ids);
+    const leden = ids.filter(u => namen[u]).map(u => ({ uid: u, naam: namen[u] }));
+    let uit;
+    try {
+      const sleutel = anthropicKey.value();
+      if (!sleutel) throw new Error('geen sleutel');
+      const { claudeMet } = require('./avondbericht.js');
+      uit = await leesBericht({ bericht, leden, vraagClaude: claudeMet(sleutel), geldigeUitslag: _geldigeUitslagtekst });
+    } catch (e) {
+      console.error('leesUitslagBericht mislukt:', e instanceof SyntaxError ? 'geen geldige JSON' : e?.message);
+      // Niet 'unavailable': dat leest de app als "Geen bereik".
+      throw new HttpsError('failed-precondition', 'Het bericht lezen lukt nu niet. Vul de uitslag met de hand in.');
+    }
+    if (uit.meer) throw new HttpsError('failed-precondition', 'Er staan meer partijen in dit bericht. Plak ze één voor één.');
+    if (!uit.uitslagen.length) throw new HttpsError('not-found', uit.gelijk
+      ? 'Een gelijke partij kan hier niet ingevuld worden.' : 'In dit bericht staat geen uitslag. Vul hem met de hand in.');
+    return { uitslagen: uit.uitslagen, gelijk: uit.gelijk };
+  }
+);
+
+/**
  * vulUitslagIn — v6.17.0.
  * Input: { ladderId, isTest, partijId, scoreTs, uitslagen: [{ winnaar, verliezer, score|null }] }
  * Mag: een lid dat zelf meespeelde (tot 14 dagen terug), of de coördinator.
@@ -3348,8 +3386,10 @@ exports.vulUitslagIn = onCall(
       if (!spelers.includes(auth.uid)) fout('Je kunt alleen een partij invullen waar je zelf in speelde.', 'permission-denied');
       if (scoreTs < nuBegin - INVUL_DAGEN * 86400000) fout(`Je kunt tot ${INVUL_DAGEN} dagen terug invullen. Vraag de coördinator.`);
     }
-    // In de volgorde waarin ze beslist zijn.
-    const regels = volgordeVanBeslissen(regelsIn.map(x => x.score), true).map(i => regelsIn[i]);
+    // In de volgorde waarin ze beslist zijn. v6.20.0: uit een geplakt bericht
+    // geldt de volgorde van het bericht (Sierk); alleen voor de coördinator.
+    const regels = isCoord && data?.volgorde === 'bericht' ? regelsIn
+      : volgordeVanBeslissen(regelsIn.map(x => x.score), true).map(i => regelsIn[i]);
     const matchups = regels.map(x => ({ spelerAUid: x.winnaar, spelerBUid: x.verliezer, winnaarUid: x.winnaar }));
 
     // De controles op het ladderblad; ook in de transactie nog een keer.
