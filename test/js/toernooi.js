@@ -464,6 +464,16 @@ function _vergeetVerstuurdeInvoer(sl, verstuurd) {
 // niet in. Bij de wedstrijdleiding ziet dat eruit alsof haar getal niet geldt.
 // Daarom wordt elke serverkopie eerst langs de eigen, nog niet bevestigde
 // invoer gehaald.
+//
+// ⚠ v6.21.1 — GEEN GATEN IN DE RIJ. Had ik in deze laag nog niets staan en tikte
+// ik hole 2 in, dan kreeg de rij hier een gat op hole 1 ("undefined"). Firestore
+// weigert zo'n rij, dus het versturen mislukte zodra een ander binnen de 0,8
+// seconde wachttijd iets op dezelfde spelerskaart wijzigde (GitHub run 254 en
+// 255, proef KAARTCONTROLE stap 8). Een lege hole is null, nooit undefined.
+function _zonderGaten(rij) {
+  return Array.from(rij, v => (v === undefined ? null : v));
+}
+
 function _metEigenInvoer(uid, data) {
   let uit = data || {};
   Object.keys(window._tEigenInvoer || {}).forEach(sl => {
@@ -471,8 +481,9 @@ function _metEigenInvoer(uid, data) {
     if (sUid !== uid) return;
     const eigen = window._tEigenInvoer[sl] || {};
     if (Object.keys(eigen).length === 0) return;
-    const rij = [...(_rijVanLaag(uit, laag, dag) || [])];
-    Object.keys(eigen).forEach(i => { rij[Number(i)] = eigen[i]; });
+    const gaten = [...(_rijVanLaag(uit, laag, dag) || [])];
+    Object.keys(eigen).forEach(i => { gaten[Number(i)] = eigen[i]; });
+    const rij = _zonderGaten(gaten);
     uit = _metRijInLaag(uit, laag, dag, rij);
     // Het oude formaat loopt alleen voor de speler mee — zie slaSpelerScoreOp().
     if (laag === 'dagen' && String(uit.dagNr) === dag) uit.scores = rij;
@@ -541,18 +552,26 @@ function _rijVoorOpslag(uid, laag, dagNr, aantalHoles) {
   while (rij.length < aantalHoles) rij.push(null);
   const eigen = window._tEigenInvoer[_eigenInvoerSleutel(uid, laag, dagNr)] || {};
   Object.keys(eigen).forEach(i => { rij[Number(i)] = eigen[i]; });
-  return rij;
+  return _zonderGaten(rij);
 }
 
 async function slaSpelerScoreOp(uid, dagNr, aantalHoles, laag = 'dagen') {
   if (!actieveToernooiId || !uid) return;
   if (!window._tSpelerSaveTimers) window._tSpelerSaveTimers = {};
-  const sleutel = uid + '|' + laag;
+  // v6.21.1: het toernooi vastleggen op het moment van INTIKKEN. Wie binnen de
+  // 0,8 seconde van toernooi wisselt, verstuurde anders naar het andere toernooi.
+  // Bij zo'n wissel worden _liveScores en de eigen invoer geleegd; de rij die dan
+  // nog opgebouwd kan worden is leeg. Daarom gaat dan de rij van het intikken mee.
+  const toernooiId  = actieveToernooiId;
+  const eigenLijst  = window._tEigenInvoer;
+  const rijBijTikken = _rijVoorOpslag(uid, laag, dagNr, aantalHoles);
+  const sleutel = toernooiId + '|' + uid + '|' + laag;
   clearTimeout(window._tSpelerSaveTimers[sleutel]);
   window._tSpelerSaveTimers[sleutel] = setTimeout(async () => {
     const sl        = _eigenInvoerSleutel(uid, laag, dagNr);
-    const verstuurd = { ...(window._tEigenInvoer[sl] || {}) };
-    const scores    = _rijVoorOpslag(uid, laag, dagNr, aantalHoles);
+    const gewisseld = actieveToernooiId !== toernooiId || window._tEigenInvoer !== eigenLijst;
+    const verstuurd = gewisseld ? {} : { ...(window._tEigenInvoer[sl] || {}) };
+    const scores    = gewisseld ? rijBijTikken : _rijVoorOpslag(uid, laag, dagNr, aantalHoles);
     try {
       // v6.0.2: voor een kaart wordt dit { kaartDagen: { "1": { "<uid>": rij } } }.
       // merge:true voegt dat samen met wat er staat, dus de kaarten van de
@@ -561,11 +580,11 @@ async function slaSpelerScoreOp(uid, dagNr, aantalHoles, laag = 'dagen') {
       // Het oude formaat (`dagNr` + `scores` los ernaast) blijft alleen voor de
       // speler meelopen, zodat schermen die het nog lezen niet omvallen.
       if (laag === 'dagen') { velden.dagNr = dagNr; velden.scores = scores; }
-      await setDoc(doc(db, 'toernooien', actieveToernooiId, 'live', uid), velden, { merge: true });
+      await setDoc(doc(db, 'toernooien', toernooiId, 'live', uid), velden, { merge: true });
       // Gelukt: deze holes staan op de server en hoeven niet meer beschermd te
       // worden. Mislukt het, dan blijven ze staan en gaan ze mee met de volgende
       // poging — anders is een score stil verdwenen.
-      _vergeetVerstuurdeInvoer(sl, verstuurd);
+      if (window._tEigenInvoer === eigenLijst) _vergeetVerstuurdeInvoer(sl, verstuurd);
     } catch(e) {
       console.error('Speler score opslaan mislukt:', e);
       // ⚠ v6.0.2 — ZEG HET. Tot hier stond alleen de regel hierboven, en die
