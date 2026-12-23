@@ -74,4 +74,26 @@ for (const dag of ['2026-12-23', '2027-03-28', '2027-07-01', '2027-10-31']) {
 check('elk kwartier kijken, Nederlandse tijd, het geplande tijdstip, alleen de echte ladders', [/'\*\/15 7-23 \* \* \*'/.test(blok) && /aanDeBeurt\(cfg, gepland\)/.test(blok) && /event\?\.scheduleTime/.test(blok), /Europe\/Amsterdam/.test(blok), /fsVoor\(false\)/.test(blok)], [true, true, true]);
 check('een fout noemt nooit het adres met de sleutel', /catch \(_\) \{ throw new Error\('Telegram niet bereikbaar'\)/.test(srv), true);
 check('de letters en hun licentie gaan mee', ['LiberationSans-Regular.ttf', 'LiberationSans-Bold.ttf', 'LICENTIE.txt'].filter(x => !fs.existsSync(path.join(wortel, 'functions/lettertype', x))), []);
-module.exports = staat;
+
+// v6.22.2: twee losse berichten. Telegram is nagespeeld; er gaat niets naar buiten.
+module.exports = (async () => {
+  const echt = globalThis.fetch;
+  const proef = async (antwoorden) => {
+    const post = []; let i = 0;
+    globalThis.fetch = async (url, o) => {
+      post.push([url.split('/').pop(), ...[...o.body.keys()]]);
+      const a = antwoorden[i++]; if (a === 'weg') throw new Error('https://api.telegram.org/botGEHEIM/x'); return { ok: a === 200, status: a };
+    };
+    let fout = null;
+    try { await A.telegramMet('GEHEIM|12', 1)(Buffer.from('x'), '<pre>t</pre>'); } catch (e) { fout = e.message; }
+    return [post.map(p => p[0]), fout, post];
+  };
+  try {
+    const goed = await proef([200, 200]);
+    check('v6.22.2 eerst de foto zonder tekst, dan de tekst', goed[2], [['sendPhoto', 'chat_id', 'photo'], ['sendMessage', 'chat_id', 'parse_mode', 'text']]);
+    check('v6.22.2 tekst hapert: nog twee keer, de foto niet dubbel', (await proef([200, 'weg', 500, 200])).slice(0, 2), [['sendPhoto', 'sendMessage', 'sendMessage', 'sendMessage'], null]);
+    check('v6.22.2 tekst blijft mislukken: een fout, zonder sleutel', (await proef([200, 500, 500, 'weg'])).slice(0, 2), [['sendPhoto', 'sendMessage', 'sendMessage', 'sendMessage'], 'Telegram niet bereikbaar']);
+    check('v6.22.2 foto mislukt: geen losse tekst', (await proef([400])).slice(0, 2), [['sendPhoto'], 'Telegram weigerde (400)']);
+  } finally { globalThis.fetch = echt; }
+  return staat;
+})();

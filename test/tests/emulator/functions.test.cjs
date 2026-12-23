@@ -2084,7 +2084,7 @@ async function main() {
     await lref.update({ uitslagen: [] });
     R.check('v6.21.0 nu: een ladder zonder uitslagen zegt dat', /nog geen uitslagen/.test((await kn({ ladderId: 'mp' }, tokenBeh)).bericht), true);
     const lijstTekst = post.map(x => x.tekst).join('');
-    R.check('v6.19.0 avond: past onder een Telegram-foto', post.every(x => x.tekst.length <= 1024) && !lijstTekst.includes('undefined'), true);
+    R.check('v6.19.0 avond: blijft kort', post.every(x => x.tekst.length <= 1024) && !lijstTekst.includes('undefined'), true);
   }
 
   // ══ v6.19.2: de tellers van de toernooi-pincode en de horloge-PIN tellen echt ══

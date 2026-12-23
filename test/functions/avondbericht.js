@@ -3,8 +3,8 @@
 //  v6.22.0 "Dagelijks bericht", met een tijd per ladder
 // ------------------------------------------------------------
 //  Elke dag op de ingestelde tijd (standaard 21:30): zijn er nieuwe uitslagen sinds het vorige bericht, dan
-//  gaat er één Telegram-bericht naar Sierk: de gele ladder als foto, met een
-//  kort verhaaltje eronder in een kopieerblok. Hij zet het zelf in de
+//  gaan er twee Telegram-berichten naar Sierk (v6.22.2): de gele ladder als foto,
+//  en een kort verhaaltje in een kopieerblok. Hij zet het zelf in de
 //  WhatsApp-groep. Geen uitslagen = geen bericht.
 //
 //  Het verhaaltje schrijft Claude. Alles wat erin staat komt uit de feiten
@@ -18,7 +18,7 @@
 const path = require('path');
 
 const DAG = 86400000;
-const TEKST_MAX = 900;   // Telegram: 1024 tekens onder een foto; de kop en marge eraf
+const TEKST_MAX = 900;   // kort houden (tot v6.22.2 ook nodig: 1024 tekens onder een foto)
 
 // Standaard alleen de MP-ladder; per ladder aan of uit in Instellingen.
 function avondberichtAan(ladderId, cfg) {
@@ -316,20 +316,30 @@ async function avondberichtVoorLadder({ fs, ladderId, nu, vraagClaude, stuurTele
   return { uitslagen: nieuw.length, bron, ...(opnieuw ? { opnieuw } : {}) };
 }
 
-/** Telegram en Claude, met de sleutels. Een fout noemt nooit het adres (daar zit de sleutel in). */
-function telegramMet(sleutel) {
+/**
+ * Telegram en Claude, met de sleutels. Een fout noemt nooit het adres (daar zit de sleutel in).
+ * v6.22.2: twee losse berichten, eerst de foto en dan de tekst; als onderschrift
+ * nam Telegram bij kopiëren de foto niet mee. Lukt de tekst niet, dan nog twee
+ * keer proberen: de foto is dan al weg.
+ */
+function telegramMet(sleutel, wachtMs = 3000) {
   const [token, chat] = String(sleutel || '').trim().split('|');
-  return async (foto, bijschrift) => {
-    if (!token || !chat) throw new Error('Telegram is niet ingesteld');
+  const stuur = async (soort, velden) => {
     const vorm = new FormData();
     vorm.append('chat_id', chat);
-    vorm.append('parse_mode', 'HTML');
-    vorm.append('caption', bijschrift);
-    vorm.append('photo', new Blob([foto], { type: 'image/png' }), 'ladder.png');
+    for (const v of velden) vorm.append(...v);
     let antw;
-    try { antw = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, { method: 'POST', body: vorm, signal: AbortSignal.timeout(30000) }); }
+    try { antw = await fetch(`https://api.telegram.org/bot${token}/${soort}`, { method: 'POST', body: vorm, signal: AbortSignal.timeout(soort === 'sendPhoto' ? 20000 : 10000) }); }
     catch (_) { throw new Error('Telegram niet bereikbaar'); }
     if (!antw.ok) throw new Error(`Telegram weigerde (${antw.status})`);
+  };
+  return async (foto, tekst) => {
+    if (!token || !chat) throw new Error('Telegram is niet ingesteld');
+    await stuur('sendPhoto', [['photo', new Blob([foto], { type: 'image/png' }), 'ladder.png']]);
+    for (let poging = 1; ; poging++) {
+      try { return await stuur('sendMessage', [['parse_mode', 'HTML'], ['text', tekst]]); }
+      catch (e) { if (poging === 3) throw e; await new Promise(r => setTimeout(r, wachtMs)); }
+    }
   };
 }
 function claudeMet(sleutel) {
