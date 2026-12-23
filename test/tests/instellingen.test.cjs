@@ -20,7 +20,7 @@ const K = laadInstellingenKern();
 module.exports = (async () => {
   console.log('\n══ ÉÉN BRON: FORMULIER, NAMEN EN SERVER ══\n');
   const velden = K.formulierVelden.slice().sort();
-  check('het formulier heeft 22 instellingen', velden.length, 22);
+  check('het formulier heeft 23 instellingen', velden.length, 23);
   check('elk veld uit het formulier kent de server', velden.filter(v => !K.INSTELLING_TYPES[v]), []);
   check('de server kent geen veld dat het formulier niet heeft', Object.keys(K.INSTELLING_TYPES).filter(v => !velden.includes(v)), []);
   check('elk veld heeft een naam in het venster', velden.filter(v => !K.INSTELLING_NAMEN[v]), []);
@@ -62,6 +62,7 @@ module.exports = (async () => {
   check('keuze: dagelijks niet', K._instellingGeldig('activiteitPeriode', 'dag'), false);
   check('datum: 2026-04-01 mag', K._instellingGeldig('inactiviteitReferentiedatum', '2026-04-01'), true);
   check('datum: 1 april niet', K._instellingGeldig('inactiviteitReferentiedatum', '1 april'), false);
+  check('v6.22.0 tijd: alleen kwartieren van 07:00 tot 23:45', ['07:00', '21:30', '23:45', '06:45', '21:20', '24:00', '9:00', null].map(t => K._instellingGeldig('avondberichtTijd', t)), [true, true, true, false, false, false, false, false]);
   check('spelvormen: bekende, aan/uit', K._instellingGeldig('spelvormenMee', { matchplay: true, wolf: false }), true);
   check('spelvormen: onbekende niet', K._instellingGeldig('spelvormenMee', { voetbal: true }), false);
   check('onbekend veld niet', K._instellingGeldig('betaald', true), false);
@@ -71,6 +72,7 @@ module.exports = (async () => {
     'Spelers zonder partijen onderaan: aan naar uit');
   check('getal', K.beschrijfInstellingWijziging('laagStijg', 4, 5), 'Lager gerankte wint: winnaar stijgt: 4 naar 5');
   check('niet ingesteld', K.beschrijfInstellingWijziging('icoonAan', null, false), 'Activiteitsicoontjes: niet ingesteld naar uit');
+  check('v6.22.0 tijd: niets ingesteld heet 21:30', K.beschrijfInstellingWijziging('avondberichtTijd', null, '08:15'), 'Dagelijks bericht versturen om: 21:30 naar 08:15');
   check('periode in woorden', K.beschrijfInstellingWijziging('activiteitPeriode', 'maand', 'week'), 'Activiteit verwerken: maandelijks naar wekelijks');
   check('datum zoals in Nederland', K.beschrijfInstellingWijziging('inactiviteitReferentiedatum', '2026-04-01', '2026-12-01'),
     'Referentiedatum activiteit: 1-4-2026 naar 1-12-2026');

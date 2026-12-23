@@ -2193,6 +2193,28 @@ test.describe('Robuust (v6.6.0)', () => {
     } finally { await ctx.close(); }
   });
 
+  test('TIJD BERICHT: per ladder te kiezen, eerst "Bij bevestigen", en hij staat er daarna nog', async ({ page }) => alsBeheerder(async () => {
+    test.setTimeout(120000);
+    const tijd = page.locator('#cfg-avondbericht-tijd');
+    try {
+      await inloggen(page, 'coord@MPladder.stb');
+      await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+      await page.evaluate(() => window.openLadderInstellingen('mp'));
+      await expect(tijd, 'niets ingesteld is 21:30').toHaveValue('21:30');
+      await tijd.selectOption('08:15');
+      if (process.env.FOTOMAP) { await tijd.scrollIntoViewIfNeeded(); await page.screenshot({ path: `${process.env.FOTOMAP}/tijd.png` }); }
+      await page.click('#instellingen-acties button:has-text("Opslaan")');
+      await expect(page.locator('#instellingen-wijzigingen')).toHaveText('Dagelijks bericht versturen om: 21:30 naar 08:15');
+      await page.click('#instellingen-bevestig-knop');
+      await expect.poll(async () => (await beheerDb.doc('ladders/mp').get()).data()?.config?.avondberichtTijd, { timeout: 15000 }).toBe('08:15');
+      await page.evaluate(() => window.openLadderInstellingen('mp'));
+      await expect(tijd).toHaveValue('08:15');
+    } finally {
+      const { FieldValue } = require('firebase-admin/firestore');
+      await beheerDb.doc('ladders/mp').update({ 'config.avondberichtTijd': FieldValue.delete() });
+    }
+  }));
+
   test('INSTELLINGEN TWEE TOESTELLEN: een al open app zet niets terug, oud venster geweigerd, logboek', async ({ browser }) => alsBeheerder(async () => {
     test.setTimeout(240000);
     await beheerDb.doc('ladders/mp').set({ config: { zonderPartijenOnderaan: true } }, { merge: true });
