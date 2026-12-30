@@ -290,7 +290,12 @@ service cloud.firestore {
     // Bron van waarheid voor speler-identiteit
     match /spelers/{uid} {
       allow read:   if isIngelogd();
-      // Create: zelf-registratie OF beheerder voegt speler handmatig toe via admin UI
+      // Create: de beheerder, en de wedstrijdleiding voor een toernooigast.
+      // ⚠ v6.23.0: NIET meer het eigen profiel. Tot v6.22.3 mocht een account
+      // zonder profiel zijn eigen profiel aanmaken, met elke rol — ook
+      // beheerder (gemeten in de emulator, 16 nov en 30 dec 2026). De app heeft
+      // het niet nodig: registreren doet de server (registreerViaUitnodiging,
+      // v6.12.0), die gaat om de regels heen.
       // v5.38.0: `!viaToernooiPin()` staat vooraan bij elke schrijfregel buiten
       // /toernooien. Zie viaToernooiPin() hierboven.
       // v6.0.0: de wedstrijdleiding (coördinator, toernooileider) mag ook een
@@ -298,7 +303,7 @@ service cloud.firestore {
       // speler. Tot v6.0.0 mocht alleen de beheerder dat, en kreeg een gast van
       // een toernooi dat een coördinator aanmaakte geen profiel en dus geen
       // inlog (stap 0 van ONTWERP-TOERNOOI-APART.md, gemeten 13 okt 2026).
-      allow create: if !viaBeperkteSessie() && (request.auth.uid == uid || isBeheerder()
+      allow create: if !viaBeperkteSessie() && (isBeheerder()
                        || (magToernooi()
                            && request.resource.data.get('toernooiGast', false) == true
                            && request.resource.data.get('rol', '') == 'speler'));

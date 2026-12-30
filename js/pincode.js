@@ -52,8 +52,10 @@ function zetInlogStand(stand) {
   const fout = document.getElementById('login-fout'); if (fout) fout.style.display = 'none';
 }
 
-// Bij elk openen van het inlogscherm. Weet het toestel dat deze naam nog geen
-// pincode heeft (of er geen mag hebben), dan meteen het wachtwoord.
+// Bij elk openen van het inlogscherm. De pincode alleen als het toestel weet dat
+// er een is; anders het wachtwoord (Sierk, 30 dec 2026, v6.23.0 — tot dan vroeg
+// een nieuw toestel iedereen om een pincode). Niet vooraf aan de server vragen
+// of een naam er een heeft: dan is te raden wie een account heeft.
 // v6.18.1: één keer per keer uitgelogd zijn. Na uitloggen komt de vraag twee
 // keer (meteen, en als Firebase het meldt); de tweede wiste wat er al ingetikt
 // was en zette een gekozen "Inloggen met wachtwoord" terug.
@@ -61,15 +63,14 @@ let _getekend = false;
 function tekenInlogscherm() {
   if (_getekend) return;
   _getekend = true;
-  const o = _leesOnthouden();
-  zetInlogStand(IS_TOERNOOI_APP ? 'ww' : !o ? 'pin' : o.pin ? 'dag' : 'ww');
+  zetInlogStand(!IS_TOERNOOI_APP && _leesOnthouden()?.pin ? 'dag' : 'ww');
 }
 function naarWachtwoord() { zetInlogStand('ww'); }
 function naarPincode() { zetInlogStand(_leesOnthouden()?.pin ? 'dag' : 'pin'); }
 function ikBenHetNiet() {
   _onthoud(null);
   document.getElementById('login-email').value = '';
-  zetInlogStand('pin');
+  zetInlogStand('ww');
 }
 
 async function pincodeInloggen() {

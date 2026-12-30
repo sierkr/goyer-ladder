@@ -403,7 +403,8 @@
           alleen aan als de kaart echt te breed is (zetVasteKop in config.js).
      Een browser zonder `clip` (iOS 15 en ouder) negeert die regel en houdt
      hidden: dan schuift de rij weg zoals vroeger, zonder fout.
-     --vast-boven = onderkant van de balk + tabbladen (zetVasteKop).
+     --vast-boven = onderkant van de balk + tabbladen (zetVasteKop); met het
+     toetsenbord open de bovenkant van wat je nog ziet (v6.23.0).
      ============================================================ */
   .card.vaste-kop, .card.vaste-kop .card-collapse { overflow: clip; }
   .vaste-kop table.scorecard { border-collapse: separate; border-spacing: 0; }
@@ -412,6 +413,10 @@
     top: var(--vast-boven, calc(93px + env(safe-area-inset-top)));
     z-index: 4;
   }
+  /* v6.23.0: rechts in de balkjes van Speltype; past het niet naast de naam,
+     dan op een eigen regel eronder (daarom float en geen flex). */
+  #speltype-wrap label[id^="speltype-"] > span { flex: 1; min-width: 0; }
+  .speltype-mee { float: right; margin-left: 8px; font-size: 11px; line-height: 1.9; font-weight: 400; color: var(--mid); white-space: nowrap; }
   .badge {
     display: inline-block;
     padding: 2px 8px;
@@ -1428,8 +1433,8 @@
       Inloggen met Google
     </button>
 
-    <!-- v6.18.0: naam + pincode is de gewone weg, het wachtwoord de reserve.
-         js/pincode.js (zetInlogStand) kiest wat er zichtbaar is. -->
+    <!-- v6.18.0: pincode of wachtwoord. Sinds v6.23.0 de pincode alleen als het
+         toestel weet dat er een is. js/pincode.js (zetInlogStand) kiest. -->
     <div id="login-dag" style="display:none;text-align:center;font-size:20px;font-weight:600;margin-bottom:14px"></div>
     <div class="form-group" id="login-naam-groep">
       <label>Login</label>

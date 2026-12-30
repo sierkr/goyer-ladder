@@ -5,7 +5,7 @@ import { db, BANEN_DOC, LADDERS_COL, DEFAULT_STATE, esc, escAttr, functions, htt
 // v6.13.0 (route stap 4c): banen via de server.
 const _voegBaanToeFn  = httpsCallable(functions, 'voegBaanToe');
 const _verwijderBaanFn = httpsCallable(functions, 'verwijderBaan');
-import { store, alleLadders, activeLadderId, alleToernooien, huidigeBruiker, playerSlotCount, aangepasteBanen } from './store.js';
+import { store, alleLadders, activeLadderId, alleToernooien, huidigeBruiker, playerSlotCount, aangepasteBanen, spelvormTeltMee } from './store.js';
 import { getLadderData, isBeheerderRol, isCoordinatorRol, toast, meldFout, rondeVanSessie, serverFoutTekst } from './auth.js';
 import { getLadderSpelers, isInLadder } from './ladder-view.js';
 // v5.0.0 (punt 4): partijen krijgen een eigen document met scores per speler.
@@ -192,6 +192,12 @@ function onHcpOptieChange() {
   zet('hcp-plaatsing-vanaf-label', plaatsing === 'vanaf');
 }
 
+// De instellingen van de ladder die in het partijformulier gekozen is.
+function partijLadderConfig() {
+  const ladderId = document.getElementById('partij-ladder-select')?.value || activeLadderId;
+  return alleLadders.find(l => l.id === ladderId)?.config || null;
+}
+
 function onSpeltypeChange() {
   const val = document.querySelector('input[name="speltype"]:checked')?.value || 'matchplay';
   // v5.8.0: "volledig of relatief" heeft geen betekenis bij matchplay: daar
@@ -216,17 +222,19 @@ function onSpeltypeChange() {
   // v3.0.3: hint-tekst per speltype
   if (hint) {
     let tekst = '';
+    // v6.23.0: geen plekken beloven als de spelvorm voor deze ladder niet telt.
+    const plekken = t => spelvormTeltMee(partijLadderConfig(), val) ? t : 'telt niet mee voor ladder';
     if (val === 'amerikaantje') {
-      tekst = 'Exact 3 spelers · 6 punten per hole · winnaar +2 plekken, verliezer −2';
+      tekst = `Exact 3 spelers · 6 punten per hole · ${plekken('winnaar +2 plekken, verliezer −2')}`;
     } else if (val === 'highlow') {
-      tekst = 'Exact 4 spelers · 2 teams van 2 (slot 1+2 vs 3+4) · low/high-punt per hole · winnaars +1 plek, verliezers −1';
+      tekst = `Exact 4 spelers · 2 teams van 2 (slot 1+2 vs 3+4) · low/high-punt per hole · ${plekken('winnaars +1 plek, verliezers −1')}`;
     } else if (isNieuweSpelvorm(val)) {
       // v5.51.0: uit het register, zodat de tekst niet kan afwijken van de regel.
       const sv = SPELVORMEN[val];
       const aantal = sv.min === sv.max ? `Exact ${sv.min} spelers` : `${sv.min}–${sv.max} spelers`;
       const ladder = sv.min === sv.max ? uitlegVerschuiving(sv.min)
         : `ladder: ${uitlegVerschuiving(2)} (bij 2) · ${uitlegVerschuiving(4)} (bij 4)`;
-      tekst = `${aantal} · ${sv.uitleg} · ${ladder}`;
+      tekst = `${aantal} · ${sv.uitleg} · ${plekken(ladder)}`;
     }
     hint.textContent = tekst;
     hint.style.display = tekst ? 'block' : 'none';
@@ -246,14 +254,22 @@ function onSpeltypeChange() {
 //  zou "Partij-instellingen aanpassen" ongemerkt de spelvorm omgooien.
 // ============================================================
 function pasSpelvormZichtbaarToe(behoud) {
-  const ladderId = document.getElementById('partij-ladder-select')?.value || activeLadderId;
-  const cfg = alleLadders.find(l => l.id === ladderId)?.config || null;
+  const cfg = partijLadderConfig();
   let gekozenWeg = false;
   SPELVORM_VOLGORDE.forEach(t => {
     const lab = document.getElementById(`speltype-${t}-label`);
     if (!lab) return;
     const zien = spelvormZichtbaar(cfg, t) || t === behoud;
     lab.style.display = zien ? 'flex' : 'none';
+    // v6.23.0 (Sierk): klein en grijs erbij of hij voor deze ladder meetelt.
+    let mee = lab.querySelector('.speltype-mee');
+    if (!mee) {
+      mee = document.createElement('span');
+      mee.className = 'speltype-mee';
+      mee.textContent = 'telt mee voor ladder';
+      lab.querySelector('span').appendChild(mee);   // achter de naam
+    }
+    mee.style.display = spelvormTeltMee(cfg, t) ? '' : 'none';
     const radio = document.getElementById(`speltype-${t}`);
     if (!zien && radio?.checked) gekozenWeg = true;
   });
