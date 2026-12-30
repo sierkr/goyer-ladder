@@ -3330,6 +3330,81 @@ test.describe('Kaartcontrole (v6.15.0)', () => {
     }
   });
 
+  // v6.24.0 (Sierk, 30 dec 2026): kies je op de iPhone je opgeslagen wachtwoord,
+  // dan komt het in het juiste veld en gaat de app open. Het invullen zelf is
+  // hier nagebootst: de hele tekst in één keer (insertText).
+  test('PINCODE INVULLEN: een opgeslagen wachtwoord opent de app, op het pincodescherm en op het wachtwoordscherm', async ({ page }) => {
+    test.setTimeout(180000);
+    const cees = (await beheerDb.collection('spelers').where('naam', '==', 'Cees Speler').get()).docs[0].ref;
+    const binnen = () => expect(page.locator('#login-scherm')).toBeHidden({ timeout: 25000 });
+    const uit = async () => { await page.click('#logout-btn'); await expect(page.locator('#login-scherm')).toBeVisible({ timeout: 15000 }); };
+    let pogingen = 0;
+    page.on('request', r => { if (/signInWithPassword|wisselPincode/.test(r.url()) && r.method() === 'POST') pogingen++; });
+    try {
+      await inloggen(page, 'cees'); await binnen();
+      await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+      await page.evaluate(() => document.getElementById('modal-pincode').classList.remove('open'));
+      await page.click('#nav-profiel-btn'); await page.click('#profiel-pincode-knop');
+      await page.fill('#pincode-1', '482913'); await page.fill('#pincode-2', '482913'); await page.click('#pincode-opslaan');
+      await expect(page.locator('#modal-pincode')).not.toHaveClass(/open/, { timeout: 15000 });
+      await uit();
+      await expect(page.locator('#login-dag')).toHaveText('Dag Cees');
+
+      // Niet aangetikt, wel ingevuld (een browser die uit zichzelf invult): niet inloggen.
+      pogingen = 0;
+      await page.evaluate(() => { const e = document.getElementById('login-pin'); e.value = 'test1234'; e.dispatchEvent(new Event('input', { bubbles: true })); });
+      await page.waitForTimeout(900);
+      expect(pogingen, 'na uitloggen niet vanzelf weer binnen').toBe(0);
+      await expect(page.locator('#login-dag')).toBeVisible();
+
+      // Een verkeerd wachtwoord: één poging, melding, op het wachtwoordscherm, geen foute pincode.
+      await page.click('#login-pin'); await page.keyboard.insertText('verkeerd-wachtwoord');
+      await expect(page.locator('#login-fout')).toContainText(/onjuist/i, { timeout: 15000 });
+      await expect(page.locator('#login-pass')).toBeVisible();
+      await expect(page.locator('#login-email')).toHaveValue('cees');
+      await page.waitForTimeout(600);
+      expect(pogingen, 'één poging').toBe(1);
+      expect((await beheerDb.doc(`pincodes/${cees.id}`).get()).data().fouten || 0, 'telt niet als foute pincode').toBe(0);
+
+      // Het goede, op het pincodescherm: de app gaat open zonder op Inloggen te tikken.
+      await page.click('#login-naar-pin'); await page.click('#login-pin'); await page.keyboard.insertText('test1234');
+      await binnen();
+      await expect(page.locator('#modal-pincode'), 'geen vraag om een nieuwe pincode').not.toHaveClass(/open/);
+      await uit();
+      await expect(page.locator('#login-dag'), 'daarna weer de pincode').toHaveText('Dag Cees');
+
+      // Intikken blijft zoals het was: zes cijfers, niet meer, en zelf op Inloggen.
+      pogingen = 0;
+      await page.click('#login-pin'); await page.keyboard.type('48291377');
+      await expect(page.locator('#login-pin')).toHaveValue('482913');
+      await page.waitForTimeout(600); expect(pogingen, 'intikken logt niet vanzelf in').toBe(0);
+      await klikInloggen(page); await binnen(); await uit();
+
+      // Zes cijfers in één keer: de pincode.
+      await page.click('#login-pin'); await page.keyboard.insertText('482913');
+      await binnen(); await uit();
+
+      // Het wachtwoordscherm: naam en wachtwoord ingevuld is binnen; intikken niet.
+      await page.click('#login-niet-ik');
+      await page.click('#login-pass'); pogingen = 0;
+      await page.keyboard.insertText('test1234'); await page.waitForTimeout(600);
+      expect(pogingen, 'zonder naam gebeurt er niets').toBe(0);
+      await expect(page.locator('#login-fout')).toBeHidden();
+      await page.fill('#login-pass', ''); await page.click('#login-email'); await page.keyboard.type('cees');
+      await page.click('#login-pass'); await page.keyboard.type('test1234'); await page.waitForTimeout(600);
+      expect(pogingen, 'intikken logt niet vanzelf in').toBe(0);
+      await page.fill('#login-pass', ''); await page.fill('#login-email', '');
+      // iOS vult beide velden vlak na elkaar; hier het wachtwoord eerst.
+      await page.evaluate(() => { const zet = (id, v) => { const e = document.getElementById(id); e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); };
+        zet('login-pass', 'test1234'); zet('login-email', 'cees'); });
+      await binnen();
+      expect(pogingen, 'één poging').toBe(1);
+    } finally {
+      await beheerDb.doc(`pincodes/${cees.id}`).delete();
+      await cees.update({ pincode: true });
+    }
+  });
+
   test('PINCODE: ook voor de coördinator — kiezen in Profiel en ermee in Beheer', async ({ page }) => {
     test.setTimeout(120000);
     const coen = (await beheerDb.collection('spelers').where('naam', '==', 'Coen Coordinator').get()).docs[0].ref;
