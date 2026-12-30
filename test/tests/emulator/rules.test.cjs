@@ -342,6 +342,17 @@ async function main() {
     () => speler.doc(`spelers/${SPELER2}`).update({ hcp: 1 }));
   await R.magWel('beheerder kan profielen wijzigen',
     () => beheer.doc(`spelers/${SPELER2}`).update({ hcp: 19 }));
+  // v6.23.0: tot 6.22.3 mocht een account zonder profiel zijn eigen profiel
+  // aanmaken met elke rol — ook beheerder. Profielen maakt de server.
+  const nieuw = testEnv.authenticatedContext('uid_nieuw').firestore();
+  await R.magNiet('v6.23.0 een nieuw account kan zichzelf GEEN beheerder maken',
+    () => nieuw.doc('spelers/uid_nieuw').set({ naam: 'Nep', rol: 'beheerder', hcp: 10 }));
+  await R.magNiet('v6.23.0 een nieuw account kan ook geen gewoon profiel aanmaken',
+    () => nieuw.doc('spelers/uid_nieuw').set({ naam: 'Nep', rol: 'speler', hcp: 10 }));
+  await R.magNiet('v6.23.0 en ook niet als toernooigast',
+    () => nieuw.doc('spelers/uid_nieuw').set({ naam: 'Nep', rol: 'speler', hcp: 10, toernooiGast: true }));
+  await R.magWel('v6.23.0 de beheerder kan nog wel een profiel aanmaken',
+    () => beheer.doc('spelers/uid_door_beheer').set({ naam: 'Bert', rol: 'speler', hcp: 10 }));
   await R.magNiet('speler kan een profiel niet verwijderen',
     () => speler.doc(`spelers/${SPELER2}`).delete());
 

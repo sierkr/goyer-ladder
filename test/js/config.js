@@ -598,6 +598,34 @@ export function loginNaamVan(email) {
 //  (ResizeObserver), want een ingeklapte kaart heeft bij het tekenen nog
 //  geen breedte.
 // ============================================================
+//
+//  v6.23.0 — MET HET TOETSENBORD OPEN (Sierk, 30 dec 2026, foto's van zijn
+//  iPhone). iOS maakt de pagina dan niet kleiner maar schuift het beeld erover
+//  omhoog: de balk, de tabbladen en de namenrij, alles wat vaststaat, verdween
+//  boven de rand. `visualViewport.offsetTop` zegt hoeveel. De namenrij gaat mee
+//  naar de bovenkant van wat je nog ziet; balk en tabbladen blijven weg, zodat
+//  er zo veel mogelijk holes te zien zijn. Niet bij vergroten met twee vingers.
+// ============================================================
+export function vasteKopTop(navOnder, verschoven, inkeping, schaal) {
+  if (!(verschoven > 0) || schaal > 1.01) return navOnder;
+  return Math.max(navOnder, verschoven + inkeping);
+}
+
+let _volgtBeeld = false;
+function _volgBeeld() {
+  const vv = typeof window !== 'undefined' ? window.visualViewport : null;
+  if (_volgtBeeld || !vv) return;
+  _volgtBeeld = true;
+  let wacht = false;
+  const bij = () => {
+    if (wacht) return;
+    wacht = true;
+    requestAnimationFrame(() => { wacht = false; _zetVastBoven(); });
+  };
+  vv.addEventListener('scroll', bij);
+  vv.addEventListener('resize', bij);
+}
+
 function _zetVastBoven() {
   if (typeof document === 'undefined') return;
   const nav = document.querySelector('nav');
@@ -607,6 +635,8 @@ function _zetVastBoven() {
     const top = parseFloat(getComputedStyle(nav).top);
     px = (Number.isFinite(top) ? top : px) + nav.offsetHeight;
   }
+  const vv = window.visualViewport;
+  if (vv) px = vasteKopTop(px, vv.offsetTop, kop ? parseFloat(getComputedStyle(kop).paddingTop) || 0 : 0, vv.scale);
   document.documentElement.style.setProperty('--vast-boven', Math.round(px) + 'px');
 }
 
@@ -681,6 +711,7 @@ export function toggleAdminKaart(header) {
 export function zetVasteKop(tabel) {
   if (!tabel || typeof document === 'undefined') return;
   _zetVastBoven();
+  _volgBeeld();
   _werkSchuifvakBij(tabel);
   _volgMaat(document.querySelector('header'));
   _volgMaat(document.querySelector('nav'));

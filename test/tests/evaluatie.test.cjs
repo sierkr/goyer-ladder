@@ -30,6 +30,12 @@ module.exports = (async () => {
     ['12', 'door'], ['19', 'door'], [' 7 ', 'door'], ['0', 'leeg'], ['00', 'leeg'], ['05', 'leeg'],
     ['x', 'leeg'], ['1.5', 'leeg'], ['123', 'leeg'], ['-3', 'leeg']];
   for (const [invoer, verwacht] of gevallen) check(`"${invoer}" → ${verwacht}`, stap(invoer), verwacht);
+  // v6.23.0: waar de namenrij staat (balk + tabbladen eindigen op 157).
+  const kopBron = knip(lees('js/config.js'), 'vasteKopTop');
+  const kopTop = kopBron ? new Function(kopBron + '\nreturn vasteKopTop;')() : () => 'ONTBREEKT';
+  check('v6.23.0 namenrij: dicht, open, open met inkeping, klein beetje, vergroot, onbekend',
+    [kopTop(157, 0, 0, 1), kopTop(157, 320, 0, 1), kopTop(157, 320, 59, 1), kopTop(157, 40, 59, 1), kopTop(157, 320, 0, 2), kopTop(157, undefined, 0, 1)],
+    [157, 320, 379, 157, 157, 157]);
   const ronde = lees('js/ronde.js');
   check('het rondescherm gebruikt scoreVakInvoer bij het intikken', /oninput="scoreVakInvoer\(this,/.test(ronde), true);
   check('en springt niet meer na elk eerste cijfer door', /if\(this\.value\.length>0\)autoAdvance\(this\)/.test(ronde), false);

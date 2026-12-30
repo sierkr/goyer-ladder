@@ -30,4 +30,11 @@ check('de regels noemen pincodes nergens: dan geldt "overige paden: dicht"',
 check('de app bewaart de code nooit op het toestel', /_onthoud\(\{ login, voornaam: [^}]*, pin: magPincode\(\) && g\.heeftPincode \}\)/.test(app) && (app.match(/localStorage\.setItem/g) || []).length === 1, true);
 check('de app schrijft niets naar de database', /setDoc|updateDoc|firebase-firestore/.test(app), false);
 check('het bestand zit in de offline-kopie', /'\.\/js\/pincode\.js'/.test(lees('sw.js')), true);
+// v6.23.0: weet het toestel van geen pincode, dan het wachtwoord.
+const teken = (app.match(/^function tekenInlogscherm\([\s\S]*?\n\}/m) || [])[0] || '';
+const stand = (onthouden, toernooi) => { let s = null;
+  try { new Function('_leesOnthouden', 'IS_TOERNOOI_APP', 'zetInlogStand', `let _getekend = false;${teken}; tekenInlogscherm();`)(() => onthouden, toernooi, x => { s = x; }); } catch (e) { s = e.message; }
+  return s; };
+check('v6.23.0 inlogscherm: nieuw toestel, geen pincode, pincode, toernooi',
+  [stand(null, false), stand({ login: 'cees', pin: false }, false), stand({ login: 'cees', pin: true }, false), stand({ login: 'cees', pin: true }, true)], ['ww', 'ww', 'dag', 'ww']);
 module.exports = staat;

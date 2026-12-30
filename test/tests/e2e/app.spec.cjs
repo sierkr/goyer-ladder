@@ -1232,6 +1232,51 @@ test.describe.serial('Spelvormen', () => {
       { timeout: 15000, message: 'weer uit in de database' }).toBe(false);
   }));
 
+  // v6.23.0 (Sierk, 30 dec 2026): in het balkje klein en grijs "telt mee voor
+  // ladder"; de uitlegregel belooft geen plekken als de spelvorm niet meetelt.
+  test('SPELVORM-LABEL: "telt mee voor ladder" in de balkjes, en geen plekken als hij niet meetelt', async ({ page }) => {
+    test.setTimeout(120000);
+    const ref = beheerDb.doc('ladders/mp'), oud = (await ref.get()).data().config || {};
+    const mee = { amerikaantje: true, highlow: false, skins: false, stableford: true, nassau: false, sixes: true, wolf: false, bbb: true };
+    const alles = Object.fromEntries(Object.keys(mee).map(k => [k, true]));
+    try {
+      await ref.update({ 'config.spelvormenZichtbaar': alles, 'config.spelvormenMee': mee });
+      await inloggen(page, 'cees@MPladder.stb');
+      await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+      await page.click('#nav-partij-btn');
+      await page.selectOption('#partij-ladder-select', 'mp').catch(() => {});
+      for (const [t, aan] of Object.entries({ matchplay: true, ...mee })) {
+        const label = page.locator(`#speltype-${t}-label`);
+        await expect(label).toBeVisible();
+        const tekst = label.getByText('telt mee voor ladder', { exact: true });
+        if (aan) await expect(tekst, `${t} telt mee`).toBeVisible(); else await expect(tekst, `${t} telt niet mee`).toBeHidden();
+        await page.locator(`#speltype-${t}`).check();
+        const hint = page.locator('#speltype-hint');
+        if (t === 'matchplay') { await expect(hint).toBeHidden(); continue; }
+        if (aan) { await expect(hint).toContainText(/plek|Winnaar \+/); await expect(hint).not.toContainText('telt niet mee'); }
+        else { await expect(hint).toContainText('telt niet mee voor ladder'); await expect(hint).not.toContainText(/plek|Winnaar \+|\+1|−1/); }
+      }
+      // Past het op elke telefoon, in elke weergave? En is de tekst te lezen?
+      for (const b of [320, 375, 390, 430]) for (const stijl of ['papier', 'matchcheck', 'club']) {
+        await page.setViewportSize({ width: b, height: 850 });
+        await page.locator('#speltype-stableford').check();
+        const m = await page.evaluate((s) => {
+          document.documentElement.setAttribute('data-theme', s);
+          return [...document.querySelectorAll('#speltype-wrap label[id^="speltype-"]')].map(l => {
+            const r = l.getBoundingClientRect(), k = [];
+            const loop = document.createTreeWalker(l, NodeFilter.SHOW_TEXT);
+            for (let n; (n = loop.nextNode());) { if (!n.data.trim()) continue; const g = document.createRange(); g.selectNodeContents(n); k.push(...g.getClientRects()); }
+            const rondje = l.querySelector('input').getBoundingClientRect(); if (rondje.width) k.push(rondje);
+            const over = k.some((a, i) => k.some((c, j) => j > i && a.right > c.left + 0.5 && c.right > a.left + 0.5 && a.bottom > c.top + 0.5 && c.bottom > a.top + 0.5));
+            return { id: l.id, uit: k.some(a => a.right > r.right || a.left < r.left || a.bottom > r.bottom + 0.5 || a.top < r.top - 0.5), over };
+          }).filter(x => x.uit || x.over);
+        }, stijl);
+        expect(m, `${b} ${stijl}: niets buiten het balkje of over elkaar`).toEqual([]);
+        if (process.env.FOTOMAP) { await page.locator('#speltype-wrap').screenshot({ path: `${process.env.FOTOMAP}/speltype-${stijl}-${b}.png` }); }
+      }
+    } finally { await ref.update({ config: oud }); }
+  });
+
   test('SPELVORM-SKINS: bonussen aanvinken, aantikken, en "aanpassen" onthoudt ze', async ({ browser }) => {
     test.setTimeout(240000);
     await beheerDb.doc('ladders/mp').set({ config: { spelvormenZichtbaar: { skins: true }, spelvormenMee: { skins: true } } }, { merge: true });
@@ -2116,6 +2161,54 @@ async function meetVasteKop(page, tabelSel, rijNr) {
 }
 
 test.describe('Vaste namenrij', () => {
+  // v6.23.0 — met het toetsenbord open schuift iOS het hele beeld omhoog: balk,
+  // tabbladen en namen weg (foto's van Sierk, 30 dec 2026). Een browser op de pc
+  // heeft geen toetsenbord; de verschuiving (visualViewport) is hier nagebootst.
+  test('VASTE KOP: toetsenbord — de namenrij gaat mee naar wat je nog ziet', async ({ page }) => {
+    test.setTimeout(180000);
+    let partijId = null;
+    await page.addInitScript(() => {
+      const vv = new EventTarget(); vv.offsetTop = 0; vv.scale = 1; vv.height = 500; vv.width = 430;
+      Object.defineProperty(window, 'visualViewport', { value: vv, configurable: true });
+      window.__schuif = (px, scale = 1) => { vv.offsetTop = px; vv.scale = scale; vv.dispatchEvent(new Event('scroll')); };
+    });
+    try {
+      await page.setViewportSize({ width: 430, height: 873 });
+      await inloggen(page, 'cees@MPladder.stb');
+      await expect(page.locator('#ladder-list-mp')).toContainText('Nina Nieuw', { timeout: 25000 });
+      await page.click('#nav-partij-btn');
+      await page.selectOption('#partij-ladder-select', 'mp').catch(() => {});
+      await page.selectOption('#baan-select', 'De Goyer');
+      await page.fill('#player-2', 'Nina');
+      await page.locator('#speler-lijst-2 .speler-zoek-item', { hasText: 'Nina Nieuw' }).first().click();
+      await page.locator('#page-partij button:has-text("Partij starten")').first().click();
+      await expect(page.locator('#page-ronde')).toHaveClass(/active/, { timeout: 20000 });
+      partijId = ((await beheerDb.doc('ladders/mp').get()).data()?.actievePartijen || [])
+        .find(p => (p.spelers || []).some(s => s.naam === 'Cees Speler'))?.partijId || null;
+      await expect(page.locator('#scorecard-body tr')).toHaveCount(19, { timeout: 15000 });
+      for (const stijl of ['papier', 'matchcheck', 'club']) {
+        await page.evaluate((s) => { document.documentElement.setAttribute('data-theme', s); window.scrollTo(0, 0); }, stijl);
+        await page.waitForTimeout(250);
+        const rust = await meetVasteKop(page, '#scorecard-table', 11);
+        const kopTop = async (px, scale) => { await page.evaluate(([p, s]) => window.__schuif(p, s), [px, scale]); await page.waitForTimeout(120);
+          return page.evaluate(() => { const th = document.querySelector('#scorecard-head th:nth-child(2)'); const r = th.getBoundingClientRect();
+            const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); return { top: Math.round(r.top), bovenop: el === th || th.contains(el) }; }); };
+        const open = await kopTop(320);
+        expect(Math.abs(open.top - 320), `${stijl}: 320 omhoog geschoven, de namen staan bovenaan het zichtbare deel (${open.top})`).toBeLessThanOrEqual(1);
+        expect(open.bovenop, `${stijl}: en niet achter een invulvakje`).toBe(true);
+        expect((await kopTop(40)).top, `${stijl}: een klein beetje: niet achter de tabbladen`).toBe(rust.kopTop);
+        expect((await kopTop(320, 2)).top, `${stijl}: met twee vingers vergroot: zoals het was`).toBe(rust.kopTop);
+        expect((await kopTop(0)).top, `${stijl}: toetsenbord dicht: weer onder de tabbladen`).toBe(rust.kopTop);
+        if (process.env.FOTOMAP) { await kopTop(320); await page.screenshot({ path: `${process.env.FOTOMAP}/kop-${stijl}.png` }); await kopTop(0); }
+      }
+    } finally {
+      if (partijId) {
+        const lad = (await beheerDb.doc('ladders/mp').get()).data() || {};
+        await beheerDb.doc('ladders/mp').update({ actievePartijen: (lad.actievePartijen || []).filter(p => p.partijId !== partijId) });
+      }
+    }
+  });
+
   test('VASTE KOP: ronde — de namenrij blijft staan, in alle drie de stijlen', async ({ page }) => {
     test.setTimeout(180000);
     let partijId = null;
@@ -3172,13 +3265,25 @@ test.describe('Kaartcontrole (v6.15.0)', () => {
     try {
       await page.goto('/index.html');
       await page.waitForSelector('#login-scherm', { state: 'visible' });
-      await expect(page.locator('#login-pin'), 'nieuw toestel: naam en pincode').toBeVisible();
+      // v6.23.0 (Sierk): weet het toestel van geen pincode, dan het wachtwoord.
+      await expect(page.locator('#login-pass'), 'nieuw toestel: naam en wachtwoord').toBeVisible();
       await expect(page.locator('#login-email')).toBeVisible();
-      await expect(page.locator('#login-pass')).toBeHidden();
+      await expect(page.locator('#login-pin')).toBeHidden();
+      await page.click('#login-naar-pin');
+      await expect(page.locator('#login-pin'), 'wie er een heeft kan er met één tik bij').toBeVisible();
+      await page.click('#login-naar-wachtwoord');
       await foto('5-nieuw-toestel');
       await inloggen(page, 'cees');
       await expect(page.locator('#modal-pincode'), 'na het wachtwoord: kies een pincode').toHaveClass(/open/, { timeout: 25000 });
       await expect(page.locator('#pincode-later')).toHaveText('Later');
+      // v6.23.0: "Later" en uitloggen: dit toestel kent Cees, maar geen pincode.
+      await page.click('#pincode-later');
+      await uit();
+      await expect(page.locator('#login-email')).toHaveValue('cees');
+      await expect(page.locator('#login-pass'), 'geen pincode gekozen: wachtwoord').toBeVisible();
+      await expect(page.locator('#login-pin')).toBeHidden();
+      await inloggen(page, 'cees');
+      await expect(page.locator('#modal-pincode')).toHaveClass(/open/, { timeout: 25000 });
       await page.fill('#pincode-1', '482913'); await page.fill('#pincode-2', '482914');
       await page.click('#pincode-opslaan');
       await expect(page.locator('#pincode-fout')).toContainText('niet gelijk');
@@ -3214,7 +3319,9 @@ test.describe('Kaartcontrole (v6.15.0)', () => {
       await expect(page.locator('#login-pass')).toBeVisible();
       await page.click('#login-naar-pin');
       await page.click('#login-niet-ik');
-      await expect(page.locator('#login-email'), 'iemand anders: naam en pincode').toHaveValue('');
+      await expect(page.locator('#login-email'), 'iemand anders: lege naam').toHaveValue('');
+      await expect(page.locator('#login-pass'), 'v6.23.0: en het wachtwoord').toBeVisible();
+      await page.click('#login-naar-pin');
       await page.fill('#login-email', 'cees'); await page.fill('#login-pin', '482913'); await klikInloggen(page);
       await binnen();
     } finally {
