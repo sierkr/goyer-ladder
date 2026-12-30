@@ -10,7 +10,7 @@
 import { auth, functions, httpsCallable, IS_TEST, IS_TOERNOOI_APP, loginNaamVan } from './config.js';
 import { signInWithCustomToken } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
 import { store } from './store.js';
-import { toast, toonLoginFout, serverFoutTekst } from './auth.js';
+import { toast, toonLoginFout, serverFoutTekst, loginSubmit } from './auth.js';
 import { closeModal } from './admin.js';
 
 const ONTHOUD_SLEUTEL = 'goyer_login';   // { login, voornaam, pin }: nooit de code zelf
@@ -50,6 +50,65 @@ function zetInlogStand(stand) {
   const naam = document.getElementById('login-email'); if (naam && o && !naam.value) naam.value = o.login;
   const pin = document.getElementById('login-pin'); if (pin) pin.value = '';
   const fout = document.getElementById('login-fout'); if (fout) fout.style.display = 'none';
+  _onthoudInhoud();
+}
+
+// ─── v6.24.0: een opgeslagen wachtwoord opent de app (Sierk, 30 dec 2026) ───
+//  Kiest iemand op de iPhone zijn opgeslagen wachtwoord, dan staat de hele
+//  tekst er in één keer; intikken gaat teken voor teken. Staat het wachtwoord in
+//  het pincodeveld, dan gaat het naar het wachtwoordveld; daarna logt de app in.
+//  Alleen als er sinds het tekenen van dit scherm zelf een veld is aangetikt:
+//  een browser die uit zichzelf invult, zou je na uitloggen meteen weer
+//  binnenlaten.
+const INLOG_VELDEN = ['login-email', 'login-pass', 'login-pin'];
+let _aangetikt = false;
+const _stond = {};
+function _onthoudInhoud() {
+  for (const id of INLOG_VELDEN) _stond[id] = document.getElementById(id)?.value || '';
+}
+
+// Hoeveel tekens kwamen er in één keer bij? Intikken en wissen: hooguit één.
+function tekensErbij(eerst, nu) {
+  let voor = 0, na = 0;
+  while (voor < eerst.length && voor < nu.length && eerst[voor] === nu[voor]) voor++;
+  while (na < eerst.length - voor && na < nu.length - voor && eerst[eerst.length - 1 - na] === nu[nu.length - 1 - na]) na++;
+  return nu.length - voor - na;
+}
+
+let _invulKlok = null;
+function _inlogInvoer(e) {
+  const el = e.target, eerst = _stond[el.id] || '';
+  const ingevuld = tekensErbij(eerst, el.value) > 1;
+  if (el.id === 'login-pin' && ingevuld && !/^\d{1,6}$/.test(el.value.trim())) {
+    const wachtwoord = el.value, dag = _stand === 'dag' ? _leesOnthouden()?.login : null;
+    el.value = '';
+    if (!_aangetikt) { _onthoudInhoud(); return; }
+    if (dag) document.getElementById('login-email').value = dag;
+    document.getElementById('login-pass').value = wachtwoord;
+    zetInlogStand('ww');
+    _straksInloggen();
+    return;
+  }
+  if (el.id === 'login-pin' && el.value.length > 6) el.value = el.value.slice(0, 6);
+  _stond[el.id] = el.value;
+  if (!ingevuld || !_aangetikt || el.id === 'login-email') return;
+  if (el.id === 'login-pass' || /^\d{6}$/.test(el.value.trim())) _straksInloggen();
+}
+
+// Even wachten: naam en wachtwoord komen vlak na elkaar binnen.
+function _straksInloggen() {
+  clearTimeout(_invulKlok);
+  _invulKlok = setTimeout(() => {
+    const vol = id => !!document.getElementById(id).value.trim();
+    if (_stand === 'ww' ? vol('login-email') && vol('login-pass') : vol('login-pin')) loginSubmit();
+  }, 200);
+}
+
+for (const id of INLOG_VELDEN) {
+  const el = document.getElementById(id);
+  if (!el) continue;
+  for (const soort of ['pointerdown', 'keydown']) el.addEventListener(soort, () => { _aangetikt = true; });
+  for (const soort of ['input', 'change']) el.addEventListener(soort, _inlogInvoer);
 }
 
 // Bij elk openen van het inlogscherm. De pincode alleen als het toestel weet dat
@@ -63,6 +122,7 @@ let _getekend = false;
 function tekenInlogscherm() {
   if (_getekend) return;
   _getekend = true;
+  _aangetikt = false;
   zetInlogStand(!IS_TOERNOOI_APP && _leesOnthouden()?.pin ? 'dag' : 'ww');
 }
 function naarWachtwoord() { zetInlogStand('ww'); }

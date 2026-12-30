@@ -37,4 +37,12 @@ const stand = (onthouden, toernooi) => { let s = null;
   return s; };
 check('v6.23.0 inlogscherm: nieuw toestel, geen pincode, pincode, toernooi',
   [stand(null, false), stand({ login: 'cees', pin: false }, false), stand({ login: 'cees', pin: true }, false), stand({ login: 'cees', pin: true }, true)], ['ww', 'ww', 'dag', 'ww']);
+// v6.24.0: intikken of in één keer ingevuld?
+const teller = (app.match(/^function tekensErbij\([\s\S]*?\n\}/m) || [])[0];
+const erbij = teller ? new Function(teller + '\nreturn tekensErbij;')() : () => 'ONTBREEKT';
+check('v6.24.0 intikken en wissen: hooguit één teken erbij',
+  [['', '4'], ['48', '482'], ['482', '48'], ['1111', '11111'], ['abcd', 'abXcd'], ['abcd', 'x'], ['abc', 'abc'], ['abc', '']].map(([a, b]) => erbij(a, b)), [1, 1, 0, 1, 1, 1, 0, 0]);
+check('v6.24.0 invullen: meer tegelijk, ook over een oude inhoud van dezelfde lengte',
+  [['', 'geheim12'], ['fout1234', 'goed5678'], ['g', 'geheim12'], ['', '482913']].map(([a, b]) => erbij(a, b) > 1), [true, true, true, true]);
+check('v6.24.0 het pincodeveld kapt een wachtwoord niet af', /id="login-pin"[^>]*maxlength/.test(lees('index.html')), false);
 module.exports = staat;
