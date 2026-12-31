@@ -2,6 +2,9 @@ rules_version = '2';
 // ============================================================
 //  Goyer Golf MP Ladder - Firestore security rules v5.0.0
 // ------------------------------------------------------------
+//  ⚠ v6.25.0: de database is op slot; zie DE DATABASE OP SLOT hieronder. Wat
+//  hier verder boven staat over wie wat schrijft, is de geschiedenis.
+//
 //  WIJZIGINGEN v5.0.0 (lees dit voor je publiceert):
 //
 //  1. ladder/watchPins is VOLLEDIG dichtgezet (read en write op false).
@@ -154,65 +157,42 @@ service cloud.firestore {
     function onlyHcp() {
       return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hcp']);
     }
-    // v3.0.0-11: eerste login flow - speler mag hcp + eersteLogin flag samen zetten.
-    // Alleen toegestaan als eersteLogin op false wordt gezet (nooit terug naar true).
-    function isEersteLoginVoltooien() {
-      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hcp', 'eersteLogin'])
-          && request.resource.data.eersteLogin == false;
-    }
-    function heeftGeldigeInvite(ladderId) {
-      return exists(/databases/$(database)/documents/ladder/$('invite_' + ladderId)) &&
-        get(/databases/$(database)/documents/ladder/$('invite_' + ladderId)).data.verloopt > request.time.toMillis() &&
-        (!('maxGebruik' in get(/databases/$(database)/documents/ladder/$('invite_' + ladderId)).data) ||
-         get(/databases/$(database)/documents/ladder/$('invite_' + ladderId)).data.get('gebruik', 0) <
-         get(/databases/$(database)/documents/ladder/$('invite_' + ladderId)).data.maxGebruik);
-    }
-    // Check: ingelogde gebruiker is lid van ladder (via spelerIds[])
-    // v6.3.0: blijft het veld `betaald` op het ladderblad gelijk? Bij aanmaken
-    // (geen oud blad) mag het er niet in staan.
-    function betaaldOngewijzigd() {
-      return resource == null
-        ? !request.resource.data.keys().hasAny(['betaald'])
-        : request.resource.data.get('betaald', {}) == resource.data.get('betaald', {});
-    }
-    // v6.6.0: de instellingen van een ladder (`config`) wijzigt alleen de
-    // server (wijzigLadderInstellingen: alleen wat veranderde, met controle en
-    // logboek). Een app die zelf `config` schrijft — ook een oude versie die
-    // nog op een toestel openstaat — wordt geweigerd. Zie de toelichting bij
-    // die functie (Sierk, 5 dec 2026: "Dit moet echt nog robuuster").
-    function configOngewijzigd() {
-      return resource == null
-        ? !request.resource.data.keys().hasAny(['config'])
-        : request.resource.data.get('config', null) == resource.data.get('config', null);
-    }
-    // v6.6.1 (stap 0, kaart §2): wat een GEWOON lid met het ladderblad mag.
-    // Gemeten 6 dec 2026: een gewone speler kon het hele blad verwijderen,
-    // anderen uit de ladder halen en de lijsten leegmaken. Nu: alleen de
-    // lopende partijen, de uitslagen en de leden; per keer hooguit één partij
-    // erbij en één eraf (bijwerken = één eraf, één erbij); uitslagen alleen
-    // erbij en hooguit één; leden alleen zichzelf erbij (uitnodiging).
     function lijstVan(d, veld) { return d.get(veld, []); }
-    function erbij(veld) {
-      return lijstVan(request.resource.data, veld).toSet().difference(lijstVan(resource.data, veld).toSet()).size();
+    // ============================================================
+    //  v6.25.0 — DE DATABASE OP SLOT (route stap 4d)
+    // ------------------------------------------------------------
+    //  Ladderbladen, partijen, uitslagen, momentopnames, de banen, de
+    //  volgorde, de instellingen en uitnodigingen schrijft alleen de server
+    //  (Cloud Functions, die om deze regels heen gaan). De app leest, en
+    //  schrijft alleen eigen invoer: de eigen handicap, scores in een lopende
+    //  partij, en het toernooi (stap 5 van de route). Geldt ook voor de
+    //  coördinator en de beheerder.
+    //  ⚠ Geen `allow write` terugzetten om een scherm te laten werken: dat
+    //  hoort dan een serveropdracht te worden.
+    // ============================================================
+    // Het toernooi zet bij het afsluiten één regel in het archief. De
+    // seizoenen in datzelfde document blijven van de server.
+    function alleenToernooiErbij() {
+      let nieuw = lijstVan(request.resource.data, 'toernooien');
+      let oud = resource == null ? [] : lijstVan(resource.data, 'toernooien');
+      return (resource == null
+              ? request.resource.data.keys().hasOnly(['toernooien'])
+              : request.resource.data.diff(resource.data).affectedKeys().hasOnly(['toernooien']))
+        && nieuw.size() == oud.size() + 1
+        && oud.toSet().difference(nieuw.toSet()).size() == 0;
     }
-    function eraf(veld) {
-      return lijstVan(resource.data, veld).toSet().difference(lijstVan(request.resource.data, veld).toSet()).size();
+    // Een toernooigast: alleen de velden die maakGastAccount() zet.
+    function isGastProfiel(d) {
+      return d.get('toernooiGast', false) == true
+        && d.get('rol', '') == 'speler'
+        && d.keys().hasOnly(['uid', 'naam', 'email', 'rol', 'hcp', 'eersteLogin',
+                             'toernooiSpeler', 'toernooiNaam', 'toernooiGast', 'toernooiCode']);
     }
-    function ledenHoogstensZelfErbij() {
-      let oud = lijstVan(resource.data, 'spelerIds');
-      let nieuw = lijstVan(request.resource.data, 'spelerIds');
-      return eraf('spelerIds') == 0
-        && (nieuw.toSet().difference(oud.toSet()).size() == 0
-            || nieuw.toSet().difference(oud.toSet()) == [request.auth.uid].toSet());
+    // Na het toernooi: de deelnemer is weer een gewone speler.
+    function toernooiVlagUit() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['toernooiSpeler', 'toernooiNaam'])
+        && request.resource.data.get('toernooiSpeler', false) == false;
     }
-    function lidWijzigtLadderblad() {
-      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['actievePartijen', 'uitslagen', 'spelerIds'])
-        && erbij('actievePartijen') <= 1 && eraf('actievePartijen') <= 1
-        && erbij('uitslagen') <= 1 && eraf('uitslagen') == 0
-        && ledenHoogstensZelfErbij();
-    }
-    // v6.6.1: speelt de ingelogde speler mee in deze partij? Een partij heeft
-    // hooguit vier spelers (lijst van {uid, naam, …}).
     // v6.7.0: een partijblad "loopt" zolang het geen eindstatus heeft (afgerond,
     // geannuleerd, teruggedraaid). Bladen zonder status (van vóór v5.0.0) lopen.
     function partijBladLoopt(d) {
@@ -223,20 +203,6 @@ service cloud.firestore {
     function partijLooptOpPad(ladderId, partijId) {
       return !exists(/databases/$(database)/documents/ladders/$(ladderId)/partijen/$(partijId))
           || partijBladLoopt(get(/databases/$(database)/documents/ladders/$(ladderId)/partijen/$(partijId)).data);
-    }
-    function speeltMee(d) {
-      let sp = d.get('spelers', []);
-      return (sp.size() > 0 && sp[0].get('uid', '') == request.auth.uid)
-          || (sp.size() > 1 && sp[1].get('uid', '') == request.auth.uid)
-          || (sp.size() > 2 && sp[2].get('uid', '') == request.auth.uid)
-          || (sp.size() > 3 && sp[3].get('uid', '') == request.auth.uid);
-    }
-    // v6.6.1: banenlijst — een gewone speler hooguit één baan tegelijk erbij
-    // of eraf (wijzigen = één eraf, één erbij); wissen kan hij niet meer.
-    function banenHoogstensEen() {
-      return resource == null
-        || (lijstVan(request.resource.data, 'lijst').toSet().difference(lijstVan(resource.data, 'lijst').toSet()).size() <= 1
-            && lijstVan(resource.data, 'lijst').toSet().difference(lijstVan(request.resource.data, 'lijst').toSet()).size() <= 1);
     }
     // v6.14.0 (D): een NIEUWE waarde in `holes` is leeg of een geheel getal
     // 1..20. Na een merge is request.resource.data de hele kaart; een oude
@@ -280,12 +246,6 @@ service cloud.firestore {
         get(/databases/$(database)/documents/ladders/$(ladderId)).data
           .get('spelerIds', []).hasAny([request.auth.uid]);
     }
-    // Check: update is puur een teller-ophoging op het invite-doc (geen andere wijzigingen)
-    function isInviteTellerUpdate() {
-      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['gebruik'])
-          && request.resource.data.gebruik == resource.data.get('gebruik', 0) + 1;
-    }
-
     // --- spelers ----------------------------------------------
     // Bron van waarheid voor speler-identiteit
     match /spelers/{uid} {
@@ -303,42 +263,24 @@ service cloud.firestore {
       // speler. Tot v6.0.0 mocht alleen de beheerder dat, en kreeg een gast van
       // een toernooi dat een coördinator aanmaakte geen profiel en dus geen
       // inlog (stap 0 van ONTWERP-TOERNOOI-APART.md, gemeten 13 okt 2026).
-      allow create: if !viaBeperkteSessie() && (isBeheerder()
-                       || (magToernooi()
-                           && request.resource.data.get('toernooiGast', false) == true
-                           && request.resource.data.get('rol', '') == 'speler'));
+      // v6.25.0: alleen nog een toernooigast; een gewone speler maakt de
+      // server (maakSpeler), ook voor de beheerder.
+      allow create: if !viaBeperkteSessie() && magToernooi() && isGastProfiel(request.resource.data);
+      // v6.25.0: zelf alleen de handicap (de eerste login doet de server,
+      // voltooiEersteLogin). De beheerder zet na een toernooi de vlag uit; naam,
+      // rol en handicap van een ander gaan via wijzigSpeler.
       allow update: if !viaBeperkteSessie() &&
-                       ((request.auth.uid == uid && (onlyHcp() || isEersteLoginVoltooien()))
-                        || isBeheerder());
+                       ((request.auth.uid == uid && onlyHcp())
+                        || (isBeheerder() && toernooiVlagUit()));
       // v6.0.0: en weer opruimen, ook alleen een toernooigast.
-      allow delete: if !viaBeperkteSessie() && (isBeheerder()
-                       || (magToernooi() && resource.data.get('toernooiGast', false) == true));
+      allow delete: if !viaBeperkteSessie() && magToernooi()
+                       && resource.data.get('toernooiGast', false) == true;
     }
 
     // --- ladders ----------------------------------------------
-    // Ladder documenten: coordinator beheert, speler mag actieve partijen schrijven
+    // v6.25.0: het ladderblad schrijft alleen de server.
     match /ladders/{ladderId} {
       allow read:  if isIngelogd();
-      // v3.0.0-11.75: spelers die lid zijn van de ladder mogen ook schrijven
-      // (nodig voor startPartij / bevestigUitslag). Eerder alleen coordinator,
-      // waardoor schrijfpogingen van gewone spelers door Firestore werden
-      // afgewezen en de partij nooit in de ronde verscheen.
-      //
-      // v6.3.0: het veld `betaald` (het tikkie, { uid: true }) mag alleen de
-      // coördinator/beheerder wijzigen. Gewone ladderleden moeten het blad wel
-      // kunnen beschrijven (partij starten), maar dat veld moet dan gelijk
-      // blijven — anders vinkt een speler zichzelf via de console aan.
-      // Verwijderen blijft precies zoals het was.
-      // v6.6.0: aanmaken met instellingen mag alleen de coördinator (een nieuwe
-      // ladder krijgt de standaardinstellingen); wijzigen van `config` mag
-      // niemand meer vanuit de app — dat gaat via wijzigLadderInstellingen.
-      allow create: if !viaBeperkteSessie() && (isCoordinator()
-                   || (isIngelogd() && isInLadder(ladderId) && betaaldOngewijzigd() && configOngewijzigd())
-                   || (isIngelogd() && heeftGeldigeInvite(ladderId) && betaaldOngewijzigd() && configOngewijzigd()));
-      allow update: if !viaBeperkteSessie() && configOngewijzigd() && (isCoordinator()
-                   || (isIngelogd() && isInLadder(ladderId) && betaaldOngewijzigd() && lidWijzigtLadderblad())
-                   || (isIngelogd() && heeftGeldigeInvite(ladderId) && betaaldOngewijzigd() && lidWijzigtLadderblad()));
-
       // v6.6.0: logboek van de instellingen. Alleen de server schrijft
       // (wijzigLadderInstellingen, importeerBackupExtra); lezen mag de
       // coördinator en de beheerder.
@@ -346,34 +288,12 @@ service cloud.firestore {
         allow read:  if isCoordinator();
         allow write: if false;
       }
-      // v6.6.1: verwijderen alleen de coördinator (gemeten 6 dec 2026: een
-      // gewoon lid kon het hele ladderblad van MP verwijderen).
-      allow delete: if !viaBeperkteSessie() && isCoordinator();
-
-      // Stand per speler in deze ladder.
-      // v5.0.0 (punt 3): rank is niet langer door gewone spelers te wijzigen.
-      //
-      // Tot v4.2.0 mocht ELK ladderlid de stand van ELKE speler overschrijven -
-      // en juist die rank is wat iedereen ziet. Het slot op de punten-
-      // subcollectie beschermde dus een getal dat niemand ziet, terwijl het
-      // getal dat telt open stond.
-      //
-      // Wat wel moet blijven werken:
-      //  - de Cloud Functions schrijven de rank na een partij (Admin SDK,
-      //    omzeilt deze regels);
-      //  - coordinator/beheerder beheren standen vanuit de admin-schermen
-      //    (speler toevoegen/verwijderen, snapshot terugzetten, seizoen
-      //    archiveren, toernooi-uitslag verwerken);
-      //  - een speler synchroniseert zijn EIGEN handicap naar zijn eigen
-      //    stand-document na de eerste login.
-      // Alleen dat laatste is nog een speler-write, en die is beperkt tot het
-      // hcp-veld op het eigen document via onlyHcp().
+      // Stand per speler in deze ladder. De plek en de tellers schrijft alleen
+      // de server. Een speler zet alleen zijn EIGEN handicap, op een regel die
+      // er al is (v6.25.0: ook de coördinator schrijft hier niet meer).
       match /standen/{uid} {
         allow read:   if isIngelogd();
-        allow create: if !viaBeperkteSessie() && (request.auth.uid == uid || isCoordinator());
-        allow update: if !viaBeperkteSessie() && (isCoordinator()
-                     || (request.auth.uid == uid && onlyHcp()));
-        allow delete: if !viaBeperkteSessie() && isCoordinator();
+        allow update: if !viaBeperkteSessie() && request.auth.uid == uid && onlyHcp();
       }
 
       // v5.0.0 (punt 4): partijen als eigen documenten i.p.v. een array in het
@@ -381,23 +301,7 @@ service cloud.firestore {
       // partij-document; de scores staan per speler in een eigen document.
       match /partijen/{partijId} {
         allow read:   if isIngelogd();
-        // Aanmaken/wijzigen van een partij mag elk ladderlid (partij starten,
-        // speler toevoegen/verwijderen) - net als voorheen op het ladderdoc.
-        // v6.6.1: bijwerken en verwijderen alleen door een speler van DEZE
-        // partij of de coördinator (gemeten 6 dec 2026: een gewoon lid kon de
-        // partij van een ander verwijderen). Aanmaken blijft voor elk lid.
-        // v6.7.0 (route stap 1b): de app van 6.7.0 schrijft hier niet meer —
-        // starten, wijzigen, annuleren en afsluiten gaan via de server. Een
-        // oudere app-versie die nog openstaat mag dat tijdens de overgang nog,
-        // maar alleen zolang de partij LOOPT: een afgerond, geannuleerd of
-        // teruggedraaid blad is geschiedenis en blijft zoals het is. Definitief
-        // op slot in stap 4.
-        allow create: if !viaBeperkteSessie() && (isCoordinator() || isInLadder(ladderId))
-                      && partijBladLoopt(request.resource.data);
-        allow update: if !viaBeperkteSessie() && (isCoordinator() || (isInLadder(ladderId) && speeltMee(resource.data)))
-                      && partijBladLoopt(resource.data) && partijBladLoopt(request.resource.data);
-        allow delete: if !viaBeperkteSessie() && (isCoordinator() || (isInLadder(ladderId) && speeltMee(resource.data)))
-                      && partijBladLoopt(resource.data);
+        // v6.25.0: starten, wijzigen, annuleren en afsluiten doet alleen de server.
 
         // Scores: elke ingelogde speler die in de ladder zit mag schrijven.
         // Bewust niet beperkt tot de eigen uid: flightgenoten houden elkaars
@@ -561,19 +465,14 @@ service cloud.firestore {
     // Scorekaarten van afgelopen partijen (30 dagen bewaard)
     match /uitslagen/{doc} {
       allow read:   if isIngelogd();
-      allow create: if !viaBeperkteSessie() && isIngelogd();
-      // Update/delete alleen coordinator - voorkomt dat speler andermans uitslag overschrijft
-      allow update, delete: if !viaBeperkteSessie() && isCoordinator();
+      // v6.25.0: schrijven alleen de server.
     }
 
     // --- snapshots --------------------------------------------
     // Volledige ladderdump voor recovery - bevat speler-identiteit.
-    // Read alleen coord (bevat veel speler-data). Write mag iedere ingelogde speler
-    // (auto-snapshot na partij-bevestiging wordt door de speler getriggerd).
+    // Read alleen coord (bevat veel speler-data). v6.25.0: schrijven alleen de server.
     match /snapshots/{doc} {
       allow read:   if isCoordinator();
-      allow create: if !viaBeperkteSessie() && isIngelogd();
-      allow update, delete: if !viaBeperkteSessie() && isCoordinator();
     }
 
     // v5.40.0: ladder/qrGeheim draagt het geheim waaruit de QR-sleutels worden
@@ -613,36 +512,13 @@ service cloud.firestore {
                       && !doc.matches('invite.*'))
                    || (doc.matches('invite.*') && isCoordinator());
 
-      // archief: seizoen-historiek - alleen coordinator schrijft
-      allow write: if doc == 'archief' && isCoordinator();
-
-      // uitdagingen: lijst met uitdagingen - iedere ingelogde speler mag wijzigen
-      // (eigen uitdagingen sturen, accepteren, weigeren, verwijderen)
-      // v6.6.1: uitdagingen staan sinds 6.3.0 niet meer in de app; de
-      // schrijfregel is weg, dus niemand schrijft er nog in (iedere speler kon
-      // de hele lijst overschrijven). Lezen blijft zoals het was.
-
-      // ladderVolgorde: display-volgorde van ladders - alleen coordinator
-      allow write: if doc == 'ladderVolgorde' && isCoordinator();
-
-      // banen: custom banen - iedere ingelogde speler mag toevoegen/verwijderen
-      // v6.6.1: een gewone speler hooguit één baan tegelijk; wissen alleen de
-      // coördinator (gemeten 6 dec 2026: iedere speler kon de lijst wissen).
-      allow write: if doc == 'banen' && isIngelogd() && !viaBeperkteSessie() && (isCoordinator() || banenHoogstensEen());
-
-      // state: legacy main-state doc - alleen coordinator (wordt uitgefaseerd)
-      allow write: if doc == 'state' && isCoordinator();
-
-      // users: legacy users doc - read-only voor backward compat (wordt uitgefaseerd)
-      allow write: if doc == 'users' && isCoordinator();
-
-      // toernooi: legacy singleton - alleen coordinator
-      allow write: if doc == 'toernooi' && isCoordinator();
+      // v6.25.0: alles onder ladder/ schrijft de server, op één regel na: het
+      // toernooi zet bij het afsluiten zijn uitslag in het archief.
+      allow create, update: if doc == 'archief' && !viaBeperkteSessie() && isCoordinator() && alleenToernooiErbij();
 
       // config: app-configuratie (o.a. initieelWachtwoord) - alleen beheerder
       // v3.0.0-11.60: wachtwoord is niet meer hardcoded in broncode
       allow read:  if doc == 'config' && isBeheerder();
-      allow write: if doc == 'config' && isBeheerder();
 
       // watchPins: v5.0.0 VOLLEDIG DICHT (punt 1).
       // Tot v4.2.0: `allow read: if true` op een document met Firebase
@@ -660,13 +536,6 @@ service cloud.firestore {
       // Een `allow ...: if false` toevoegen zou niets doen (regels worden met
       // OR gecombineerd), dus het weren gebeurt in de read-regel hierboven.
 
-      // invite_{ladderId}: genereren alleen coordinator; teller ophogen iedere ingelogde
-      allow create: if !viaBeperkteSessie() && doc.matches('invite_.*') && isCoordinator();
-      allow update: if !viaBeperkteSessie() && doc.matches('invite_.*') && (
-                       isCoordinator() ||
-                       (isIngelogd() && isInviteTellerUpdate())
-                     );
-      allow delete: if !viaBeperkteSessie() && doc.matches('invite_.*') && isCoordinator();
     }
 
     // --- Alle overige paden: dicht ----------------------------

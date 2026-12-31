@@ -774,7 +774,7 @@ async function slaProfielHcpOp() {
     // Schrijf naar spelers/{uid} — enige bron voor hcp
     const spelersSnap = await getDoc(doc(db, 'spelers', huidigeBruiker.uid));
     if (!spelersSnap.exists()) { toast('Spelersprofiel niet gevonden'); return; }
-    await setDoc(doc(db, 'spelers', huidigeBruiker.uid), { ...spelersSnap.data(), hcp: val });
+    await setDoc(doc(db, 'spelers', huidigeBruiker.uid), { hcp: val }, { merge: true });   // v6.25.0: alleen het veld
 
     // Sync hcp naar standen/{uid} in alle ladders waar speler in zit
     for (const ladder of alleLadders) {

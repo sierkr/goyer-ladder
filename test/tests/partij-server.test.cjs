@@ -177,6 +177,28 @@ module.exports = (async () => {
     plekken.filter(x => !toegestaan.has(x.fn)).map(x => `${x.f}:${x.i} (${x.fn})`), []);
   check('de eigen invoer staat er nog (handicap, eerste login, wachtwoord, scores)',
     ['slaProfielHcpOp', 'slaEersteLoginOp', 'wijzigWachtwoord', 'schrijfScore'].every(n => plekken.some(x => x.fn === n)), true);
+  // v6.25.0 (route stap 4d): en het toernooi schrijft buiten zijn eigen map
+  // alleen gastprofielen, de vlag toernooiSpeler en één regel in het archief.
+  // Meer laten de databaseregels niet toe.
+  {
+    const regels = lees('js/toernooi.js').split('\n');
+    const buiten = [];
+    let fn = '?';
+    regels.forEach((r, i) => {
+      const m = r.match(/^(?:export )?(?:async )?function (\w+)/);
+      if (m) fn = m[1];
+      if (r.trim().startsWith('//') || !schrijfBreed.test(r) || /^\s*import /.test(r)) return;
+      const stuk = regels.slice(i, i + 2).join(' ');
+      if (/(setDoc|updateDoc|deleteDoc)\(doc\(db, 'toernooien'|addDoc\(TOERNOOIEN_COL|liveDocs\.docs\.map\(d => deleteDoc/.test(stuk)) return;
+      if (/createUser\(/.test(r)) return;
+      const doel = /'spelers'/.test(stuk) ? 'spelers' : /ARCHIEF_DOC/.test(stuk) ? 'archief' : r.trim().slice(0, 80);
+      buiten.push(`${fn}: ${doel}`);
+    });
+    check('het toernooi schrijft buiten zijn eigen map alleen dit', [...new Set(buiten)].sort(),
+      ['bevestigToernooiAfsluiten: archief', 'bevestigToernooiAfsluiten: spelers', 'maakGastAccount: spelers', 'ruimGastloginsOp: spelers']);
+    check('het toernooi stuurt geen seizoenen mee naar het archief', /seizoenen:/.test(regels.filter(r => !r.trim().startsWith('//')).join('\n')), false);
+  }
+  check('de eigen handicap stuurt alleen het veld hcp', /setDoc\(doc\(db, 'spelers', huidigeBruiker\.uid\), \{ hcp: val \}, \{ merge: true \}\)/.test(lees('js/admin.js')), true);
   const weg = [['js/archief.js', 'stuurUitdaging'], ['js/archief.js', 'reageerUitdaging'], ['js/archief.js', 'verwijderUitdaging'],
     ['js/auth.js', 'migratieVasteBanen'], ['js/uitslagen.js', 'verwijderOudeUitslagen']];
   for (const [f, naam] of weg) check(`${naam} is weg uit ${f}`, new RegExp(`function ${naam}\\(`).test(lees(f)), false);

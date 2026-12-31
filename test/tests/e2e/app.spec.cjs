@@ -2615,6 +2615,31 @@ test.describe('Banen (v6.13.0)', () => {
 });
 
 // ============================================================
+//  v6.25.0 (route stap 4d) — DE EIGEN HANDICAP MET DE DATABASE OP SLOT
+// ------------------------------------------------------------
+//  Een gewone speler mag buiten zijn scores nog maar één ding zelf schrijven:
+//  zijn handicap, in zijn profiel en in de stand. De rest van beide bladen
+//  blijft precies zoals het was.
+// ============================================================
+test.describe('Eigen handicap (v6.25.0)', () => {
+  test('EIGEN HANDICAP: opslaan wijzigt alleen dat veld, in profiel en stand', async ({ page }) => {
+    const prof = (await beheerDb.collection('spelers').where('naam', '==', 'Anna Speler').get()).docs[0].ref;
+    const stand = beheerDb.doc(`ladders/mp/standen/${prof.id}`);
+    const [p0, s0] = [(await prof.get()).data(), (await stand.get()).data()];
+    try {
+      await inloggen(page, 'anna');
+      await expect(page.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+      await page.click('#nav-profiel-btn');
+      await page.fill('#profiel-hcp-input', '23');
+      await page.click('button[onclick="slaProfielHcpOp()"]');
+      await expect.poll(async () => (await stand.get()).data().hcp, { timeout: 15000, message: 'in de stand' }).toBe(23);
+      expect((await prof.get()).data(), 'profiel: alleen hcp').toEqual({ ...p0, hcp: 23 });
+      expect((await stand.get()).data(), 'stand: alleen hcp').toEqual({ ...s0, hcp: 23 });
+    } finally { await prof.set(p0); await stand.set(s0); }
+  });
+});
+
+// ============================================================
 //  v6.13.2 — DE TOTAALRIJ TELT EIGEN INVOER MEETEN MEE
 // ------------------------------------------------------------
 //  Sierk, 7 dec 2026: "Ook de score tijdens de ronde wordt niet meteen goed

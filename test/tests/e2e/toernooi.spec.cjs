@@ -1566,6 +1566,12 @@ test.describe('Toernooi — de hele route', () => {
       .map(d => ({ uid: d.id, ...d.data() })).sort((a, b) => a.uid.localeCompare(b.uid));
     const zetMpStand = async (stand) => { for (const s of stand) { const { uid, ...rest } = s; await beheerDb.doc(`ladders/mp/standen/${uid}`).set(rest); } };
     const begin = await mpStand();
+    // v6.25.0 (route stap 4d): afsluiten zet precies één toernooi in het archief
+    // en laat de seizoenen staan, ook als dit toestel die niet kent (verouderde
+    // kopie: het seizoen komt er hier pas bij als de app al open is).
+    const archiefRef = beheerDb.doc('ladder/archief');
+    const archiefVoor = await archiefRef.get();
+    const SEIZOEN = { naam: 'Proefseizoen archief', ladderId: 'proef-archief', eindstand: [] };
 
     const speel = async (naam, vanafBegin) => {
       await naarToernooi(page);
@@ -1603,6 +1609,7 @@ test.describe('Toernooi — de hele route', () => {
       await expect(keuze).toHaveValue('mp');
       const afsluiten = page.locator('#toernooi-detail button:has-text("Toernooi afsluiten")');
       await expect(afsluiten).toContainText('ladder bijwerken');
+      await archiefRef.set({ seizoenen: [SEIZOEN], toernooien: [{ naam: 'Al in het archief', timestamp: 1 }] });
       await afsluiten.click();
       await expect(page.locator('#modal-toernooi-afsluiten')).toHaveClass(/open/);
       await expect(page.locator('#t-eindstand')).toContainText('Rankingposities worden bijgewerkt in: MP');
@@ -1621,6 +1628,9 @@ test.describe('Toernooi — de hele route', () => {
       const snaps = (await beheerDb.collection('snapshots').where('ladderId', '==', 'mp').get()).docs.map(d => d.data())
         .filter(x => String(x.label || '').includes(naam));
       expect(snaps.length, 'v6.16.0: geen snapshot meer bij het toernooi').toBe(0);
+      const ar = (await archiefRef.get()).data();
+      expect(ar.toernooien.map(x => x.naam), 'v6.25.0: één toernooi erbij in het archief').toEqual([naam, 'Al in het archief']);
+      expect(ar.seizoenen, 'v6.25.0: de seizoenen staan er nog').toEqual([SEIZOEN]);
       return mpStand();
     };
 
@@ -1635,6 +1645,7 @@ test.describe('Toernooi — de hele route', () => {
       expect(fouten, 'geen JavaScript-fouten').toEqual([]);
     } finally {
       await zetMpStand(begin);
+      if (archiefVoor.exists) await archiefRef.set(archiefVoor.data()); else await archiefRef.delete();
     }
   });
 
