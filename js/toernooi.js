@@ -10,7 +10,7 @@ const _verwerkToernooiStandenFn = httpsCallable(functions, 'verwerkToernooiStand
 // v5.10.0: verwijdert een Auth-account waarvan het profiel al weg is. Bestond
 // al voor wees-accounts uit de bulk-import; hier hergebruikt voor gastlogins.
 const _verwijderGastAccountFn = httpsCallable(functions, 'verwijderWeesAccount');
-import { store, alleLadders, activeLadderId, alleSpelersData, huidigeBruiker, archiefData, toernooiData, alleToernooien, actieveToernooiId, _vasteListeners, _toernooiListeners, _tGeselecteerdeSpelers, _tRankingLadderIds, _flights, _flightPool, _liveScores, gekozenToernooiId } from './store.js';
+import { store, alleLadders, activeLadderId, alleSpelersData, huidigeBruiker, toernooiData, alleToernooien, actieveToernooiId, _vasteListeners, _toernooiListeners, _tGeselecteerdeSpelers, _tRankingLadderIds, _flights, _flightPool, _liveScores, gekozenToernooiId } from './store.js';
 import { getLadderData, getLadderConfig, getUsers, saveUsers, isBeheerderRol, isCoordinatorRol, toast, laadUitdagingen, foutTekst, meldFout,
   magToernooiLeidenRol, isToernooiLeiderRol, pinToernooiVanSessie } from './auth.js';
 import { renderHcpBlok, alleBANEN, renderHandmatigHoles, kortNaamMap } from './partij.js';
@@ -7091,8 +7091,10 @@ async function bevestigToernooiAfsluiten() {
         console.warn('Archief vers lezen mislukt, terugval op cache:', e);
         bestaandeToernooien = window._archiefToernooienCache || [];
       }
-      const archief = { seizoenen: archiefData, toernooien: bestaandeToernooien };
-      if (!archief.toernooien) archief.toernooien = [];
+      // v6.25.0 (route stap 4d): alleen de toernooien. Tot 6.24.0 gingen de
+      // seizoenen mee uit de kopie op dit toestel; een verouderde kopie kon
+      // zo een nieuw seizoen wissen. De seizoenen zijn van de server.
+      const archief = { toernooien: bestaandeToernooien || [] };
 
       const matrixArchief = {};
       t.spelers.forEach((sA, i) => {
@@ -7112,8 +7114,16 @@ async function bevestigToernooiAfsluiten() {
         matrix: matrixArchief,
         timestamp: Date.now()
       });
-      await setDoc(ARCHIEF_DOC, archief);
-      window._archiefToernooienCache = archief.toernooien; // v3.1.0: cache synchroon houden
+      // v6.25.0: lukt dit niet (de regels weigeren een lijst die niet precies
+      // één regel langer is), dan gaat het afsluiten wel door: de ladder is op
+      // dit punt al bijgewerkt, en het toernooi blijft bewaard bij Oud.
+      try {
+        await setDoc(ARCHIEF_DOC, archief, { merge: true });
+        window._archiefToernooienCache = archief.toernooien; // v3.1.0: cache synchroon houden
+      } catch (e) {
+        console.error('Toernooi in het archief zetten mislukt:', e);
+        toast('Het toernooi staat niet in het archief van de ladder; het staat wel bij Oud', 9000);
+      }
     }
 
     stap = 'uitslag wegschrijven';

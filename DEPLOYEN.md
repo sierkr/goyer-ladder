@@ -15,7 +15,7 @@ bash uitrollen.sh live
 ```
 
 Het script pakt de nieuwste `goyer-ladder-v*.zip`, controleert of het
-versienummer op alle vier de plekken gelijk staat, draait de tests, zet de
+versienummer op alle zes de plekken gelijk staat, draait de tests, zet de
 bestanden in je werkkopie van de repo (`~/goyer-ladder-repo`), pusht naar
 GitHub Pages, deployt de Firestore-regels en de Cloud Functions alleen als
 daar echt iets in wijzigde, en meet daarna na welke versie de site serveert.

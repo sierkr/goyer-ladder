@@ -142,7 +142,7 @@ async function main() {
     () => beheer.doc('ladder/config').get());
   await R.magNiet('speler kan config niet wijzigen',
     () => speler.doc('ladder/config').set({ initieelWachtwoord: 'gehackt' }));
-  await R.magWel('beheerder kan config wijzigen',
+  await R.magNiet('v6.25.0: beheerder wijzigt config via de server (zetClubInstelling)',
     () => beheer.doc('ladder/config').set({ initieelWachtwoord: 'nieuw123' }));
 
   // ══ standen — de zichtbare ladderpositie ═══════════════════
@@ -166,15 +166,16 @@ async function main() {
     () => speler.doc(`ladders/mp/standen/${SPELER}`).update({ hcp: 17 }));
   await R.magNiet('speler mag niet de handicap van een ander bijwerken',
     () => speler.doc(`ladders/mp/standen/${SPELER2}`).update({ hcp: 5 }));
-  await R.magWel('coordinator mag standen wel wijzigen',
+  await R.magNiet('v6.25.0: coordinator wijzigt standen niet rechtstreeks (wijzigLadderLeden)',
     () => coord.doc(`ladders/mp/standen/${SPELER}`).update({ rank: 1 }));
   await R.magNiet('speler kan geen stand verwijderen',
     () => speler.doc(`ladders/mp/standen/${SPELER2}`).delete());
 
   // ══ v6.3.0: betaald-vinkje (het tikkie) op het ladderblad ═══
-  // Alleen coördinator/beheerder; een gewoon ladderlid mag het blad wel
+  // Sinds v6.25.0 zet alleen de server het (zetBetaald). Tot dan mocht een
+  // gewoon ladderlid het blad wel
   // beschrijven (partij starten), maar niet aan `betaald` komen.
-  await R.magWel('coordinator mag een speler op betaald zetten',
+  await R.magNiet('v6.25.0: coordinator zet betaald niet rechtstreeks (zetBetaald)',
     () => coord.doc('ladders/mp').update({ [`betaald.${SPELER2}`]: true }));
   await R.magNiet('speler kan zichzelf NIET op betaald zetten',
     () => speler.doc('ladders/mp').update({ [`betaald.${SPELER}`]: true }));
@@ -182,9 +183,9 @@ async function main() {
     () => speler.doc('ladders/mp').update({ betaald: {} }));
   await R.magNiet('speler kan betaald NIET via set+merge zetten',
     () => speler.doc('ladders/mp').set({ betaald: { [SPELER]: true } }, { merge: true }));
-  await R.magWel('speler mag het ladderblad nog wel beschrijven (partij starten)',
+  await R.magNiet('v6.25.0: speler schrijft het ladderblad niet meer (startLadderPartij)',
     () => speler.doc('ladders/mp').update({ actievePartijen: [] }));
-  await R.magWel('coordinator mag alle vinkjes wissen (nieuw seizoen)',
+  await R.magNiet('v6.25.0: coordinator wist de vinkjes niet rechtstreeks (startNieuwSeizoen)',
     () => coord.doc('ladders/mp').update({ betaald: {} }));
 
   // ══ v6.6.0: instellingen (`config`) alleen via de server ═══
@@ -202,11 +203,11 @@ async function main() {
     () => beheer.doc('ladders/mp').update({ 'config.laagStijg': 5 }));
   await R.magNiet('v6.6.0: beheerder kan de instellingen NIET wissen',
     () => beheer.doc('ladders/mp').update({ config: {} }));
-  await R.magWel('v6.6.0: dezelfde instellingen terugschrijven verandert niets en mag',
+  await R.magNiet('v6.25.0: ook dezelfde instellingen terugschrijven mag niet meer',
     () => coord.doc('ladders/mp').set({ config: { zonderPartijenOnderaan: false, laagStijg: 4 } }, { merge: true }));
-  await R.magWel('v6.6.0: speler mag het blad zonder instellingen nog beschrijven',
+  await R.magNiet('v6.25.0: speler schrijft het blad ook zonder instellingen niet meer',
     () => speler.doc('ladders/mp').update({ actievePartijen: [] }));
-  await R.magWel('v6.6.0: coordinator mag een nieuwe ladder MET standaardinstellingen maken',
+  await R.magNiet('v6.25.0: coordinator maakt een nieuwe ladder via de server (maakLadder)',
     () => coord.doc('ladders/nieuw_v660').set({ naam: 'Nieuw', spelerIds: [], config: { laagStijg: 4 } }));
   await R.magWel('v6.6.0: coordinator mag het logboek lezen',
     () => coord.doc('ladders/mp/instellingenLog/l1').get());
@@ -259,36 +260,85 @@ async function main() {
       () => speler.doc('ladders/stap0').update({ naam: 'Anders' }));
     await niet('v6.6.1: speler schrijft NIET meer in de uitdagingen',
       () => speler.doc('ladder/uitdagingen').set({ lijst: [] }));
-    // Wat een gewone speler in de app doet, moet blijven werken.
-    await wel('v6.6.1: speler start een partij (één erbij)',
+    // v6.25.0 (route stap 4d): de overgang is voorbij. Wat een oude app hier nog
+    // zelf schreef, doet nu alleen de server — ook voor de leiding.
+    await niet('v6.25.0: speler zet zelf geen partij in de lopende lijst',
       () => speler.doc('ladders/stap0').update({ actievePartijen: [p1, p2, p3] }));
-    await wel('v6.6.1: speler werkt één partij bij (één eraf, één erbij)',
+    await niet('v6.25.0: speler werkt de lopende lijst niet bij',
       () => speler.doc('ladders/stap0').update({ actievePartijen: [{ ...p1, baan: 'Loenen' }, p2] }));
-    await wel('v6.6.1: speler haalt één partij weg (afsluiten)',
-      () => speler.doc('ladders/stap0').update({ actievePartijen: [p2] }));
-    await wel('v6.6.1: speler zet één uitslag erbij',
+    await niet('v6.25.0: speler zet zelf geen uitslag op het ladderblad',
       () => speler.doc('ladders/stap0').update({ uitslagen: [{ partijId: 'u3' }, { partijId: 'u1' }, { partijId: 'u2' }] }));
-    await wel('v6.6.1: speler werkt zijn eigen partijdocument bij',
+    await niet('v6.25.0: speler wijzigt zijn eigen partijblad niet',
       () => speler.doc('ladders/stap0/partijen/pa').update({ baan: 'Loenen' }));
-    await wel('v6.6.1: speler verwijdert zijn eigen partijdocument (afsluiten)',
+    await niet('v6.25.0: speler verwijdert zijn eigen partijblad niet',
       () => speler.doc('ladders/stap0/partijen/pa').delete());
-    await wel('v6.6.1: speler voegt één baan toe',
+    await niet('v6.25.0: speler maakt geen partijblad',
+      () => speler.doc('ladders/stap0/partijen/pc').set(p3));
+    await niet('v6.25.0: speler voegt geen baan toe',
       () => speler.doc('ladder/banen').set({ lijst: [{ naam: 'De Goyer' }, { naam: 'Loenen' }, { naam: 'Hilversum' }] }));
-    await wel('v6.6.1: speler verwijdert één baan',
-      () => speler.doc('ladder/banen').set({ lijst: [{ naam: 'De Goyer' }] }));
-    await wel('v6.6.1: met een uitnodiging zet je jezelf in de ladder',
+    await niet('v6.25.0: met een uitnodiging zet je jezelf niet rechtstreeks in de ladder',
       () => buiten.doc('ladders/stap0').update({ spelerIds: [SPELER, SPELER2, BUITEN] }));
-    await niet('v6.6.1: met een uitnodiging zet je NIET een ander in de ladder',
-      () => buiten.doc('ladders/stap0').update({ spelerIds: [SPELER, SPELER2, BUITEN, 'iemand_anders'] }));
-    // De coördinator houdt alle rechten.
-    await wel('v6.6.1: coordinator maakt de uitslagenlijst leeg (nieuw seizoen)',
-      () => coord.doc('ladders/stap0').update({ uitslagen: [], actievePartijen: [] }));
-    await wel('v6.6.1: coordinator verwijdert de partij van een ander',
-      () => coord.doc('ladders/stap0/partijen/pb').delete());
-    await wel('v6.6.1: coordinator wist de banenlijst',
-      () => coord.doc('ladder/banen').set({ lijst: [] }));
-    await wel('v6.6.1: coordinator verwijdert een ladderblad',
-      () => coord.doc('ladders/stap0_weg').delete());
+    for (const [wie, wieDb] of [['coördinator', coord], ['beheerder', beheer]]) {
+      await niet(`v6.25.0: ${wie} wijzigt het ladderblad niet rechtstreeks`,
+        () => wieDb.doc('ladders/stap0').update({ uitslagen: [], actievePartijen: [] }));
+      await niet(`v6.25.0: ${wie} maakt geen ladder rechtstreeks`,
+        () => wieDb.doc('ladders/stap0_nieuw_' + wie.length).set({ naam: 'Nieuw', spelerIds: [] }));
+      await niet(`v6.25.0: ${wie} verwijdert geen ladderblad rechtstreeks`,
+        () => wieDb.doc('ladders/stap0_weg').delete());
+      await niet(`v6.25.0: ${wie} verwijdert geen partijblad rechtstreeks`,
+        () => wieDb.doc('ladders/stap0/partijen/pb').delete());
+      await niet(`v6.25.0: ${wie} wijzigt geen stand rechtstreeks`,
+        () => wieDb.doc(`ladders/mp/standen/${SPELER}`).update({ rank: 9 }));
+      await niet(`v6.25.0: ${wie} maakt geen standregel`,
+        () => wieDb.doc(`ladders/mp/standen/nieuw_${wie.length}`).set({ rank: 9, hcp: 10 }));
+      await niet(`v6.25.0: ${wie} verwijdert geen standregel`,
+        () => wieDb.doc(`ladders/mp/standen/${SPELER2}`).delete());
+      for (const d of ['banen', 'ladderVolgorde', 'state', 'users', 'toernooi', 'config', 'invite_nieuw'])
+        await niet(`v6.25.0: ${wie} schrijft ladder/${d} niet rechtstreeks`,
+          () => wieDb.doc('ladder/' + d).set({ lijst: [], naam: wie }));
+      await niet(`v6.25.0: ${wie} verwijdert de uitnodiging niet rechtstreeks`,
+        () => wieDb.doc('ladder/invite_stap0').delete());
+      await niet(`v6.25.0: ${wie} maakt geen uitslag rechtstreeks`,
+        () => wieDb.collection('uitslagen').add({ ladderId: 'mp' }));
+      await niet(`v6.25.0: ${wie} maakt geen momentopname rechtstreeks`,
+        () => wieDb.collection('snapshots').add({ ladderId: 'mp' }));
+      await niet(`v6.25.0: ${wie} verwijdert geen momentopname rechtstreeks`,
+        () => wieDb.doc('snapshots/s1').delete());
+    }
+    await niet('v6.25.0: speler maakt zelf geen standregel',
+      () => buiten.doc(`ladders/mp/standen/${BUITEN}`).set({ hcp: 24 }));
+    await R.magWel('v6.25.0: speler zet zijn eigen handicap in de stand (merge, alleen hcp)',
+      () => speler.doc(`ladders/mp/standen/${SPELER}`).set({ hcp: 17 }, { merge: true }));
+
+    // Het archief: het toernooi zet er één regel bij, meer niet.
+    const S = [{ naam: 'Seizoen 2026', ladderId: 'mp' }], T1 = { naam: 'Voorjaar', timestamp: 1 }, T2 = { naam: 'Najaar', timestamp: 2 };
+    const archief = (d) => testEnv.withSecurityRulesDisabled(async (ctx) => { await ctx.firestore().doc('ladder/archief').set(d); });
+    const zet = (dbx, d, m = { merge: true }) => dbx.doc('ladder/archief').set(d, m);
+    const arch = async (soort, naam, fn) => { await archief({ seizoenen: S, toernooien: [T1] }); await R[soort](naam, fn); };
+    await arch('magWel', 'v6.25.0 archief: coördinator zet één toernooi erbij', () => zet(coord, { toernooien: [T2, T1] }));
+    await arch('magWel', 'v6.25.0 archief: oude app die de seizoenen gelijk meestuurt', () => zet(coord, { seizoenen: S, toernooien: [T2, T1] }, {}));
+    await arch('magNiet', 'v6.25.0 archief: een verouderde kopie wist geen seizoen', () => zet(coord, { seizoenen: [], toernooien: [T2, T1] }, {}));
+    await arch('magNiet', 'v6.25.0 archief: geen toernooi weghalen', () => zet(coord, { toernooien: [] }));
+    await arch('magNiet', 'v6.25.0 archief: geen toernooi vervangen', () => zet(coord, { toernooien: [T2] }));
+    await arch('magNiet', 'v6.25.0 archief: geen twee tegelijk', () => zet(coord, { toernooien: [T2, { naam: 'x' }, T1] }));
+    await arch('magNiet', 'v6.25.0 archief: verwijderen niet, ook de beheerder niet', () => beheer.doc('ladder/archief').delete());
+    await arch('magNiet', 'v6.25.0 archief: een speler niet', () => zet(speler, { toernooien: [T2, T1] }));
+    await arch('magNiet', 'v6.25.0 archief: de toernooileider niet', () => zet(tleider, { toernooien: [T2, T1] }));
+    await archief({ seizoenen: S });
+    await R.magWel('v6.25.0 archief: het eerste toernooi (nog geen lijst)', () => zet(coord, { toernooien: [T1] }));
+
+    // Profielen.
+    const gast = { uid: 'gast_vol', naam: 'Karel Gast', email: 'karel.x@y.z', rol: 'speler', hcp: 0, eersteLogin: false,
+      toernooiSpeler: true, toernooiNaam: 'Zomer', toernooiGast: true, toernooiCode: 'zomer' };
+    await R.magWel('v6.25.0 profiel: het gastprofiel zoals de app het maakt', () => tleider.doc('spelers/gast_vol').set(gast));
+    await R.magNiet('v6.25.0 profiel: een gast met puntenBeheerder niet',
+      () => tleider.doc('spelers/gast_pb').set({ ...gast, puntenBeheerder: true }));
+    await R.magWel('v6.25.0 profiel: beheerder zet na het toernooi de vlag uit',
+      () => beheer.doc('spelers/gast_vol').set({ ...gast, toernooiSpeler: false, toernooiNaam: null }));
+    await R.magNiet('v6.25.0 profiel: beheerder wijzigt geen rol rechtstreeks', () => beheer.doc(`spelers/${BUITEN}`).update({ rol: 'coordinator' }));
+    await R.magNiet('v6.25.0 profiel: beheerder verwijdert geen clublid rechtstreeks', () => beheer.doc(`spelers/${BUITEN}`).delete());
+    await R.magNiet('v6.25.0 profiel: eersteLogin zet alleen de server',
+      () => buiten.doc(`spelers/${BUITEN}`).update({ hcp: 20, eersteLogin: false }));
   }
 
   // ══ punten — afgeschermd ═══════════════════════════════════
@@ -308,7 +358,7 @@ async function main() {
     () => speler.doc('ladders/mp/partijen/p_test').get());
   await R.magWel('ladderlid kan scores schrijven (ook van een flightgenoot)',
     () => speler.doc(`ladders/mp/partijen/p_test/scores/${SPELER2}`).set({ holes: { '0': 5 } }));
-  await R.magWel('ladderlid kan een partij starten',
+  await R.magNiet('v6.25.0: ladderlid maakt geen partijblad (startLadderPartij)',
     () => speler.doc('ladders/mp/partijen/p_nieuw').set({ partijId: 'p_nieuw', spelers: [] }));
   await R.magNiet('buitenstaander kan geen scores schrijven',
     () => buiten.doc(`ladders/mp/partijen/p_test/scores/${SPELER}`).set({ holes: { '0': 9 } }));
@@ -340,7 +390,7 @@ async function main() {
     () => speler.doc(`spelers/${SPELER}`).update({ puntenBeheerder: true }));
   await R.magNiet('speler kan andermans profiel niet wijzigen',
     () => speler.doc(`spelers/${SPELER2}`).update({ hcp: 1 }));
-  await R.magWel('beheerder kan profielen wijzigen',
+  await R.magNiet('v6.25.0: beheerder wijzigt de handicap van een ander via de server, niet rechtstreeks',
     () => beheer.doc(`spelers/${SPELER2}`).update({ hcp: 19 }));
   // v6.23.0: tot 6.22.3 mocht een account zonder profiel zijn eigen profiel
   // aanmaken met elke rol — ook beheerder. Profielen maakt de server.
@@ -351,7 +401,7 @@ async function main() {
     () => nieuw.doc('spelers/uid_nieuw').set({ naam: 'Nep', rol: 'speler', hcp: 10 }));
   await R.magNiet('v6.23.0 en ook niet als toernooigast',
     () => nieuw.doc('spelers/uid_nieuw').set({ naam: 'Nep', rol: 'speler', hcp: 10, toernooiGast: true }));
-  await R.magWel('v6.23.0 de beheerder kan nog wel een profiel aanmaken',
+  await R.magNiet('v6.25.0: ook de beheerder maakt geen gewoon profiel rechtstreeks (maakSpeler)',
     () => beheer.doc('spelers/uid_door_beheer').set({ naam: 'Bert', rol: 'speler', hcp: 10 }));
   await R.magNiet('speler kan een profiel niet verwijderen',
     () => speler.doc(`spelers/${SPELER2}`).delete());
@@ -361,7 +411,7 @@ async function main() {
     () => speler.doc('snapshots/s1').get());
   await R.magWel('coordinator kan snapshots lezen',
     () => coord.doc('snapshots/s1').get());
-  await R.magWel('speler kan een snapshot aanmaken (na een partij)',
+  await R.magNiet('v6.25.0: speler kan geen snapshot aanmaken',
     () => speler.collection('snapshots').add({ ladderId: 'mp', spelers: [] }));
   await R.magNiet('speler kan een bestaande snapshot niet wijzigen',
     () => speler.doc('snapshots/s1').update({ spelers: [] }));
@@ -475,7 +525,7 @@ async function main() {
 
   //  De gewone speler mag dit allemaal nog steeds — anders is de grendel te
   //  ruim afgesteld en breekt hij de app voor iedereen.
-  await R.magWel('een gewone speler kan nog wel aan de ladder schrijven',
+  await R.magNiet('v6.25.0: een gewone speler schrijft niet aan de ladder',
     () => speler.doc('ladders/mp').set({ naam: 'MP' }, { merge: true }));
   await R.magWel('een gewone speler kan nog wel zijn handicap wijzigen',
     () => speler.doc(`spelers/${SPELER}`).update({ hcp: 17 }));
@@ -533,17 +583,17 @@ async function main() {
   await testEnv.withSecurityRulesDisabled(async (ctx) => {
     await ctx.firestore().doc('ladder/banen').set({ lijst: [{ naam: 'De Goyer' }] });
   });
-  await R.magWel('en nog steeds een baan toevoegen',
+  await R.magNiet('v6.25.0: maar geen baan toevoegen (dat doet de server)',
     () => speler.doc('ladder/banen').set({ lijst: [{ naam: 'De Goyer' }, { naam: 'Nieuw' }] }));
 
   // ══ uitslagen ══════════════════════════════════════════════
   await R.magWel('speler kan uitslagen lezen',
     () => speler.doc('uitslagen/u1').get());
-  await R.magWel('speler kan een uitslag aanmaken',
+  await R.magNiet('v6.25.0: speler kan geen uitslag aanmaken',
     () => speler.collection('uitslagen').add({ ladderId: 'mp', datum: '2026-08-08' }));
   await R.magNiet('speler kan andermans uitslag niet overschrijven',
     () => speler.doc('uitslagen/u1').update({ datum: 'vervalst' }));
-  await R.magWel('coordinator kan een uitslag corrigeren',
+  await R.magNiet('v6.25.0: coordinator corrigeert een uitslag via de server, niet rechtstreeks',
     () => coord.doc('uitslagen/u1').update({ datum: '2026-08-02' }));
 
   // ══ alles wat niet expliciet is toegestaan ═════════════════
@@ -615,7 +665,7 @@ async function main() {
     () => coord.doc('ladders/mp/partijen/p_af').delete());
   await R.magNiet('v6.7.0: een lopend blad op afgerond zetten vanuit de app NIET (dat doet de server)',
     () => speler.doc('ladders/mp/partijen/p_loopt').update({ status: 'afgerond' }));
-  await R.magWel('v6.7.0: een lopend blad bijwerken mag nog (oude app-versie, overgang)',
+  await R.magNiet('v6.25.0: een lopend blad bijwerken mag niet meer (overgang voorbij)',
     () => speler.doc('ladders/mp/partijen/p_loopt').update({ baan: 'y' }));
   await R.magNiet('v6.7.0: een nieuw blad dat al afgerond is NIET',
     () => speler.doc('ladders/mp/partijen/p_nep').set({ partijId: 'p_nep', status: 'afgerond', spelers: [{ uid: SPELER }] }));
