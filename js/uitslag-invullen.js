@@ -9,13 +9,15 @@
 //  zet de partij op zijn plek en rekent alles erna opnieuw. De app schrijft niets.
 //  v6.20.0: een coördinator kan een WhatsApp-bericht plakken; de server
 //  (leesUitslagBericht) vult dan de velden in, in de volgorde van het bericht.
+//  v6.26.0: staat een tweetal nog in een lopende partij, dan sluit de server die
+//  mee; "Klopt dit?" zegt het erbij.
 // ============================================================
 import { functions, httpsCallable, IS_TEST, esc, escAttr } from './config.js';
 import { store, alleLadders } from './store.js';
 import { isCoordinatorRol, toast, serverFoutTekst } from './auth.js';
 import { closeModal } from './admin.js';
 import { getLadderSpelers } from './ladder-view.js';
-import { showLadderChanges } from './ronde.js';
+import { showLadderChanges, ruimPartijLokaalOp } from './ronde.js';
 
 const _vulUitslagInFn = httpsCallable(functions, 'vulUitslagIn');
 const _leesBerichtFn = httpsCallable(functions, 'leesUitslagBericht');   // v6.20.0
@@ -35,6 +37,29 @@ function volgordeVanBeslissen(scores, alles) {
   const plaatsen = teGaan.map((_, i) => i);
   if (alles && teGaan.some(g => g === null)) return plaatsen;
   return plaatsen.sort((a, b) => ((teGaan[b] || 0) - (teGaan[a] || 0)) || (a - b));
+}
+
+// ⚠ LETTERLIJK gelijk in js/uitslag-invullen.js en functions/index.js
+// (rekentest "Uitslag invullen"). v6.26.0: wat gebeurt er met een lopende partij
+// als deze tweetallen (sleutels "uid|uid", gesorteerd) een uitslag krijgen?
+//   null       niets: een andere partij, of eentje die later begon
+//   { sluit }  er blijft geen tweetal van ladderspelers over: sluiten
+//   { over }   de partijtjes die overblijven: de anderen spelen door
+function naUitslagInvullen(p, paren, scoreTs) {
+  const sleutel = (x, y) => [x, y].sort().join('|');
+  const uids = ((p && p.spelers) || []).map(s => s && s.uid).filter(Boolean);
+  const alle = [];
+  uids.forEach((x, i) => uids.slice(i + 1).forEach(y => alle.push(sleutel(x, y))));
+  if (!alle.some(k => paren.includes(k))) return null;
+  // Op de minuut: "Klaar om" kent geen seconden.
+  if (scoreTs < Math.floor((Number(p.timestamp) || 0) / 60000) * 60000) return null;
+  const partijtjes = (Array.isArray(p.matchups) ? p.matchups : []).filter(m => m && m.spelerA && m.spelerB);
+  const sleutelVan = (m) => sleutel(m.spelerA.uid, m.spelerB.uid);
+  const open = (partijtjes.length ? partijtjes.map(sleutelVan) : alle)
+    .filter(k => !paren.includes(k) && !k.split('|').some(u => u.startsWith('gast_')));
+  if (!open.length) return { sluit: true };
+  const over = partijtjes.filter(m => !paren.includes(sleutelVan(m)));
+  return over.length < partijtjes.length ? { over } : null;
 }
 
 // bericht: wat er geplakt is; uitBericht: de regels komen daaruit (dan geldt die volgorde)
@@ -192,6 +217,20 @@ function _alIngevuld() {
     && (u.matchupUids || []).some(m => paren.has([m.a, m.b].sort().join('|'))));
 }
 
+// v6.26.0: wat er met een lopende partij van dit tweetal gebeurt, in één zin.
+function _lopendZinnen() {
+  const paren = _ui.regels.map(r => [r.winnaar, r.verliezer].sort().join('|'));
+  return (alleLadders.find(l => l.id === _ui.ladderId)?.actievePartijen || []).map(p => {
+    const na = naUitslagInvullen(p, paren, _uitslagTijdstip());
+    if (!na) return null;
+    const d = new Date(p.timestamp || Date.now());
+    const dag = d.toDateString() === new Date().toDateString() ? '' : d.toLocaleDateString('nl-NL', { day: 'numeric', month: 'long' }) + ', ';
+    const van = `de lopende partij van ${dag}${_tijdVeld(d)}`;
+    return na.sluit ? `${van.charAt(0).toUpperCase() + van.slice(1)} wordt hiermee afgesloten.`
+      : `Deze uitslag gaat uit ${van}; de anderen spelen door.`;
+  }).filter(Boolean);
+}
+
 function uitslagControleren() {
   uitslagTijdGewijzigd();
   const fout = _uitslagFout();
@@ -205,7 +244,7 @@ function uitslagControleren() {
     <p style="font-size:15px;line-height:1.7;margin:0 0 12px" id="ui-klopt">${esc(wanneer.charAt(0).toUpperCase() + wanneer.slice(1))}, klaar om ${esc(_ui.tijd)}
       ${volg.map((r, i) => `<br>${volg.length > 1 ? `${i + 1}. ` : ''}${esc(_naam(r.winnaar))} won van ${esc(_naam(r.verliezer))}${r.score ? ` met ${esc(r.score)}` : ''}`).join('')}</p>
     ${dubbel ? '<p id="ui-dubbel" style="font-size:14px;color:var(--alert-text);margin:0 0 8px">Let op: dit tweetal staat er op deze dag al.</p>' : ''}
-    <p style="font-size:14px;color:var(--mid);margin:0">Bij bevestigen telt deze partij mee voor de ladder.</p>
+    <p style="font-size:14px;color:var(--mid);margin:0">Bij bevestigen telt deze partij mee voor de ladder.${_lopendZinnen().map(z => ` <span data-ui-lopend>${esc(z)}</span>`).join('')}</p>
     <div class="modal-actions">
       <button class="btn btn-ghost" style="flex:1" id="ui-terug" onclick="tekenUitslagInvullen()">Terug</button>
       <button class="btn btn-primary" style="flex:2;justify-content:center" id="ui-bevestig" onclick="uitslagBevestigen()">Bevestigen</button>
@@ -223,6 +262,7 @@ async function uitslagBevestigen() {
       uitslagen: _ui.regels.map(r => ({ winnaar: r.winnaar, verliezer: r.verliezer, score: r.score || null })),
     });
     const d = res?.data || {};
+    (d.gesloten || []).forEach(id => ruimPartijLokaalOp(_ui.ladderId, id));   // v6.26.0
     closeModal('modal-uitslag-invullen');
     if (d.alVerwerkt) { toast('Deze uitslag was al verwerkt'); return; }
     showLadderChanges([], d.spelers, null, d.ook);

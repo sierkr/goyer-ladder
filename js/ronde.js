@@ -1695,8 +1695,21 @@ function openUitslagModal() {
   p._modalSkipped = new Array(p.matchups.length).fill(false);
 }
 
+// v6.26.0: horen de keuzes in het venster nog bij deze partij? Ze staan per
+// plaats in de lijst. Kwam de partij intussen opnieuw binnen (een ander vulde een
+// uitslag in), dan het venster opnieuw opbouwen in plaats van de verkeerde
+// winnaar versturen; is de partij al gesloten, dan het venster dicht.
+function _uitslagVensterKlopt(p) {
+  if (p && p._modalWinnaars && p._modalWinnaars.length === p.matchups.length) return true;
+  if (!p) { closeModal('modal-uitslag'); renderRonde(); toast('Deze partij is al afgesloten'); return false; }
+  openUitslagModal();
+  toast('De partij is net bijgewerkt. Kies nog een keer.');
+  return false;
+}
+
 function setWinnaar(idx, kant) {
   const p = mijnPartij();
+  if (!_uitslagVensterKlopt(p)) return;
   p._modalWinnaars[idx] = kant;
   // Sla tijdstip op voor verwerkingsvolgorde
   if (!p._modalTimestamps) p._modalTimestamps = new Array(p.matchups.length).fill(Infinity);
@@ -1712,7 +1725,7 @@ function setWinnaar(idx, kant) {
 
 function skipMatchup(idx) {
   const p = mijnPartij();
-  if (!p) return;
+  if (!_uitslagVensterKlopt(p)) return;
   p._modalSkipped[idx] = !p._modalSkipped[idx];
   const row = document.getElementById(`matchup-row-${idx}`);
   const btn = document.getElementById(`skip-${idx}`);
@@ -1821,7 +1834,7 @@ function _scoreVanMatchup(matchup, kant) {
 async function bevestigUitslag() {
   console.log('[bevestig] bevestigUitslag gestart');
   const p = mijnPartij();
-  if (!p) { console.warn('[bevestig] geen mijnPartij — abort'); return; }
+  if (!p) { _uitslagVensterKlopt(null); return; }   // v6.26.0: een ander sloot hem al
   // v6.15.0: niet afsluiten zolang er een verschil staat (zoals de uitslag
   // van het toernooi dan dicht is).
   const open = verschilTekst(p);
@@ -1943,6 +1956,7 @@ async function bevestigUitslag() {
 
   // p.ladderId is de bron van waarheid — geen ladder-wissel nodig
 
+  if (!_uitslagVensterKlopt(p)) return;   // v6.26.0
   // Check: niet-overgeslagen matchups zonder winnaar bij gelijkspel
   const probleem = p.matchups.find((m, idx) => {
     if (p._modalSkipped?.[idx]) return false;
