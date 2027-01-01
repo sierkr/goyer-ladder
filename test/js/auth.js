@@ -1224,8 +1224,12 @@ function _startLadderDocListener(ladderId) {
       // rechten-fout). Eerder faalde de guard bij actieveInSnap.length===0
       // waardoor lokale staat altijd werd overschreven — ook direct na
       // startPartij() — waarna de partij niet in de ronde verscheen.
+      // v6.26.0: alleen nog voor een partij die dit toestel net startte en die de
+      // server nog niet teruggaf. Eerst gold dit voor élke partij: sloot een ander
+      // de laatste lopende partij, dan negeerde dit toestel het hele ladderblad
+      // (ook de uitslagen) tot de app opnieuw openging.
       const lokaalNietVerwijderd = (alleLadders[idx].actievePartijen || [])
-        .some(p => !_verwijderdePartijIds.has(p.partijId));
+        .some(p => p._wachtOpServer && !_verwijderdePartijIds.has(p.partijId));
       const snapAllesVerwijderd = actieveInSnap.length === 0 ||
         actieveInSnap.every(p => _verwijderdePartijIds.has(p.partijId));
       if (lokaalNietVerwijderd && snapAllesVerwijderd) return;

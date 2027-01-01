@@ -1449,7 +1449,10 @@ async function startPartij() {
     // die daardoor niet meer hoeft te geloven wat de app over de teamindeling
     // beweert.
     scores: {},
-    timestamp: Date.now()
+    timestamp: Date.now(),
+    // v6.26.0: alleen op dit toestel, tot de lijst van de server hem bevat (zie
+    // de bewaking in auth.js). Velden met _ gaan niet naar de server.
+    _wachtOpServer: true,
   };
 
   spelers.forEach(s => { nieuwePartij.scores[s.uid] = Array(activeHoles.length).fill(null); });

@@ -2556,6 +2556,15 @@ exports.wijzigLadderPartij = onCall(
       const bezet = _alInPartij(partij.spelers, partij.partijId, lijsten);
       if (bezet) throw new HttpsError('failed-precondition', `${bezet.naam || 'Een speler'} zit al in een actieve partij.`);
 
+      // v6.26.0: een tweetal waarvan de uitslag al is ingevuld komt niet terug
+      // (de app bouwt de partijtjes opnieuw op); anders telt het twee keer.
+      delete partij.ingevuldeParen;
+      if (Array.isArray(huidig.ingevuldeParen) && huidig.ingevuldeParen.length) {
+        partij.ingevuldeParen = huidig.ingevuldeParen;
+        partij.matchups = (Array.isArray(partij.matchups) ? partij.matchups : [])
+          .filter(m => !huidig.ingevuldeParen.includes([m.spelerA.uid, m.spelerB.uid].sort().join('|')));
+      }
+
       const nu = Date.now();
       const n = partij.holes.length;
       const nieuw = new Set(partij.spelers.map(sp => sp.uid));
@@ -2590,6 +2599,19 @@ exports.wijzigLadderPartij = onCall(
     return { success: true };
   }
 );
+
+// De tijdelijke gastprofielen van de QR-codes, net als bij afsluiten. Ook na
+// Uitslag invullen (v6.26.0), als dat een lopende partij sluit.
+async function _ruimRondeProfielenOp(fs, partijId) {
+  try { await fs.collection('spelers').doc('rondegast_' + partijId).delete(); }
+  catch (e) { console.warn('gastprofiel opruimen mislukt:', e?.message); }
+  try {
+    const rest = await fs.collection('spelers').where('partijId', '==', partijId).get();
+    await Promise.all(rest.docs
+      .filter(d => d.id.startsWith('rondespeler_') && d.data()?.rondeGast === true)
+      .map(d => d.ref.delete()));
+  } catch (e) { console.warn('spelersprofielen opruimen mislukt:', e?.message); }
+}
 
 /**
  * annuleerLadderPartij — v6.7.0. Input: { ladderId, isTest, partijId }.
@@ -2627,15 +2649,7 @@ exports.annuleerLadderPartij = onCall(
       if (regel) tx.update(ladderRef, { actievePartijen: lopend.filter(x => !(x && x.partijId === partijId)) });
       return { geannuleerd: true };
     });
-    // De tijdelijke gastprofielen van de QR-codes, net als bij afsluiten.
-    try { await fs.collection('spelers').doc('rondegast_' + partijId).delete(); }
-    catch (e) { console.warn('gastprofiel opruimen mislukt:', e?.message); }
-    try {
-      const rest = await fs.collection('spelers').where('partijId', '==', partijId).get();
-      await Promise.all(rest.docs
-        .filter(d => d.id.startsWith('rondespeler_') && d.data()?.rondeGast === true)
-        .map(d => d.ref.delete()));
-    } catch (e) { console.warn('spelersprofielen opruimen mislukt:', e?.message); }
+    await _ruimRondeProfielenOp(fs, partijId);
     return { success: true, ...res };
   }
 );
@@ -3378,11 +3392,65 @@ exports.leesUitslagBericht = onCall(
   }
 );
 
+// ⚠ LETTERLIJK gelijk in js/uitslag-invullen.js en functions/index.js
+// (rekentest "Uitslag invullen"). v6.26.0: wat gebeurt er met een lopende partij
+// als deze tweetallen (sleutels "uid|uid", gesorteerd) een uitslag krijgen?
+//   null       niets: een andere partij, of eentje die later begon
+//   { sluit }  er blijft geen tweetal van ladderspelers over: sluiten
+//   { over }   de partijtjes die overblijven: de anderen spelen door
+function naUitslagInvullen(p, paren, scoreTs) {
+  const sleutel = (x, y) => [x, y].sort().join('|');
+  const uids = ((p && p.spelers) || []).map(s => s && s.uid).filter(Boolean);
+  const alle = [];
+  uids.forEach((x, i) => uids.slice(i + 1).forEach(y => alle.push(sleutel(x, y))));
+  if (!alle.some(k => paren.includes(k))) return null;
+  // Op de minuut: "Klaar om" kent geen seconden.
+  if (scoreTs < Math.floor((Number(p.timestamp) || 0) / 60000) * 60000) return null;
+  const partijtjes = (Array.isArray(p.matchups) ? p.matchups : []).filter(m => m && m.spelerA && m.spelerB);
+  const sleutelVan = (m) => sleutel(m.spelerA.uid, m.spelerB.uid);
+  const open = (partijtjes.length ? partijtjes.map(sleutelVan) : alle)
+    .filter(k => !paren.includes(k) && !k.split('|').some(u => u.startsWith('gast_')));
+  if (!open.length) return { sluit: true };
+  const over = partijtjes.filter(m => !paren.includes(sleutelVan(m)));
+  return over.length < partijtjes.length ? { over } : null;
+}
+
+// v6.26.0: in de transactie van vulUitslagIn. Leest de bladen van de lopende
+// partijen die deze uitslag raakt; `schrijf` (pas na alle leesacties) sluit ze
+// of haalt het partijtje eruit, en geeft de nieuwe lopende lijst terug.
+async function _lopendNaInvullen(tx, ladderRef, ladderT, paren, scoreTs) {
+  const lopend = Array.isArray(ladderT.actievePartijen) ? ladderT.actievePartijen : [];
+  const geraakt = lopend.filter(p => p && typeof p.partijId === 'string')
+    .map(p => ({ p, na: naUitslagInvullen(p, paren, scoreTs), ref: ladderRef.collection('partijen').doc(p.partijId) })).filter(x => x.na);
+  const bladen = await Promise.all(geraakt.map(x => tx.get(x.ref)));
+  const gesloten = geraakt.filter(x => x.na.sluit).map(x => x.p.partijId);
+  return { gesloten, schrijf: (door, ingevuldAls) => {
+    const nu = Date.now();
+    const nieuw = new Map();
+    geraakt.forEach(({ p, na, ref }, i) => {
+      const { scores: _weg, ...meta } = p;
+      const basis = bladen[i].exists ? {} : { ...meta, ladderId: ladderRef.id };
+      if (na.sluit) {
+        tx.set(ref, { ...basis, status: 'geannuleerd', geannuleerdOp: nu, geannuleerdDoor: door, ingevuldAls }, { merge: true });
+        return;
+      }
+      // Onthouden welke tweetallen al een uitslag hebben: "Partij-instellingen
+      // aanpassen" bouwt de partijtjes opnieuw op (wijzigLadderPartij).
+      const ingevuldeParen = [...new Set([...(Array.isArray(p.ingevuldeParen) ? p.ingevuldeParen : []), ...paren])];
+      tx.set(ref, { ...basis, matchups: na.over, ingevuldeParen, gewijzigdOp: nu, gewijzigdDoor: door }, { merge: true });
+      nieuw.set(p.partijId, { ...p, matchups: na.over, ingevuldeParen });
+    });
+    return lopend.filter(p => !(p && gesloten.includes(p.partijId))).map(p => (p && nieuw.get(p.partijId)) || p);
+  } };
+}
+
 /**
  * vulUitslagIn — v6.17.0.
  * Input: { ladderId, isTest, partijId, scoreTs, uitslagen: [{ winnaar, verliezer, score|null }] }
  * Mag: een lid dat zelf meespeelde (tot 14 dagen terug), of de coördinator.
- * Output: { success, alVerwerkt?, spelers: [{uid,naam,oud,nieuw}], ook: [...] }
+ * v6.26.0: staat een tweetal nog in een lopende partij, dan gaat het daaruit;
+ * blijft er niets over, dan sluit die partij (gesloten: [partijId]).
+ * Output: { success, alVerwerkt?, spelers: [{uid,naam,oud,nieuw}], ook: [...], gesloten: [...] }
  */
 exports.vulUitslagIn = onCall(
   { region: 'europe-west1', timeoutSeconds: 120 },
@@ -3415,19 +3483,14 @@ exports.vulUitslagIn = onCall(
     const regels = isCoord && data?.volgorde === 'bericht' ? regelsIn
       : volgordeVanBeslissen(regelsIn.map(x => x.score), true).map(i => regelsIn[i]);
     const matchups = regels.map(x => ({ spelerAUid: x.winnaar, spelerBUid: x.verliezer, winnaarUid: x.winnaar }));
+    const parenLijst = regels.map(x => _paarVan(x.winnaar, x.verliezer));
 
     // De controles op het ladderblad; ook in de transactie nog een keer.
     const controleer = (ladderT) => {
       const leden = (ladderT.spelerIds || []).filter(id => typeof id === 'string');
       if (!isCoord && !leden.includes(auth.uid)) fout('Je zit niet in deze ladder.', 'permission-denied');
       if (spelers.some(u => !leden.includes(u))) fout('Een van de spelers zit niet in deze ladder.');
-      const paren = new Set(regels.map(x => _paarVan(x.winnaar, x.verliezer)));
-      // Speelt een tweetal nog in een lopende partij, dan zou hij straks dubbel tellen.
-      const loopt = (Array.isArray(ladderT.actievePartijen) ? ladderT.actievePartijen : []).some(p => {
-        const u = ((p || {}).spelers || []).map(sp => sp && sp.uid);
-        return regels.some(x => u.includes(x.winnaar) && u.includes(x.verliezer));
-      });
-      if (loopt) fout('Deze spelers staan nog in een lopende partij. Sluit die eerst af of annuleer hem.', 'failed-precondition');
+      const paren = new Set(parenLijst);
       if (!isCoord) {
         const dag = _amsDag(scoreTs);
         const dubbel = (Array.isArray(ladderT.uitslagen) ? ladderT.uitslagen : []).some(u => u && u.scoreTs && _amsDag(u.scoreTs) === dag
@@ -3473,6 +3536,7 @@ exports.vulUitslagIn = onCall(
       const laatsteLog = laatsteT.empty ? 0 : (Number((laatsteT.docs[0].data() || {}).op) || 0);
       const laatsteUitslag = (Array.isArray(ladderT.uitslagen) ? ladderT.uitslagen : []).reduce((m, u) => Math.max(m, Number(u && u.scoreTs) || 0), 0);
       if (scoreTs <= Math.max(laatsteLog, laatsteUitslag)) return null;   // weg 2
+      const lopend = await _lopendNaInvullen(tx, ladderRef, ladderT, parenLijst, scoreTs);   // v6.26.0
       const standenT = {}; sT.forEach(d => { standenT[d.id] = d.data() || {}; });
       const puntenT = {}; pT.forEach(d => { puntenT[d.id] = d.data() || {}; });
       const cfg = { ...DEFAULT_LADDER_CONFIG, ...(ladderT.config || {}) };
@@ -3498,10 +3562,12 @@ exports.vulUitslagIn = onCall(
           verliezerNaarWinnaar: cfg.verliezerNaarWinnaar === true, drempel: cfg.drempel ?? null, zonderPartijenOnderaan: !!cfg.zonderPartijenOnderaan },
         leden, stand, invoer: { matchups, eindstand: null, spelers },
       });
-      tx.update(ladderRef, { uitslagen: metUitslag(ladderT.uitslagen, uitslag), standVersie: FieldValue.increment(1) });
-      return antwoordVan(namen, Object.fromEntries(leden.map(u => [u, { rank: uit.voorRankMap[u] }])), stand);
+      tx.update(ladderRef, { uitslagen: metUitslag(ladderT.uitslagen, uitslag), standVersie: FieldValue.increment(1),
+        actievePartijen: lopend.schrijf(auth.uid, partijId) });
+      return { ...antwoordVan(namen, Object.fromEntries(leden.map(u => [u, { rank: uit.voorRankMap[u] }])), stand), gesloten: lopend.gesloten };
     });
-    if (erbij) return erbij;
+    const klaar = async (antw) => { for (const id of antw.gesloten || []) await _ruimRondeProfielenOp(fs, id); return antw; };
+    if (erbij) return klaar(erbij);
 
     // ── Weg 2: tussenvoegen, alles erna opnieuw ──────────────────────────────
     const naarCoord = isCoord
@@ -3527,12 +3593,13 @@ exports.vulUitslagIn = onCall(
     const uit = rekenSeizoenDoor(g.beginAangepast, g.stappen, cfg);
     const stand = _standVanLeden(uit, leden);
     await _maakSnapshotIntern(fs, ladderId, 'Vóór ingevulde uitslag', auth.uid);
-    return fs.runTransaction(async (tx) => {
+    return klaar(await fs.runTransaction(async (tx) => {
       const [lT, sT] = await Promise.all([tx.get(ladderRef), tx.get(ladderRef.collection('standen'))]);
       const ladderT = lT.data() || {};
       if (alBekend(ladderT)) return { success: true, alVerwerkt: true, spelers: [], ook: [] };
       controleer(ladderT);
       if ((ladderT.standVersie ?? null) !== (g.ladder.standVersie ?? null)) fout('De stand is net veranderd. Er is niets opgeslagen; probeer het opnieuw.', 'aborted');
+      const lopend = await _lopendNaInvullen(tx, ladderRef, ladderT, parenLijst, scoreTs);   // v6.26.0
       const nu = Date.now();
       _schrijfHerrekendeStand(tx, ladderRef, ladderT, sT, stand, uit.verschuiving, nu);
       _logGebeurtenis(tx, ladderRef, ladderT, {
@@ -3540,9 +3607,10 @@ exports.vulUitslagIn = onCall(
         zonderPartijenOnderaan: !!cfg.zonderPartijenOnderaan, uitGebeurtenissen: g.uitGebeurtenissen, overgeslagen: g.overgeslagen,
         stand: stand.map(r => ({ uid: r.uid, rank: r.rank, partijen: r.partijen, gewonnen: r.gewonnen })),
       });
-      tx.update(ladderRef, { uitslagen: metUitslag(ladderT.uitslagen, maakUitslag(namen)), standVersie: FieldValue.increment(1), laatsteDoorrekening: nu });
-      return antwoordVan(namen, g0.standenNu, stand);
-    });
+      tx.update(ladderRef, { uitslagen: metUitslag(ladderT.uitslagen, maakUitslag(namen)), standVersie: FieldValue.increment(1), laatsteDoorrekening: nu,
+        actievePartijen: lopend.schrijf(auth.uid, partijId) });
+      return { ...antwoordVan(namen, g0.standenNu, stand), gesloten: lopend.gesloten };
+    }));
   }
 );
 

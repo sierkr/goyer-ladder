@@ -382,7 +382,14 @@ async function bevestigBeheerUitslag() {
 
   try {
   const p = alleLadders.flatMap(l => l.actievePartijen || []).find(ap => ap.partijId === _beheerPartijId);
-  if (!p) return;
+  // v6.26.0: een ander kan intussen een uitslag hebben ingevuld. De keuzes staan
+  // per plaats in de lijst, dus bij een andere lijst opnieuw laten kiezen.
+  if (!p) { closeModal('modal-beheer-partij'); toast('Deze partij is al afgesloten'); return; }
+  if (_beheerWinnaars.length !== p.matchups.length) {
+    openBeheerPartij(_beheerPartijId);
+    toast('De partij is net bijgewerkt. Kies nog een keer.');
+    return;
+  }
   // v3.0.0-11.5: null = geen keuze gemaakt (blokkeert). 'SKIP' = bewust overgeslagen (ok).
   if (_beheerWinnaars.some(w => w === null)) {
     toast('Kies voor elke match een winnaar of sla de match over');

@@ -1773,9 +1773,55 @@ async function main() {
     await weiger('van vóór het seizoen', () => vul([[SPELER_A, D]], Date.now() - 2 * 86400000, tokenBeh), 'FAILED_PRECONDITION');
     await weiger('een uitslag die niet bestaat', () => vul([[SPELER_A, D, '4&1']], Date.now(), tokenA), 'INVALID_ARGUMENT');
     await weiger('tweetal dubbel in de invoer', () => vul([[SPELER_A, D], [D, SPELER_A]], Date.now(), tokenA), 'INVALID_ARGUMENT');
-    await roepAan('startLadderPartij', { ladderId: 'mp', partij: P('pl_loopt', [SPELER_A, D]) }, tokenA);
-    await weiger('tweetal zit nog in een lopende partij', () => vul([[SPELER_A, D]], Date.now(), tokenA), 'FAILED_PRECONDITION');
     R.check('v6.17.0 invullen: na alle weigeringen is de stand gelijk', await kort(), voorWeiger);
+
+    // ── v6.26.0: het tweetal staat nog in een lopende partij ──
+    {
+      const start = (id, ks, token) => roepAan('startLadderPartij', { ladderId: 'mp', partij: { ...P(id, ks), timestamp: Date.now() } }, token);
+      const lopend = async () => ((await blad()).actievePartijen || []).map(p => p.partijId);
+      const pblad = async (id) => (await db.doc(`ladders/mp/partijen/${id}`).get()).data() || {};
+      const paren = (ms) => (ms || []).map(m => naamVan[m.spelerA.uid] + naamVan[m.spelerB.uid]);
+      await klaar();
+      await start('pl_twee', [SPELER_A, D], tokenA);
+      await db.doc('spelers/rondegast_pl_twee').set({ naam: 'Gast', rondeGast: true, partijId: 'pl_twee' });
+      const r = await probeer(() => vul([[SPELER_A, D, '5&3']], Date.now(), tokenA, 'gemeld_lopend'));
+      R.check('v6.26.0 lopend: invullen lukt en zegt welke partij sluit', [r?.success, r?.gesloten], [true, ['pl_twee']]);
+      R.check('v6.26.0 lopend: partij uit de lijst, blad bewaard met waarom', [await lopend(), (await pblad('pl_twee')).status, (await pblad('pl_twee')).ingevuldAls], [[], 'geannuleerd', 'gemeld_lopend']);
+      R.check('v6.26.0 lopend: het gastprofiel van de QR is opgeruimd', (await db.doc('spelers/rondegast_pl_twee').get()).exists, false);
+      R.check('v6.26.0 lopend: alsnog afsluiten telt niet dubbel', (await probeer(() => roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'pl_twee', matchups: [{ spelerAUid: SPELER_A, spelerBUid: D, winnaarUid: SPELER_A }] }, tokenA)))?.fout !== undefined, true);
+      R.check('v6.26.0 lopend: één gespeelde partij, narekenen klopt', [(await huidigeStandRijen()).find(x => x.uid === D)?.partijen, await verschillen()], [1, 0]);
+      R.check('v6.26.0 lopend: daarna kan er weer een nieuwe starten', (await probeer(() => start('pl_weer', [SPELER_A, D], tokenA)))?.success, true);
+
+      // Flight van drie: alleen het ingevulde tweetal eruit.
+      await klaar();
+      await start('pl_drie', [SPELER_A, SPELER_B, SPELER_C], tokenA);
+      const r3 = await probeer(() => vul([[SPELER_A, SPELER_B]], Date.now(), tokenA));
+      R.check('v6.26.0 flight: de partij loopt door, zonder dit tweetal (lijst en blad)',
+        [r3?.gesloten, await lopend(), paren((await blad()).actievePartijen?.[0]?.matchups), paren((await pblad('pl_drie')).matchups), (await pblad('pl_drie')).status], [[], ['pl_drie'], ['AC', 'BC'], ['AC', 'BC'], 'actief']);
+      await roepAan('wijzigLadderPartij', { ladderId: 'mp', partij: P('pl_drie', [SPELER_A, SPELER_B, SPELER_C]) }, tokenB);
+      R.check('v6.26.0 flight: instellingen aanpassen brengt het tweetal niet terug', [paren((await pblad('pl_drie')).matchups), paren((await blad()).actievePartijen?.[0]?.matchups)], [['AC', 'BC'], ['AC', 'BC']]);
+      const wv = (a, b) => ({ spelerAUid: a, spelerBUid: b, winnaarUid: a });
+      R.check('v6.26.0 flight: het tweetal kan niet nog een keer', (await probeer(() => roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'pl_drie', matchups: [wv(SPELER_A, SPELER_B)] }, tokenA)))?.fout, 'FAILED_PRECONDITION');
+      await roepAan('verwerkPartijUitslag', { ladderId: 'mp', partijId: 'pl_drie', matchups: [wv(SPELER_A, SPELER_C), wv(SPELER_B, SPELER_C)] }, tokenC);
+      R.check('v6.26.0 flight: de rest sluit gewoon af, ieder twee partijtjes, narekenen klopt',
+        [(await huidigeStandRijen()).filter(x => x.uid !== D).map(x => x.partijen), await lopend(), await verschillen()], [[2, 2, 2], [], 0]);
+
+      // Een partij van vóór de start van de lopende: die blijft staan.
+      await klaar();
+      const eerder = Date.now(); await wacht();
+      await roepAan('startLadderPartij', { ladderId: 'mp', partij: { ...P('pl_later', [SPELER_A, D]), timestamp: Date.now() + 120000 } }, tokenA);
+      const r4 = await probeer(() => vul([[D, SPELER_A]], eerder, tokenBeh));
+      R.check('v6.26.0 oudere partij: telt mee, de lopende blijft staan', [r4?.success, r4?.gesloten, await lopend()], [true, [], ['pl_later']]);
+
+      // Ook als er intussen iets op de ladder gebeurde (doorrekenen).
+      await klaar();
+      await start('pl_tussen', [D, SPELER_B], tokenBeh);
+      const toen = Date.now(); await wacht();
+      await CwintVanA('pv_tussen');
+      const r5 = await probeer(() => vul([[D, SPELER_B]], toen, tokenBeh));
+      R.check('v6.26.0 te laat ingevuld: ook dan sluit de lopende partij', [r5?.success, r5?.gesloten, await lopend(), (await pblad('pl_tussen')).status, (await logs()).at(-1)?.soort, await verschillen()],
+        [true, ['pl_tussen'], [], 'geannuleerd', 'doorgerekend', 0]);
+    }
 
     // ── Weg 2: te laat ingevuld = op tijd ingevuld ──
     await klaar();

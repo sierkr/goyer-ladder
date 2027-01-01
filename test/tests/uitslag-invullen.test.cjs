@@ -28,6 +28,25 @@ if (s) {
   check('met scorekaart: zonder score achteraan', V([null, '5&4'], false), [1, 0]);
   check('lege lijst', V([], true), []);
 }
+// ── v6.26.0: een lopende partij met hetzelfde tweetal ──
+const na1 = knip(app, 'naUitslagInvullen'), na2 = knip(srv, 'naUitslagInvullen');
+check('lopende partij: de regel staat in app en server, letterlijk gelijk', [!!na1, na1 === na2], [true, true]);
+if (na2) {
+  const N = new Function(na2 + '\nreturn naUitslagInvullen;')();
+  const T = Date.UTC(2027, 0, 1, 11, 33, 40);
+  const P = (ids, metPartijtjes = true) => ({ timestamp: T, spelers: ids.map(uid => ({ uid })),
+    matchups: metPartijtjes ? ids.flatMap((a, i) => ids.slice(i + 1).map(b => ({ spelerA: { uid: a }, spelerB: { uid: b } }))) : [] });
+  const kortN = (r) => r && (r.sluit ? 'sluit' : r.over.map(m => m.spelerA.uid + m.spelerB.uid).join(' '));
+  check('lopende partij: twee spelers → sluit', kortN(N(P(['b', 'a']), ['a|b'], T + 1e6)), 'sluit');
+  check('lopende partij: flight van drie → de andere twee partijtjes blijven', kortN(N(P(['a', 'b', 'c']), ['a|b'], T + 1e6)), 'ac bc');
+  check('lopende partij: alles ingevuld → sluit', kortN(N(P(['a', 'b', 'c']), ['a|b', 'a|c', 'b|c'], T + 1e6)), 'sluit');
+  check('lopende partij: alleen nog partijtjes met een gast → sluit', kortN(N(P(['a', 'b', 'gast_x']), ['a|b'], T + 1e6)), 'sluit');
+  check('lopende partij: andere spelvorm met meer spelers blijft staan', N(P(['a', 'b', 'c'], false), ['a|b'], T + 1e6), null);
+  check('lopende partij: andere spelvorm met twee spelers → sluit', kortN(N(P(['a', 'b'], false), ['a|b'], T + 1e6)), 'sluit');
+  check('lopende partij: ander tweetal → niets', N(P(['a', 'b']), ['a|c'], T + 1e6), null);
+  check('lopende partij: klaar vóór de start → een andere partij', N(P(['a', 'b']), ['a|b'], T - 60000), null);
+  check('lopende partij: klaar in dezelfde minuut als de start telt wel', kortN(N(P(['a', 'b']), ['a|b'], T - 40000)), 'sluit');
+}
 const g = knip(srv, '_geldigeUitslagtekst');
 const lijst = (app.match(/const MATCHUITSLAGEN = (\[[\s\S]*?\]);/) || [])[1];
 check('de lijst met uitslagen en de controle bestaan', [!!g, !!lijst], [true, true]);

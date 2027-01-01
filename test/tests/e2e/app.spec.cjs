@@ -3206,6 +3206,112 @@ test.describe('Kaartcontrole (v6.15.0)', () => {
     }
   });
 
+  // ============================================================
+  //  v6.26.0 — UITSLAG INVULLEN TERWIJL DE PARTIJ NOG LOOPT
+  // ------------------------------------------------------------
+  //  Wens Sierk, 1 jan 2027. Anna vult de uitslag in; Bram heeft de app open op
+  //  Ronde. Bij hem hoort de partij vanzelf te verdwijnen (tot 6.25.0 negeerde
+  //  een open app het ladderblad als de laatste lopende partij verdween).
+  // ============================================================
+  test('LOPENDE PARTIJ: uitslag invullen sluit hem, ook op de open telefoon van de ander', async ({ browser }) => {
+    test.setTimeout(240000);
+    const foto = async (p, n) => { if (process.env.FOTOMAP) await p.screenshot({ path: `${process.env.FOTOMAP}/${n}.png` }); };
+    const uidVan = async naam => (await beheerDb.collection('spelers').where('naam', '==', naam).get()).docs[0].id;
+    const anna = await uidVan('Anna Speler'), bram = await uidVan('Bram Speler'), cees = await uidVan('Cees Speler'), coen = await uidVan('Coen Coordinator');
+    for (const d of (await beheerDb.collection('ladders').get()).docs) {
+      const lopend = d.data().actievePartijen || [];
+      const blijft = lopend.filter(p => !(p.spelers || []).some(s => [anna, bram, cees].includes(s.uid)));
+      if (blijft.length !== lopend.length) await d.ref.update({ actievePartijen: blijft });
+    }
+    const L = 'lopendproef', start = Date.now() - 3600000, volgorde = [coen, bram, cees, anna];
+    const ref = beheerDb.doc(`ladders/${L}`);
+    const namen = { [anna]: 'Anna Speler', [bram]: 'Bram Speler', [cees]: 'Cees Speler' };
+    const begin = Date.now() - 1800000;
+    const partij = (id, ids) => {
+      const spelers = ids.map(uid => ({ uid, naam: namen[uid], hcp: 10, partijHcp: 10 }));
+      return { partijId: id, ladderId: L, baan: 'De Goyer', startHole: 1, speltype: 'matchplay', hcpPct: 75, timestamp: begin,
+        holes: Array.from({ length: 18 }, (_, i) => ({ par: 4, si: i + 1 })), spelers,
+        matchups: spelers.flatMap((a, i) => spelers.slice(i + 1).map(b => ({ id: `${a.uid}-${b.uid}`, spelerA: a, spelerB: b, hcpOntvanger: b.uid, hcpSlagen: 0 }))) };
+    };
+    const zetLopend = async (p) => {
+      await ref.collection('partijen').doc(p.partijId).set({ ...p, status: 'actief', spelerUids: p.spelers.map(s => s.uid) });
+      for (const s of p.spelers) await ref.collection('partijen').doc(p.partijId).collection('scores').doc(s.uid).set({ uid: s.uid, naam: s.naam, holes: {} });
+      await ref.update({ actievePartijen: [{ ...p, scores: Object.fromEntries(p.spelers.map(s => [s.uid, Array(18).fill(null)])) }] });
+    };
+    await ref.set({ naam: 'Lopendproef', spelerIds: volgorde, actievePartijen: [], uitslagen: [], standVersie: 1, seizoen: { naam: 'Proef', start },
+      config: { laagStijg: 4, laagZak: 2, hoogStijg: 1, hoogZak: 1, inactiviteitAan: false, frequentieBonusAan: false, diversiteitsBonusAan: false, zonderPartijenOnderaan: false } });
+    await ref.collection('gebeurtenissen').doc('g1').set({ nr: 1, op: start, soort: 'seizoen', stand: volgorde.map((uid, i) => ({ uid, rank: i + 1, partijen: 0, gewonnen: 0 })) });
+    for (const [i, uid] of volgorde.entries()) await ref.collection('standen').doc(uid).set({ rank: i + 1, partijen: 0, gewonnen: 0 });
+    await zetLopend(partij('p_lopend1', [anna, bram]));
+    const ca = await browser.newContext({ viewport: { width: 390, height: 844 } }), cb = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const a = await ca.newPage(), b = await cb.newPage();
+    try {
+      await inloggen(a, 'anna'); await inloggen(b, 'bram');
+      await expect(a.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+      await expect(b.locator('#ladder-list-mp')).toBeVisible({ timeout: 25000 });
+      await b.click('#nav-ronde-btn');
+      await expect(b.locator(`#score-${bram}-0`), 'Bram ziet de partij').toBeVisible({ timeout: 20000 });
+      await a.click('#nav-uitslagen-btn');
+      const vulIn = async (tegen, uitslag) => {
+        await a.click('#uitslag-invullen-knop');
+        await a.selectOption('#ui-ladder', L);
+        await a.selectOption('[data-ui-veld="verliezer"][data-ui-regel="0"]', tegen);
+        await a.selectOption('[data-ui-veld="score"][data-ui-regel="0"]', uitslag);
+        await a.click('#ui-verder');
+      };
+      await vulIn(bram, '5&3');
+      const tijd = await a.evaluate(t => { const d = new Date(t); return [d.getHours(), d.getMinutes()].map(x => String(x).padStart(2, '0')).join(':'); }, begin);
+      await expect(a.locator('[data-ui-lopend]')).toHaveText(new RegExp(`^De lopende partij van (.*, )?${tijd} wordt hiermee afgesloten\\.$`));
+      await foto(a, 'lopend-1');
+      await a.click('#ui-terug');
+      await a.fill('#ui-datum', await a.evaluate(() => { const d = new Date(Date.now() - 86400000); return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(x => String(x).padStart(2, '0')).join('-'); }));
+      await a.click('#ui-verder');
+      await expect(a.locator('#ui-bevestig')).toBeVisible();
+      await expect(a.locator('[data-ui-lopend]'), 'een partij van gisteren raakt de lopende niet').toHaveCount(0);
+      await a.click('#modal-uitslag-invullen #ui-terug');
+      await a.click('#modal-uitslag-invullen button:has-text("Annuleren")');
+      await vulIn(bram, '5&3');
+      await a.click('#ui-bevestig');
+      await expect(a.locator('#modal-ladder-result')).toHaveClass(/open/, { timeout: 25000 });
+      await a.click('#modal-ladder-result .btn-primary');
+      await expect(b.locator(`#score-${bram}-0`), 'bij Bram verdwijnt de partij zonder de app te heropenen').toBeHidden({ timeout: 15000 });
+      await b.click('#nav-uitslagen-btn');
+      await expect(b.locator('#uitslagen-list'), 'en hij ziet de uitslag').toContainText('5&3', { timeout: 15000 });
+      await foto(b, 'lopend-2');
+      await a.click('#nav-uitslagen-btn');
+      await expect(a.locator('#actieve-partijen-list')).not.toContainText('Anna Speler');
+
+      // Flight van drie: Bram heeft het afsluitvenster open; Anna vult haar
+      // partij tegen Cees in. Zijn keuzes mogen niet bij een ander tweetal komen.
+      await zetLopend(partij('p_lopend2', [anna, cees, bram]));
+      await b.click('#nav-ronde-btn');
+      await expect(b.locator(`#score-${bram}-0`)).toBeVisible({ timeout: 20000 });
+      await b.click('#ronde-afsluiten-btn');
+      await expect(b.locator('#modal-uitslag')).toHaveClass(/open/);
+      for (const i of [0, 1, 2]) await b.click(`#win-${i}-A`);
+      await vulIn(cees, '2&1');
+      await expect(a.locator('[data-ui-lopend]')).toContainText('de anderen spelen door');
+      await foto(a, 'lopend-3');
+      await a.click('#ui-bevestig');
+      await expect(a.locator('#modal-ladder-result')).toHaveClass(/open/, { timeout: 25000 });
+      await expect.poll(async () => ((await ref.get()).data().actievePartijen || [])[0]?.matchups?.length).toBe(2);
+      await b.waitForTimeout(2000);
+      await b.click('#modal-uitslag button:has-text("Uitslag verwerken")');
+      await expect(b.locator('#toast')).toContainText('De partij is net bijgewerkt', { timeout: 10000 });
+      await expect(b.locator('#modal-matches > div'), 'twee partijtjes over').toHaveCount(2);
+      await foto(b, 'lopend-4');
+      expect((await ref.collection('partijen').doc('p_lopend2').get()).data().status, 'nog niets verstuurd').toBe('actief');
+      await b.click('#win-0-B'); await b.click('#win-1-B');
+      await b.click('#modal-uitslag button:has-text("Uitslag verwerken")');
+      await expect.poll(async () => (await ref.collection('partijen').doc('p_lopend2').get()).data().status, { timeout: 30000 }).toBe('afgerond');
+      const u = (await ref.get()).data().uitslagen.find(x => x.partijId === 'p_lopend2');
+      expect(u.matchupUids.map(m => [m.a, m.b, m.winnaar]), 'Bram won van allebei').toEqual([[anna, bram, bram], [cees, bram, bram]]);
+    } finally {
+      await ca.close(); await cb.close();
+      await beheerDb.recursiveDelete(ref);
+    }
+  });
+
   // v6.20.0: Claude zelf staat hier niet in; zijn antwoord is nagemaakt. De
   // rest (velden, volgorde, server, stand) is echt.
   test('BERICHT PLAKKEN: velden ingevuld, twijfel zelf kiezen, volgorde van het bericht, alleen de coördinator', async ({ page, browser }) => {
